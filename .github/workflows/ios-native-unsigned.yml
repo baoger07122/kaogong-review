@@ -468,7 +468,11 @@ jobs:
 
       - name: Run selected simulator tests
         if: steps.simulator_scope.outputs.run == 'true'
-        timeout-minutes: 12
+        # Inline-note UI cases launch the full library detail flow; the prior
+        # validation run measured one case at roughly 234 seconds before the
+        # remaining cases could start, so keep the focused batch within a
+        # bounded but realistic window.
+        timeout-minutes: 20
         shell: bash
         env:
           RUN_QUESTION_BANK: ${{ steps.simulator_scope.outputs.question_bank }}

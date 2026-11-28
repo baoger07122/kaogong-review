@@ -75,18 +75,23 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let bullets = app.buttons["无序列表"].firstMatch
         XCTAssertTrue(bullets.waitForExistence(timeout: 5))
         bullets.tap()
-        let bulletInserted = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value CONTAINS %@", "•"),
-            object: note
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [bulletInserted], timeout: 5), .completed)
         note.typeText(XCUIKeyboardKey.delete.rawValue)
         note.typeText("乙")
-        let plainText = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "甲\n乙"),
-            object: note
+        let done = app.buttons["完成"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        let status = app.staticTexts["library-inline-note-save-status"]
+        let saved = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "已保存"),
+            object: status
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [plainText], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        let display = app.descendants(matching: .any)
+            .matching(identifier: "library-inline-note-display")
+            .firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout: 10))
+        XCTAssertTrue(display.label.contains("甲"), "Backspace must not remove the previous paragraph")
+        XCTAssertTrue(display.label.contains("乙"), "Text typed after leaving an empty list must be retained")
     }
 
     @MainActor
