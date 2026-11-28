@@ -250,7 +250,9 @@ jobs:
             fi
             if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- \
               'native-ios/Sources/Features/Library/Library*.swift' \
-              native-ios/Tests/Library; then
+              'native-ios/Sources/Features/Shared/NativeRichText*.swift' \
+              native-ios/Tests/Library \
+              native-ios/Tests/UI/InlineNoteInteractionUITests.swift; then
               RUN_SIMULATOR=true
               RUN_LIBRARY=true
             fi

@@ -118,6 +118,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     private func inlineNoteEditor(in app: XCUIApplication) -> XCUIElement {
+        // The detail page also contains an editable question stem; never rely on firstMatch here.
         let textView = app.textViews["library-inline-note-editor"]
         if textView.waitForExistence(timeout: 5) { return textView }
         return app.descendants(matching: .any)
