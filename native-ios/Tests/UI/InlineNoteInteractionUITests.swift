@@ -9,7 +9,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let firstLineY = placeholder.frame.minY
         placeholder.tap()
 
-        let note = app.textViews.firstMatch
+        let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         XCTAssertLessThan(abs(note.frame.minY - firstLineY), 70,
                           "Empty note editor must start near the first line, not in the middle of its canvas")
@@ -65,7 +65,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
         app.staticTexts["点击添加错题笔记"].tap()
-        let note = app.textViews.firstMatch
+        let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.typeText("甲\n")
 
@@ -83,7 +83,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
         app.staticTexts["点击添加错题笔记"].tap()
-        let note = app.textViews.firstMatch
+        let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.typeText("乙")
         note.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
@@ -115,5 +115,13 @@ final class InlineNoteInteractionUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["点击添加错题笔记"].waitForExistence(timeout: 10))
         return app
+    }
+
+    private func inlineNoteEditor(in app: XCUIApplication) -> XCUIElement {
+        let textView = app.textViews["library-inline-note-editor"]
+        if textView.waitForExistence(timeout: 5) { return textView }
+        return app.descendants(matching: .any)
+            .matching(identifier: "library-inline-note-editor")
+            .firstMatch
     }
 }
