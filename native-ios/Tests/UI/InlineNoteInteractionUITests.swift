@@ -23,7 +23,10 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已保存"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed,
                        "Done must write the note to the record, rather than only retaining a draft")
-        XCTAssertTrue(app.staticTexts["错题详情"].waitForExistence(timeout: 5),
+        let detailTitle = app.descendants(matching: .any)
+            .matching(identifier: "library-detail-principal-title")
+            .firstMatch
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5),
                       "Detail must survive saving a nonempty inline note")
     }
 
@@ -72,10 +75,18 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let bullets = app.buttons["无序列表"].firstMatch
         XCTAssertTrue(bullets.waitForExistence(timeout: 5))
         bullets.tap()
-        XCTAssertTrue((note.value as? String)?.contains("•") == true)
+        let bulletInserted = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "•"),
+            object: note
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [bulletInserted], timeout: 5), .completed)
         note.typeText(XCUIKeyboardKey.delete.rawValue)
         note.typeText("乙")
-        XCTAssertEqual(note.value as? String, "甲\n乙")
+        let plainText = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "甲\n乙"),
+            object: note
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [plainText], timeout: 5), .completed)
     }
 
     @MainActor
@@ -89,12 +100,17 @@ final class InlineNoteInteractionUITests: XCTestCase {
         note.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             .withOffset(CGVector(dx: 2, dy: 10)).tap()
         note.typeText("甲")
-        XCTAssertEqual(note.value as? String, "甲乙")
+        let movedCaret = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "甲乙"),
+            object: note
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [movedCaret], timeout: 5), .completed)
     }
 
     @MainActor
     private func openQuestionWithEmptyNote() -> XCUIApplication {
         let app = XCUIApplication()
+        addTeardownBlock { app.terminate() }
         app.launch()
 
         let library = app.buttons["root-tab-library"].firstMatch
@@ -105,7 +121,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         add.tap()
 
-        let question = app.textViews.firstMatch
+        let question = app.textViews["library-error-question"]
         XCTAssertTrue(question.waitForExistence(timeout: 10))
         question.tap()
         question.typeText("模拟排查题干")
