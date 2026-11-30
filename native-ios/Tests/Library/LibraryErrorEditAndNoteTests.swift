@@ -47,6 +47,33 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         }
     }
 
+    func testNewErrorSavePersistsForTheDetailQuery() async throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
+        let context = container.mainContext
+        var draft = LibraryRecordDraft(
+            kind: .errors,
+            scope: LibraryScope(subject: "判断推理", module: "类比推理", reviewSource: .real)
+        )
+        draft.title = "新建错题持久化断言"
+
+        let savedID = try await LibraryRecordRepository.save(
+            kind: .errors,
+            draft: draft,
+            records: [],
+            context: context
+        )
+
+        let readContext = ModelContext(container)
+        let reloaded = try XCTUnwrap(
+            try readContext.fetch(FetchDescriptor<StoredRecord>()).first {
+                $0.collection == "errors" && $0.recordID == savedID
+            }
+        )
+        XCTAssertEqual(reloaded.title, "新建错题持久化断言")
+        XCTAssertEqual(reloaded.jsonObject?["title"] as? String, "新建错题持久化断言")
+    }
+
     func testErrorCardReadsOriginalCreationDateFromTheRecordOrLegacyPayload() throws {
         let payloadDate = Date(timeIntervalSince1970: 1_700_000_000.25)
         let storedDate = payloadDate.addingTimeInterval(-60)

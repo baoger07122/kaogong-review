@@ -936,6 +936,9 @@ enum LibraryRecordRepository {
             }
         }
         LibraryPerformanceLog.mark("record.save.transaction", since: transactionStart)
+        let contextSaveStart = ProcessInfo.processInfo.systemUptime
+        try context.save()
+        LibraryPerformanceLog.mark("record.save.context", since: contextSaveStart)
         if kind == .errors, let existing {
             let handoffStart = ProcessInfo.processInfo.systemUptime
             LibraryErrorDetailWarmCache.committedEdit.rememberCommittedEdit(existing, decoded: preparedPayload.decoded)
