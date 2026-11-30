@@ -47,13 +47,16 @@ struct ExamsView: View {
         records.filter(matchesSelectedType)
     }
     private var exams: [StoredRecord] {
-        statisticsExams.sorted { left, right in
-            switch selectedSort {
-            case .latest: examDate(left) > examDate(right)
-            case .accuracyHigh: accuracy(left) > accuracy(right)
-            case .accuracyLow: accuracy(left) < accuracy(right)
-            }
+        if selectedSort == .latest {
+            return statisticsExams.sorted { examDate($0) > examDate($1) }
         }
+        return statisticsExams
+            .map { record in
+                let accuracy = questionCounts(in: record).map { Double($0.correct) / Double($0.total) } ?? -1
+                return (record: record, accuracy: accuracy)
+            }
+            .sorted { selectedSort == .accuracyHigh ? $0.accuracy > $1.accuracy : $0.accuracy < $1.accuracy }
+            .map(\.record)
     }
     private func matchesSelectedType(_ record: StoredRecord) -> Bool {
         let type = LibraryReviewSource.explicitValue(in: record.indexObject ?? [:]) ?? .pending
@@ -295,20 +298,12 @@ struct ExamsView: View {
         }
     }
 
-    private var accuracyRows: [(Int, Int)] {
-        statisticsExams.compactMap { record in
-            guard let object = record.indexObject,
-                  let total = intValue(object["totalQuestions"]),
-                  let correct = intValue(object["correctCount"]),
-                  total > 0, correct >= 0, correct <= total else { return nil }
-            return (total, correct)
-        }
-    }
     private var overallAccuracyText: String {
-        let total = accuracyRows.reduce(0) { $0 + $1.0 }
+        let rows = statisticsExams.compactMap(questionCounts)
+        let total = rows.reduce(0.0) { $0 + Double($1.total) }
         guard total > 0 else { return "—" }
-        let correct = accuracyRows.reduce(0) { $0 + $1.1 }
-        return String(format: "%.2f%%", Double(correct) * 100 / Double(total))
+        let correct = rows.reduce(0.0) { $0 + Double($1.correct) }
+        return String(format: "%.2f%%", correct * 100 / total)
     }
     private var scoreEntries: [(score: Double, maximum: Double, date: Date)] {
         statisticsExams.compactMap { record in
@@ -328,10 +323,18 @@ struct ExamsView: View {
         return formatNumber(comparable.reduce(0) { $0 + $1.score } / Double(comparable.count))
     }
 
-    private func accuracy(_ record: StoredRecord) -> Double {
-        let object = record.indexObject ?? [:]
-        guard let total = intValue(object["totalQuestions"]), let correct = intValue(object["correctCount"]), total > 0 else { return -1 }
-        return Double(correct) / Double(total)
+    private func questionCounts(in record: StoredRecord) -> (total: Int, correct: Int)? {
+        guard let object = record.indexObject else { return nil }
+        let rows = ExamDraft.moduleResults(in: object)
+        if !rows.isEmpty {
+            let metrics = ExamReportParser.metrics(for: rows)
+            guard let total = metrics.totalQuestions, let correct = metrics.correctCount else { return nil }
+            return (total, correct)
+        }
+        guard let total = intValue(object["totalQuestions"]),
+              let correct = intValue(object["correctCount"]),
+              total > 0, correct >= 0, correct <= total else { return nil }
+        return (total, correct)
     }
     private func examDate(_ record: StoredRecord) -> Date {
         guard let value = record.indexObject?["examDate"] as? String else { return record.createdAt ?? .distantPast }

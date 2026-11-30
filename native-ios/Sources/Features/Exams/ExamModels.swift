@@ -89,20 +89,7 @@ final class ExamDraft {
         name = original["name"] as? String ?? ""
         if let value = original["examDate"] as? String { examDate = Self.dayFormatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) ?? .now }
         rawReport = original["rawReport"] as? String ?? ""
-        if let values = original["moduleResults"] as? [[String: Any]] {
-            moduleResults = values.compactMap { value in
-                guard let subject = value["subject"] as? String else { return nil }
-                return ExamModuleResult(
-                    id: value["id"] as? String ?? UUID().uuidString,
-                    subject: subject,
-                    parentSubject: value["parentSubject"] as? String,
-                    totalQuestions: Self.stringValue(value["totalQuestions"]),
-                    correctCount: Self.stringValue(value["correctCount"]),
-                    reportedAccuracy: Self.stringValue(value["reportedAccuracy"]),
-                    timeSeconds: Self.stringValue(value["timeSeconds"])
-                )
-            }
-        }
+        moduleResults = Self.moduleResults(in: original)
         if let values = original["subjectScores"] as? [[String: Any]] {
             subjectScores = values.compactMap {
                 guard let subject = $0["subject"] as? String else { return nil }
@@ -119,6 +106,22 @@ final class ExamDraft {
     }
 
     var metrics: ExamDerivedMetrics { ExamReportParser.metrics(for: moduleResults) }
+
+    static func moduleResults(in object: [String: Any]) -> [ExamModuleResult] {
+        guard let values = object["moduleResults"] as? [[String: Any]] else { return [] }
+        return values.compactMap { value in
+            guard let subject = value["subject"] as? String else { return nil }
+            return ExamModuleResult(
+                id: value["id"] as? String ?? UUID().uuidString,
+                subject: subject,
+                parentSubject: value["parentSubject"] as? String,
+                totalQuestions: stringValue(value["totalQuestions"]),
+                correctCount: stringValue(value["correctCount"]),
+                reportedAccuracy: stringValue(value["reportedAccuracy"]),
+                timeSeconds: stringValue(value["timeSeconds"])
+            )
+        }
+    }
 
     static let dayFormatter: DateFormatter = {
         let value = DateFormatter()

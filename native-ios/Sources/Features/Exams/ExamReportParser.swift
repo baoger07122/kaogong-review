@@ -384,45 +384,65 @@ enum ExamReportParser {
     }
 
     static func metrics(for lines: [ExamModuleResult]) -> ExamDerivedMetrics {
-        let allGrouped = Dictionary(grouping: lines) { "\($0.parentSubject)\u{1F}\($0.subject)" }
-        let conflictKeys = Set(allGrouped.compactMap { $0.value.count > 1 ? $0.key : nil })
-        let conflictModules = Set(allGrouped.compactMap { $0.value.count > 1 ? $0.value.first?.subject : nil })
-        let topLevelGrouped = Dictionary(grouping: lines.filter(\.isTopLevel), by: \.subject)
-        let parents = topLevelGrouped.compactMap { _, values -> ExamModuleResult? in
-            guard values.count == 1 else { return nil }
-            return values[0]
-        }
-        let countRows = parents.compactMap { row -> (Int, Int)? in
-            guard let values = row.validCounts else { return nil }
-            return (values.total, values.correct)
-        }
-        let totals = countRows.reduce(into: (total: 0, correct: 0)) { $0.total += $1.0; $0.correct += $1.1 }
-        let times = parents.compactMap { Int($0.timeSeconds) }.filter { $0 >= 0 }
+        let bySubject = Dictionary(grouping: lines) { ExamModuleCatalog.canonicalSubject($0.subject) ?? $0.subject }
+        let conflictModules = Set(bySubject.compactMap { $0.value.count > 1 ? $0.key : nil })
+        var questionTotals: [Int] = []
+        var correctTotals: [Int] = []
+        var times: [Int] = []
         var warnings: [String] = []
-        for parent in parents {
-            let children = lines.filter { $0.parentSubject == parent.subject && !$0.isTopLevel }
-            guard !children.isEmpty,
-                  !children.contains(where: { conflictKeys.contains("\($0.parentSubject)\u{1F}\($0.subject)") }) else { continue }
-            if let parentCounts = parent.validCounts, children.allSatisfy({ $0.validCounts != nil }) {
-                let childCounts = children.compactMap(\.validCounts)
-                if parentCounts.total != childCounts.reduce(0, { $0 + $1.total })
-                    || parentCounts.correct != childCounts.reduce(0, { $0 + $1.correct }) {
-                    warnings.append("\(parent.subject)总项与子项合计不一致")
-                }
+        for subject in ExamModuleCatalog.topLevel {
+            let parentRows = bySubject[subject] ?? []
+            guard parentRows.count <= 1 else { continue }
+            let parentCounts = parentRows.first?.validCounts
+            let parentTime = parentRows.first.flatMap(validTime)
+            let childGroups = (ExamModuleCatalog.children[subject] ?? []).compactMap { bySubject[$0] }
+            let children = childGroups.allSatisfy { $0.count == 1 } ? childGroups.compactMap(\.first) : []
+            let childCounts = children.compactMap(\.validCounts)
+            let childTimes = children.compactMap(validTime)
+            let childTotal = childCounts.count == children.count ? sumKnown(childCounts.map { $0.total }) : nil
+            let childCorrect = childCounts.count == children.count ? sumKnown(childCounts.map { $0.correct }) : nil
+            let childTime = childTimes.count == children.count ? sumKnown(childTimes) : nil
+
+            if let total = parentCounts?.total ?? childTotal,
+               let correct = parentCounts?.correct ?? childCorrect {
+                questionTotals.append(total)
+                correctTotals.append(correct)
             }
-            if let parentTime = Int(parent.timeSeconds), children.allSatisfy({ Int($0.timeSeconds) != nil }) {
-                let childTime = children.compactMap { Int($0.timeSeconds) }.reduce(0, +)
-                if parentTime != childTime { warnings.append("\(parent.subject)总用时与子项合计不一致") }
+            if let time = parentTime ?? childTime { times.append(time) }
+            if let parentCounts, let childTotal, let childCorrect,
+               parentCounts.total != childTotal || parentCounts.correct != childCorrect {
+                warnings.append("\(subject)总项与子项合计不一致")
+            }
+            if let parentTime, let childTime, parentTime != childTime {
+                warnings.append("\(subject)总用时与子项合计不一致")
             }
         }
-        let hasQuestionData = !countRows.isEmpty
+        let total = sumKnown(questionTotals)
+        let correct = total == nil ? nil : sumKnown(correctTotals)
+        let accuracy = total.flatMap { count in correct.map { Double($0) * 100 / Double(count) } }
         return ExamDerivedMetrics(
-            totalQuestions: hasQuestionData ? totals.total : nil,
-            correctCount: hasQuestionData ? totals.correct : nil,
-            accuracyPercent: hasQuestionData && totals.total > 0 ? Double(totals.correct) * 100 / Double(totals.total) : nil,
-            totalTimeSeconds: times.isEmpty ? nil : times.reduce(0, +),
+            totalQuestions: total,
+            correctCount: correct,
+            accuracyPercent: accuracy,
+            totalTimeSeconds: sumKnown(times),
             conflictModules: conflictModules,
             hierarchyWarnings: Array(Set(warnings)).sorted()
         )
+    }
+
+    private static func validTime(_ row: ExamModuleResult) -> Int? {
+        guard let seconds = Int(row.timeSeconds), seconds >= 0 else { return nil }
+        return seconds
+    }
+
+    private static func sumKnown(_ values: [Int]) -> Int? {
+        guard !values.isEmpty else { return nil }
+        var total = 0
+        for value in values {
+            let (sum, overflow) = total.addingReportingOverflow(value)
+            guard !overflow else { return nil }
+            total = sum
+        }
+        return total
     }
 }

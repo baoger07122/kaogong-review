@@ -574,7 +574,7 @@ private struct ExamDerivedMetricsSummary: View {
         let value = metricsState.metrics
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
-                metricText("题数", value.totalQuestions.map(String.init) ?? "—")
+                metricText("总题数", value.totalQuestions.map(String.init) ?? "—")
                 metricText("答对", value.correctCount.map(String.init) ?? "—")
                 metricText("答错", value.wrongCount.map(String.init) ?? "—")
                 metricText("加权正确率", value.accuracyPercent.map { String(format: "%.2f%%", $0) } ?? "—")

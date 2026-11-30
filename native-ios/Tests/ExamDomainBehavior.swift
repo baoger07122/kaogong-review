@@ -4,6 +4,8 @@ import Foundation
 enum ExamDomainBehavior {
     static func main() {
         checksOfficialReportSample()
+        checksActualTotalsWithoutVerbalSummary()
+        checksIncompleteOrConflictingChildren()
         checksSplitAndOptionalFields()
         checksUnknownAndConflictingRows()
         checksTimeParsing()
@@ -59,6 +61,62 @@ enum ExamDomainBehavior {
         check(metrics.totalTimeSeconds == 8_717, "summary time should be 8,717 seconds")
         check(result.lines.first(where: { $0.subject == "逻辑填空" })?.timeSeconds == "912", "language child time should parse")
         check(result.lines.first(where: { $0.subject == "逻辑判断" })?.timeSeconds == "577", "reasoning child time should parse")
+    }
+
+    private static func checksActualTotalsWithoutVerbalSummary() {
+        let report = """
+        政治理论 共20道，答对14道，用时9:03
+        常识判断 共15道，答对8道，用时4:16
+        逻辑填空 共15道，答对14道，用时13:19
+        片段阅读 共11道，答对6道，用时8:08
+        语句表达 共4道，答对3道，用时5:32
+        数量关系 共10道，答对7道，用时15:44
+        判断推理 共35道，答对28道，用时30:50
+        图形推理 共10道，答对7道，用时12:40
+        定义判断 共10道，答对9道，用时10:37
+        类比推理 共5道，答对5道，用时3:09
+        逻辑判断 共10道，答对7道，用时4:24
+        资料分析 共20道，答对11道，用时24:44
+        """
+        let rows = ExamReportParser.parse(report).lines
+        check(rows.count == 12, "the imported table keeps all individual rows")
+        let metrics = ExamReportParser.metrics(for: rows)
+        check(metrics.totalQuestions == 130 && metrics.correctCount == 91 && metrics.wrongCount == 39,
+              "verbal children must fill the missing parent exactly once and reasoning children must not be counted twice")
+        check(metrics.accuracyPercent == 70 && metrics.totalTimeSeconds == 6_696,
+              "weighted accuracy and duration must use the same module coverage")
+
+        for (commonKnowledgeTotal, expected) in [("10", 125), ("20", 135)] {
+            var adjusted = rows
+            guard let index = adjusted.firstIndex(where: { $0.subject == "常识判断" }) else { fatalError("Missing sample row") }
+            adjusted[index].totalQuestions = commonKnowledgeTotal
+            check(ExamReportParser.metrics(for: adjusted).totalQuestions == expected,
+                  "the total must follow the entered module sizes")
+        }
+    }
+
+    private static func checksIncompleteOrConflictingChildren() {
+        let first = ExamModuleResult(subject: "逻辑填空", totalQuestions: "15", correctCount: "14", timeSeconds: "799")
+        let second = ExamModuleResult(subject: "片段阅读", totalQuestions: "11", correctCount: "6")
+        let parent = ExamModuleResult(subject: "言语理解", timeSeconds: "1300")
+        let fromChildren = ExamReportParser.metrics(for: [first, second])
+        check(fromChildren.totalQuestions == 26 && fromChildren.correctCount == 20 && fromChildren.totalTimeSeconds == nil,
+              "if one child's time is missing, child counts can still be added and time stays unknown")
+        let mixed = ExamReportParser.metrics(for: [parent, first, second])
+        check(mixed.totalQuestions == 26 && mixed.totalTimeSeconds == 1_300,
+              "the parent time and the valid child counts can be used independently")
+
+        var duplicate = first
+        duplicate.correctCount = "12"
+        let conflicted = ExamReportParser.metrics(for: [first, duplicate, second])
+        check(conflicted.totalQuestions == nil && conflicted.conflictModules == ["逻辑填空"],
+              "do not use a partial child total when another child is conflicted")
+        let explicitParent = ExamModuleResult(
+            subject: "言语理解与表达", totalQuestions: "30", correctCount: "23", timeSeconds: "1619"
+        )
+        let resolved = ExamReportParser.metrics(for: [explicitParent, first, duplicate, second])
+        check(resolved.totalQuestions == 30 && resolved.correctCount == 23 && resolved.totalTimeSeconds == 1_619,
+              "a valid parent remains authoritative even if child rows are conflicted")
     }
 
     private static func checksSplitAndOptionalFields() {
