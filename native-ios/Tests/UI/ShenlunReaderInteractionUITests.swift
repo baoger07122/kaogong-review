@@ -69,12 +69,25 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         practice.tap()
 
         let grid = element(app, identifier: "shenlun-answer-grid")
+        let togglePaper = app.buttons["shenlun-toggle-answer-paper"].firstMatch
+        XCTAssertTrue(togglePaper.waitForExistence(timeout: 10))
+        XCTAssertFalse(grid.exists)
+        XCTAssertTrue(app.buttons["记疑惑"].firstMatch.isHittable)
+        togglePaper.tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
-        grid.tap()
         let answer = app.textViews["shenlun-answer-text"].firstMatch
+        XCTAssertFalse(answer.exists, "Opening the paper should not open the keyboard")
+        grid.tap()
         XCTAssertTrue(answer.waitForExistence(timeout: 5))
         answer.tap()
         answer.typeText("Answer after zoom")
+        togglePaper.tap()
+        XCTAssertFalse(grid.exists)
+        XCTAssertFalse(answer.exists)
+        togglePaper.tap()
+        app.buttons["shenlun-type-answer"].firstMatch.tap()
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        XCTAssertEqual(answer.value as? String, "Answer after zoom")
         app.buttons["shenlun-complete-answer"].tap()
 
         let answerTab = app.buttons["shenlun-review-section-answer"].firstMatch

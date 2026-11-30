@@ -72,6 +72,7 @@ struct ShenlunPracticeDetailView: View {
     @State private var answerText = ""
     @State private var referenceAnswerDraft = ""
     @State private var answerFocusRequest: UUID?
+    @State private var showsAnswerPaper = false
     @State private var readingFocusRequest: UUID?
     @State private var workFocusRequest: UUID?
     @State private var isEditingReferenceAnswer = false
@@ -221,7 +222,7 @@ struct ShenlunPracticeDetailView: View {
                         VStack(spacing: 0) {
                             HStack(spacing: 20) {
                                 Button("材料与要求") { scroll.scrollTo("shenlun-reading-pane", anchor: .top) }
-                                Button(reviewAnswer == nil ? "答题纸" : "答案与复盘") { scroll.scrollTo("shenlun-answer-pane", anchor: .top) }
+                                Button(reviewAnswer == nil ? "疑惑与作答" : "答案与复盘") { scroll.scrollTo("shenlun-answer-pane", anchor: .top) }
                             }
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(AppTheme.accent)
@@ -735,7 +736,7 @@ struct ShenlunPracticeDetailView: View {
             Button("作答历史") {
                 finishKeyboardInput()
                 guard persistAnswerDraft() else { return }
-                answerFocusRequest = nil
+                collapseAnswerPaper()
                 showsHistoryFromAnswer = true
             }
         }
@@ -761,55 +762,72 @@ struct ShenlunPracticeDetailView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("答题纸").font(.system(size: 13, weight: .medium))
-                Button(answerFocusRequest == nil ? "键入" : "收起") {
-                    if answerFocusRequest == nil {
-                        beginAnswerEditing()
-                    } else {
-                        answerFocusRequest = nil
-                    }
+                Button {
+                    if showsAnswerPaper { collapseAnswerPaper() }
+                    else { showsAnswerPaper = true }
+                } label: {
+                    Label(showsAnswerPaper ? "收起" : "展开", systemImage: showsAnswerPaper ? "chevron.up" : "chevron.down")
+                        .labelStyle(.titleAndIcon)
                 }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(AppTheme.accent)
                 .frame(minHeight: 44)
+                .accessibilityLabel(showsAnswerPaper ? "收起答题纸" : "展开答题纸")
+                .accessibilityIdentifier("shenlun-toggle-answer-paper")
                 Spacer(minLength: 4)
-                if projection.isGridEnabled {
-                    gridCount(projection)
+                Group {
+                    if projection.isGridEnabled {
+                        gridCount(projection)
+                    } else {
+                        Text("\(answerText.count) 字")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            }
+            if showsAnswerPaper {
+                if let answerFocusRequest {
+                    ShenlunCommittedTextEditor(
+                        text: $answerText,
+                        accessibilityIdentifier: "shenlun-answer-text",
+                        focusRequest: answerFocusRequest
+                    )
+                    .frame(minHeight: question.maximumWordCount == nil ? 220 : 180)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 } else {
-                    Text("未设字数上限 · \(answerText.count) 字")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Button("键入", action: beginAnswerEditing)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("shenlun-type-answer")
                 }
-            }
-            if let answerFocusRequest {
-                ShenlunCommittedTextEditor(
-                    text: $answerText,
-                    accessibilityIdentifier: "shenlun-answer-text",
-                    focusRequest: answerFocusRequest
-                )
-                .frame(minHeight: question.maximumWordCount == nil ? 220 : 180)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-            }
-            if projection.isGridEnabled {
-                answerGridPaper(
-                    projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil,
-                    onEdit: beginAnswerEditing
-                )
-                gridOverflow(projection)
-            } else if answerFocusRequest == nil {
-                Button(action: beginAnswerEditing) {
-                    Text(answerText.isEmpty ? "点此键入答案" : answerText)
+                if projection.isGridEnabled {
+                    answerGridPaper(
+                        projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil,
+                        onEdit: beginAnswerEditing
+                    )
+                    gridOverflow(projection)
+                } else if answerFocusRequest == nil && !answerText.isEmpty {
+                    Text(answerText)
                         .font(.system(size: 15))
-                        .foregroundStyle(answerText.isEmpty ? Color.secondary : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
 
     private func beginAnswerEditing() {
+        showsAnswerPaper = true
         answerFocusRequest = UUID()
+    }
+
+    private func collapseAnswerPaper() {
+        if answerFocusRequest != nil { finishKeyboardInput() }
+        answerFocusRequest = nil
+        showsAnswerPaper = false
     }
 
     private func gridCount(_ projection: ShenlunAnswerGridProjection) -> some View {
@@ -1691,6 +1709,7 @@ struct ShenlunPracticeDetailView: View {
         isEditingReferenceAnswer = false
         answerText = histories[id]?.draft?.answerText ?? ""
         answerFocusRequest = nil
+        showsAnswerPaper = false
         answerPaperIndex = 0
         previousReviewAttemptID = histories[id]?.completed.first?.id
         showsHistoryFromAnswer = false
@@ -1707,6 +1726,7 @@ struct ShenlunPracticeDetailView: View {
 
     private func displayReview(_ answer: ShenlunWorkspaceAnswer) {
         answerFocusRequest = nil
+        showsAnswerPaper = false
         answerPaperIndex = 0
         reviewAttemptID = answer.id
         reviewDraft = answer.reviewDraft ?? answer.savedReview
@@ -1739,6 +1759,7 @@ struct ShenlunPracticeDetailView: View {
         scoreSaved = false
         answerText = currentHistory?.draft?.answerText ?? ""
         answerFocusRequest = nil
+        showsAnswerPaper = false
         answerPaperIndex = 0
         showsHistoryFromAnswer = false
         workFocusRequest = UUID()
