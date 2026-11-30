@@ -24,7 +24,7 @@ enum ShenlunPaperPasteParser {
         pattern: #"^([一二三四五六七八九十]+)[、．.]\s*(.*)$"#
     )
     private static let requirementsHeading = try! NSRegularExpression(
-        pattern: #"^(?:作答)?要求\s*[：:]\s*(.*)$"#
+        pattern: #"^(?:作答)?要求(?:\s*[：:]\s*(.*))?$"#
     )
 
     static func parse(_ text: String, kind: ShenlunPaperPasteKind) -> [ShenlunPaperPasteEntry] {
@@ -69,22 +69,38 @@ enum ShenlunPaperPasteParser {
 
     private static func makeEntry(heading: String?, body: String, kind: ShenlunPaperPasteKind) -> ShenlunPaperPasteEntry {
         guard kind == .questions else { return .init(heading: heading, text: body) }
-        let lines = body.components(separatedBy: "\n")
-        for index in lines.indices.dropFirst() {
+        let content = splitQuestionContent(body)
+        return .init(heading: heading, text: content.stem, instructions: content.instructions)
+    }
+
+    static func splitQuestionContent(_ body: String) -> (stem: String, instructions: String) {
+        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: .newlines)
+        for index in lines.indices {
             let line = lines[index].trimmingCharacters(in: .whitespaces)
             guard let match = captures(in: line, using: requirementsHeading) else { continue }
             let stem = lines[..<index].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             let instructions = ([match[0]] + Array(lines[(index + 1)...])).joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return .init(heading: heading, text: stem, instructions: instructions)
+            return (stem, instructions)
         }
-        return .init(heading: heading, text: body)
+        return (body.trimmingCharacters(in: .whitespacesAndNewlines), "")
+    }
+
+    static func questionEditorText(stem: String, instructions: String) -> String {
+        let requirements = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !requirements.isEmpty else { return stem }
+        let firstLine = requirements.prefix { !$0.isNewline }
+        let needsHeading = captures(in: String(firstLine), using: requirementsHeading) == nil
+        return stem + "\n" + (needsHeading ? "要求：" + requirements : requirements)
     }
 
     private static func captures(in text: String, using regex: NSRegularExpression) -> [String]? {
         guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (1..<match.numberOfRanges).map { index in
-            Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+            let capture = match.range(at: index)
+            guard capture.location != NSNotFound, let captured = Range(capture, in: text) else { return "" }
+            return String(text[captured])
         }
     }
 }

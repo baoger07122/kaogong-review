@@ -70,6 +70,7 @@ enum ShenlunWorkspaceBehavior {
         }
         checkMaterialFormatting()
         checkPaperPaste()
+        checkCombinedQuestionContent()
         print("PASS Shenlun answer grid, PDF page selection, material formatting, and paper paste")
     }
 
@@ -94,6 +95,23 @@ enum ShenlunWorkspaceBehavior {
         precondition(unnumbered.map(\.text) == ["第一行。\n\n第二段。", "下一题。"])
         let single = ShenlunPaperPasteParser.parse("第一段\n第二段", kind: .materials)
         precondition(single == [.init(heading: nil, text: "第一段\n第二段")])
+    }
+
+    private static func checkCombinedQuestionContent() {
+        let combined = ShenlunPaperPasteParser.questionEditorText(stem: "概括问题。", instructions: "准确。\n不超过 300 字。")
+        precondition(combined == "概括问题。\n要求：准确。\n不超过 300 字。")
+        let split = ShenlunPaperPasteParser.splitQuestionContent(combined)
+        precondition(split.stem == "概括问题。" && split.instructions == "准确。\n不超过 300 字。")
+        let separateHeading = ShenlunPaperPasteParser.splitQuestionContent("概括问题。\r\n\r\n作答要求\r\n准确。")
+        precondition(separateHeading.stem == "概括问题。" && separateHeading.instructions == "准确。")
+        let unmarked = ShenlunPaperPasteParser.splitQuestionContent("概括问题。\n注意联系给定材料。")
+        precondition(unmarked.stem == "概括问题。\n注意联系给定材料。" && unmarked.instructions.isEmpty)
+        let requirementsOnly = ShenlunPaperPasteParser.splitQuestionContent("要求：准确。")
+        precondition(requirementsOnly.stem.isEmpty && requirementsOnly.instructions == "准确。")
+        precondition(
+            ShenlunPaperPasteParser.questionEditorText(stem: "题干。", instructions: "作答要求：准确。")
+                == "题干。\n作答要求：准确。"
+        )
     }
 
     private static func checkMaterialFormatting() {

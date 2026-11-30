@@ -767,7 +767,10 @@ struct ShenlunPracticeDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             if projection.isGridEnabled {
-                answerGridPaper(projection, minimumWordCount: question.minimumWordCount, onEdit: beginAnswerEditing)
+                answerGridPaper(
+                    projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil,
+                    onEdit: beginAnswerEditing
+                )
                 gridOverflow(projection)
             } else if answerFocusRequest == nil {
                 Button(action: beginAnswerEditing) {
@@ -1010,7 +1013,7 @@ struct ShenlunPracticeDetailView: View {
                             isReview: true
                         )
                         gridCount(projection)
-                        answerGridPaper(projection, minimumWordCount: question.minimumWordCount)
+                        answerGridPaper(projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil)
                         gridOverflow(projection)
                     } else {
                         Text(answer.answerText).font(.system(size: 15)).textSelection(.enabled)

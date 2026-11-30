@@ -19,12 +19,14 @@ struct ShenlunWorkspaceEditorView: View {
 
     @State private var practice: ShenlunWorkspacePractice?
     @State private var questionDrafts: [ShenlunWorkspaceQuestion]
+    @State private var paperQuestionText: [String: String] = [:]
     @State private var selectedQuestionID: String
     @State private var draftPracticeID: String
     @State private var compactPaperSection: ShenlunPaperPasteKind = .materials
     @State private var batchPasteKind: ShenlunPaperPasteKind?
     @State private var materials: [ShenlunWorkspaceMaterial] = []
     @State private var selectedMaterialID: String?
+    @State private var showsPaperMaterialPicker = false
     @State private var materialFormatting: [String: MaterialFormattingState] = [:]
     @State private var newAssets: [ShenlunWorkspaceAsset] = []
     @State private var deletingAssetIDs = Set<String>()
@@ -375,6 +377,7 @@ struct ShenlunWorkspaceEditorView: View {
     private func removeSelectedQuestion() {
         guard questionDrafts.count > 1,
               let index = questionDrafts.firstIndex(where: { $0.id == selectedQuestionID }) else { return }
+        paperQuestionText.removeValue(forKey: selectedQuestionID)
         questionDrafts.remove(at: index)
         selectedQuestionID = questionDrafts[min(index, questionDrafts.count - 1)].id
     }
@@ -420,19 +423,20 @@ struct ShenlunWorkspaceEditorView: View {
         }
         let current = question
         let initial = ShenlunWorkspaceQuestion(id: current.id, practiceID: draftPracticeID, order: 0)
-        let replacesBlankQuestion = questionDrafts.count == 1 && current == initial
+        let isBlankEditor = paperQuestionText[current.id]?.allSatisfy(\.isWhitespace) ?? true
+        let replacesBlankQuestion = questionDrafts.count == 1 && current == initial && isBlankEditor
         let firstOrder = replacesBlankQuestion ? 0 : questionDrafts.count
         let drafts = entries.enumerated().map { index, entry in
             ShenlunWorkspaceQuestion(
                 practiceID: draftPracticeID,
                 order: firstOrder + index,
-                originalNumber: entry.heading ?? "",
                 title: entry.text,
                 instructions: entry.instructions
             )
         }
         guard let first = drafts.first else { return }
         if replacesBlankQuestion {
+            paperQuestionText.removeValue(forKey: current.id)
             questionDrafts = drafts
         } else {
             questionDrafts.append(contentsOf: drafts)
@@ -457,40 +461,38 @@ struct ShenlunWorkspaceEditorView: View {
                 }
             }
             .pickerStyle(.segmented)
-            editorFieldTitle("题目来源")
-            TextField("可选，例如：2025 年国考", text: draft.source)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 15))
-            editorFieldTitle("原题号")
-            TextField("可选", text: draft.originalNumber)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 15))
-            editorFieldTitle("分值与字数范围")
+            if kind == .single {
+                editorFieldTitle("题目来源")
+                TextField("可选，例如：2025 年国考", text: draft.source)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 15))
+                editorFieldTitle("原题号")
+                TextField("可选", text: draft.originalNumber)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 15))
+            }
+            editorFieldTitle(kind == .paper ? "分值与字数上限" : "分值与字数范围")
             HStack(spacing: 8) {
                 TextField("满分", text: fullScoreBinding)
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("满分")
-                TextField("字数下限", text: minimumWordCountBinding)
-                    .keyboardType(.numberPad)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("字数下限")
+                if kind == .single {
+                    TextField("字数下限", text: minimumWordCountBinding)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("字数下限")
+                }
                 TextField("字数上限", text: maximumWordCountBinding)
                     .keyboardType(.numberPad)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("字数上限")
             }
             .font(.system(size: 15))
-            if !materials.isEmpty {
+            if kind == .paper {
+                paperMaterialPickerRow(for: draft)
+            } else if !materials.isEmpty {
                 editorFieldTitle("关联材料")
-                if isCreatingPaper {
-                    HStack(spacing: 12) {
-                        Button("关联全部") { setQuestionMaterials(materials.map(\.id), for: draft) }
-                        Button("本题无需材料") { setQuestionMaterials([], for: draft) }
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AppTheme.accent)
-                }
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(materials) { material in
                         Toggle(material.title, isOn: materialSelectionBinding(material, question: draft))
@@ -510,23 +512,124 @@ struct ShenlunWorkspaceEditorView: View {
 
     private var questionContentSection: some View {
         editorCard("题干与作答要求", icon: "list.bullet.rectangle") {
-            editorFieldTitle("题干（必填）")
-            ShenlunAdaptiveTextEditor(
-                text: questionBinding.title,
-                minimumHeight: 160,
-                growsWithContent: true,
-                fontSize: 15,
-                accessibilityIdentifier: "shenlun-question-stem"
-            )
-            editorFieldTitle("作答要求")
-            ShenlunAdaptiveTextEditor(
-                text: questionBinding.instructions,
-                minimumHeight: 90,
-                growsWithContent: true,
-                fontSize: 15,
-                accessibilityIdentifier: "shenlun-question-instructions"
-            )
+            if kind == .paper {
+                editorFieldTitle("作答要求可另起一行，以「要求：」开头")
+                ShenlunAdaptiveTextEditor(
+                    text: paperQuestionContentBinding,
+                    minimumHeight: 200,
+                    growsWithContent: true,
+                    fontSize: 15,
+                    accessibilityIdentifier: "shenlun-paper-question-content"
+                )
+            } else {
+                editorFieldTitle("题干（必填）")
+                ShenlunAdaptiveTextEditor(
+                    text: questionBinding.title,
+                    minimumHeight: 160,
+                    growsWithContent: true,
+                    fontSize: 15,
+                    accessibilityIdentifier: "shenlun-question-stem"
+                )
+                editorFieldTitle("作答要求")
+                ShenlunAdaptiveTextEditor(
+                    text: questionBinding.instructions,
+                    minimumHeight: 90,
+                    growsWithContent: true,
+                    fontSize: 15,
+                    accessibilityIdentifier: "shenlun-question-instructions"
+                )
+            }
         }
+    }
+
+    private func paperMaterialPickerRow(for draft: Binding<ShenlunWorkspaceQuestion>) -> some View {
+        let current = draft.wrappedValue
+        let selectedIDs = Set(current.materialIDs)
+        let count = materials.lazy.filter { selectedIDs.contains($0.id) }.count
+        let summary: String
+        if count == 0 {
+            summary = current.materialDecisionMade == true ? "无需材料" : "未选择"
+        } else {
+            summary = count == materials.count ? "全部 \(count) 份" : "已关联 \(count) 份"
+        }
+        return Button { showsPaperMaterialPicker = true } label: {
+            HStack(spacing: 8) {
+                Label("关联材料", systemImage: "link")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 4)
+                Text(summary)
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(AppTheme.accent)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关联材料")
+        .accessibilityValue(summary)
+        .accessibilityIdentifier("shenlun-paper-material-relations")
+        .popover(isPresented: $showsPaperMaterialPicker, arrowEdge: .top) {
+            paperMaterialChooser(for: draft)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private func paperMaterialChooser(for draft: Binding<ShenlunWorkspaceQuestion>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("关联材料").font(.headline)
+                Spacer()
+                Button("完成") { showsPaperMaterialPicker = false }
+                    .fontWeight(.semibold)
+                    .frame(minHeight: 44)
+            }
+            HStack(spacing: 12) {
+                if !materials.isEmpty {
+                    Button("关联全部") { setQuestionMaterials(materials.map(\.id), for: draft) }
+                }
+                Button("本题无需材料") { setQuestionMaterials([], for: draft) }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .frame(minHeight: 36)
+            if materials.isEmpty {
+                Text("套卷还没有材料")
+                    .font(AppTheme.auxiliaryFont)
+                    .foregroundStyle(.secondary)
+            } else {
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(materials.enumerated()), id: \.element.id) { index, material in
+                            let name = material.title.isEmpty ? "材料 \(index + 1)" : material.title
+                            Toggle(name, isOn: materialSelectionBinding(material, question: draft))
+                                .font(.system(size: 14))
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(materials.count, 6)) * 44)
+            }
+        }
+        .tint(AppTheme.accent)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(idealWidth: 320, maxWidth: 320)
+    }
+
+    private var paperQuestionContentBinding: Binding<String> {
+        let draft = question
+        return Binding(
+            get: {
+                paperQuestionText[draft.id]
+                    ?? ShenlunPaperPasteParser.questionEditorText(stem: draft.title, instructions: draft.instructions)
+            },
+            set: { paperQuestionText[draft.id] = $0 }
+        )
     }
 
     private var materialsSection: some View {
@@ -969,7 +1072,15 @@ struct ShenlunWorkspaceEditorView: View {
             errorMessage = "套卷名称不能为空。"
             return
         }
-        for (index, draft) in questionDrafts.enumerated() {
+        let drafts = questionDrafts.map { question in
+            guard kind == .paper, let raw = paperQuestionText[question.id] else { return question }
+            let content = ShenlunPaperPasteParser.splitQuestionContent(raw)
+            var draft = question
+            draft.title = content.stem
+            draft.instructions = content.instructions
+            return draft
+        }
+        for (index, draft) in drafts.enumerated() {
             if let message = validationMessage(for: draft) {
                 selectedQuestionID = draft.id
                 compactPaperSection = .questions
@@ -1010,9 +1121,12 @@ struct ShenlunWorkspaceEditorView: View {
             name: kind == .single ? question.title.trimmingCharacters(in: .whitespacesAndNewlines) : name,
             kind: kind
         )
-        let savedQuestions = questionDrafts.enumerated().map { index, draft in
+        let savedQuestions = drafts.enumerated().map { index, draft in
             var saved = draft
-            saved.title = draft.title
+            if kind == .paper {
+                saved.originalNumber = ""
+                saved.minimumWordCount = nil
+            }
             saved.materialIDs = materialIDs.filter { draft.materialIDs.contains($0) }
             saved.materialDecisionMade = draft.materialDecisionMade == true || !saved.materialIDs.isEmpty
             saved.revision += 1
@@ -1058,7 +1172,7 @@ struct ShenlunWorkspaceEditorView: View {
         if question.title.allSatisfy(\.isWhitespace) { return "题干不能为空。" }
         if let score = question.fullScore, !score.isFinite || score <= 0 { return "满分请填写大于 0 的数字。" }
         if let maximum = question.maximumWordCount, maximum <= 0 { return "字数上限必须是正整数。" }
-        if let minimum = question.minimumWordCount {
+        if kind == .single, let minimum = question.minimumWordCount {
             if minimum <= 0 { return "字数下限必须是正整数。" }
             guard let maximum = question.maximumWordCount else { return "填写字数下限时，必须同时填写字数上限。" }
             if minimum > maximum { return "字数下限不能大于字数上限。" }
