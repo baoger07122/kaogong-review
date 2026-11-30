@@ -83,6 +83,7 @@ struct ShenlunPracticeDetailView: View {
     @State private var workFocusRequest: UUID?
     @State private var isEditingReferenceAnswer = false
     @State private var selectedReviewSection: ShenlunReviewSection = .answer
+    @State private var showsDrawingTools = true
     @State private var isDoodling = false
     @State private var isClosingDoodle = false
     @State private var drawingData = ""
@@ -212,17 +213,11 @@ struct ShenlunPracticeDetailView: View {
             let dualPane = proxy.size.width >= 680
             let available = max(0, proxy.size.width - 1)
             let paneWidth = available / 2
-            let movesDrawingToolsBelowBar = proxy.size.width < 580
+            let readerWidth = dualPane ? paneWidth : proxy.size.width
             VStack(spacing: 0) {
-                if isDoodling && movesDrawingToolsBelowBar {
-                    drawingToolbar
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 6)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
                 if dualPane {
                     HStack(spacing: 0) {
-                        leftPane.frame(width: paneWidth)
+                        leftPane(width: readerWidth).frame(width: paneWidth)
                         Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
                         rightPane.frame(width: paneWidth).frame(maxHeight: .infinity)
                     }
@@ -238,7 +233,7 @@ struct ShenlunPracticeDetailView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             ScrollView {
                                 VStack(spacing: 12) {
-                                    leftPane
+                                    leftPane(width: readerWidth)
                                         .frame(height: 390)
                                         .id("shenlun-reading-pane")
                                     rightPane
@@ -263,7 +258,7 @@ struct ShenlunPracticeDetailView: View {
             .background(Color.white)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    practiceToolbar(showsInlineDrawingTools: !movesDrawingToolsBelowBar)
+                    practiceActionsMenu
                 }
                 .documentToolbarBackground()
             }
@@ -341,73 +336,49 @@ struct ShenlunPracticeDetailView: View {
         loadedDrawingKey == drawingLoadKey && activeLayer?.isVisible == true && drawingMaterial?.showAllLayers == true
     }
 
-    private func practiceToolbar(showsInlineDrawingTools: Bool) -> some View {
-        HStack(spacing: 8) {
-            if isDoodling {
-                if showsInlineDrawingTools { drawingToolbar }
-            } else {
-                Button(action: openDoodling) {
-                    Image(systemName: "pencil.and.scribble")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 36, height: 44)
-                }
-                .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
-                .disabled(!canOpenDoodling)
-                .accessibilityLabel("涂鸦")
-                .accessibilityIdentifier("shenlun-doodle-open")
-            }
-
-            Button { isShowingLayerMenu.toggle() } label: {
-                Image(systemName: "square.3.layers.3d")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 36, height: 44)
-            }
-            .disabled(drawingMaterial == nil)
-            .accessibilityLabel("批注图层")
-            .accessibilityIdentifier("shenlun-doodle-layers")
-            .popover(isPresented: $isShowingLayerMenu, arrowEdge: .top) { layerPopover }
-
-            Menu {
-                if let currentQuestion {
-                    Button {
-                        commitDrawingBeforeTransition { onEditQuestion(currentQuestion.id) }
-                    } label: { Label("编辑题目", systemImage: "pencil") }
-                }
-                if practice.kind == .paper {
-                    Button(action: editCurrentPaper) { Label("编辑套卷", systemImage: "doc.on.doc") }
-                        .accessibilityIdentifier("shenlun-edit-paper")
-                    Button {
-                        commitDrawingBeforeTransition(onAddQuestion)
-                    } label: { Label("添加题目", systemImage: "plus") }
-                }
+    private var practiceActionsMenu: some View {
+        Menu {
+            if let currentQuestion {
                 Button {
-                    selectMaterial(nil)
-                } label: { Label("查看作答要求", systemImage: "doc.text") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 36, height: 44)
+                    commitDrawingBeforeTransition { onEditQuestion(currentQuestion.id) }
+                } label: { Label("编辑题目", systemImage: "pencil") }
             }
-            .accessibilityLabel("更多操作")
-            .accessibilityIdentifier("shenlun-more-actions")
+            if practice.kind == .paper {
+                Button(action: editCurrentPaper) { Label("编辑套卷", systemImage: "doc.on.doc") }
+                    .accessibilityIdentifier("shenlun-edit-paper")
+                Button {
+                    commitDrawingBeforeTransition(onAddQuestion)
+                } label: { Label("添加题目", systemImage: "plus") }
+            }
+            Button {
+                selectMaterial(nil)
+            } label: { Label("查看作答要求", systemImage: "doc.text") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 36, height: 44)
         }
+        .accessibilityLabel("更多操作")
+        .accessibilityIdentifier("shenlun-more-actions")
     }
 
     private var drawingToolbar: some View {
         NativePencilDrawingToolbar(
             controller: pencilController,
-            toolsEnabled: pencilController.canvasReady && canOpenDoodling,
+            toolsEnabled: canOpenDoodling && (!isDoodling || pencilController.canvasReady),
             isClosing: isClosingDoodle,
             closeIdentifier: "shenlun-doodle-close",
+            closeLabel: "收起涂鸦工具",
+            onActivate: isDoodling ? nil : openDoodling,
             onClose: closeDoodling
         ) {
             EmptyView()
         }
     }
 
-    private var leftPane: some View {
+    private func leftPane(width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            materialSelector
+            readerHeader(drawingToolsFitInline: width >= 440)
             if currentQuestionMaterials.isEmpty && !didDecideCurrentQuestionMaterials {
                 Label("尚未设置给定材料", systemImage: "info.circle")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -541,7 +512,48 @@ struct ShenlunPracticeDetailView: View {
             }
             .padding(.horizontal, 14)
         }
-        .frame(height: 50)
+    }
+
+    private func readerHeader(drawingToolsFitInline: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                materialSelector
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !showsDrawingTools {
+                    Button { showsDrawingTools = true } label: {
+                        Image(systemName: "pencil.and.scribble")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 36, height: 44)
+                    }
+                    .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
+                    .accessibilityLabel("展开涂鸦工具")
+                    .accessibilityIdentifier("shenlun-doodle-open")
+                } else if drawingToolsFitInline {
+                    drawingToolbar.fixedSize(horizontal: true, vertical: false)
+                }
+                Button { isShowingLayerMenu.toggle() } label: {
+                    Image(systemName: "square.3.layers.3d")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 36, height: 44)
+                }
+                .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
+                .foregroundStyle(AppTheme.accent)
+                .disabled(drawingMaterial == nil)
+                .accessibilityLabel("批注图层")
+                .accessibilityIdentifier("shenlun-doodle-layers")
+                .popover(isPresented: $isShowingLayerMenu) {
+                    layerPopover.presentationCompactAdaptation(.popover)
+                }
+            }
+            .frame(height: 50)
+            .padding(.trailing, 10)
+            if showsDrawingTools && !drawingToolsFitInline {
+                drawingToolbar
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+            }
+        }
         .background(Color.white)
     }
 
@@ -2257,12 +2269,17 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func closeDoodling() {
-        guard isDoodling, !isClosingDoodle else { return }
+        guard !isClosingDoodle else { return }
+        guard isDoodling else {
+            showsDrawingTools = false
+            return
+        }
         isClosingDoodle = true
         pencilController.commit {
             isClosingDoodle = false
             guard isDoodling, persistDrawingNow(updatesPreview: true) else { return }
             isDoodling = false
+            showsDrawingTools = false
             pencilController.showSettings = false
         }
     }

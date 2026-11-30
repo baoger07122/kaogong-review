@@ -12,9 +12,13 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         let textReader = element(app, identifier: "shenlun-readable-material")
         XCTAssertTrue(textReader.waitForExistence(timeout: 15))
         XCTAssertFalse(element(app, identifier: "shenlun-reader-zoom").exists)
-        let openDoodle = app.buttons["shenlun-doodle-open"].firstMatch
-        XCTAssertTrue(openDoodle.waitForExistence(timeout: 5))
-        openDoodle.tap()
+        let pen = app.buttons["画笔"].firstMatch
+        let penReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
+            object: pen
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [penReady], timeout: 5), .completed)
+        pen.tap()
 
         let reader = element(app, identifier: "shenlun-material-reader")
         XCTAssertTrue(reader.waitForExistence(timeout: 15))
@@ -77,26 +81,32 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(material.waitForExistence(timeout: 10))
         let requirements = app.buttons["shenlun-requirements-tab"].firstMatch
         requirements.tap()
-        let doodle = app.buttons["shenlun-doodle-open"].firstMatch
+        let pen = app.buttons["画笔"].firstMatch
+        let expandDoodle = app.buttons["shenlun-doodle-open"].firstMatch
         let layers = app.buttons["shenlun-doodle-layers"].firstMatch
         let more = element(app, identifier: "shenlun-more-actions")
         let ready = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
-            object: doodle
+            object: pen
         )
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        XCTAssertFalse(expandDoodle.exists)
         XCTAssertTrue(layers.exists)
         XCTAssertTrue(more.exists)
-        XCTAssertLessThan(doodle.frame.midX, layers.frame.midX)
+        XCTAssertEqual(layers.frame.midY, requirements.frame.midY, accuracy: 3)
+        if app.frame.width >= 950 {
+            XCTAssertEqual(pen.frame.midY, requirements.frame.midY, accuracy: 3)
+            XCTAssertLessThan(requirements.frame.midX, pen.frame.midX)
+            XCTAssertLessThan(pen.frame.midX, layers.frame.midX)
+        }
         XCTAssertLessThan(layers.frame.midX, more.frame.midX)
         layers.tap()
         let closeLayers = app.buttons["关闭"].firstMatch
         XCTAssertTrue(closeLayers.waitForExistence(timeout: 5))
         closeLayers.tap()
 
-        doodle.tap()
         let canvas = element(app, identifier: "shenlun-page-drawing-\(practiceID)-requirements-default")
-        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        XCTAssertFalse(canvas.exists)
         let fingerDrawing = app.buttons["开启手指涂鸦"].firstMatch
         let fingerReady = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
@@ -104,11 +114,16 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [fingerReady], timeout: 5), .completed)
         fingerDrawing.tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["关闭手指涂鸦"].firstMatch.waitForExistence(timeout: 5))
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.24))
         let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.24))
         start.press(forDuration: 0.1, thenDragTo: end)
         app.buttons["shenlun-doodle-close"].firstMatch.tap()
-        XCTAssertTrue(doodle.waitForExistence(timeout: 10))
+        XCTAssertTrue(expandDoodle.waitForExistence(timeout: 10))
+        expandDoodle.tap()
+        XCTAssertTrue(pen.waitForExistence(timeout: 5))
+        XCTAssertFalse(canvas.exists)
 
         let showAnnotations = app.buttons["shenlun-toggle-original-text-paper"].firstMatch
         XCTAssertTrue(showAnnotations.exists)

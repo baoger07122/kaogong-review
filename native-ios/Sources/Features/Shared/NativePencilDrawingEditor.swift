@@ -419,7 +419,9 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
     let toolsEnabled: Bool
     let isClosing: Bool
     let closeIdentifier: String
+    let closeLabel: String
     let waitsForCloseFeedback: Bool
+    let onActivate: (() -> Void)?
     let onClose: (() -> Void)?
     let contextControls: ContextControls
 
@@ -430,7 +432,9 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
         toolsEnabled: Bool = true,
         isClosing: Bool = false,
         closeIdentifier: String = "drawing-close",
+        closeLabel: String = "退出涂鸦",
         waitsForCloseFeedback: Bool = true,
+        onActivate: (() -> Void)? = nil,
         onClose: (() -> Void)?,
         @ViewBuilder contextControls: () -> ContextControls
     ) {
@@ -438,7 +442,9 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
         self.toolsEnabled = toolsEnabled
         self.isClosing = isClosing
         self.closeIdentifier = closeIdentifier
+        self.closeLabel = closeLabel
         self.waitsForCloseFeedback = waitsForCloseFeedback
+        self.onActivate = onActivate
         self.onClose = onClose
         self.contextControls = contextControls()
     }
@@ -446,7 +452,7 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
     var body: some View {
         NativeDoodleToolbarCapsule {
             if onClose != nil {
-                tool("xmark", label: "退出涂鸦", showsConfirmedPress: showsCloseFeedback) {
+                tool("xmark", label: closeLabel, showsConfirmedPress: showsCloseFeedback) {
                     guard !showsCloseFeedback, !isClosing else { return }
                     if waitsForCloseFeedback { showsCloseFeedback = true }
                     else { onClose?() }
@@ -484,25 +490,37 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
     private var drawingTools: some View {
         HStack(spacing: 2) {
             contextControls
-            tool(controller.eraser ? "pencil.tip.crop.circle" : "pencil.tip.crop.circle.fill",
-                 label: "画笔", active: !controller.eraser) {
+            tool(penIsSelected ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle",
+                 label: "画笔", active: penIsSelected) {
+                onActivate?()
                 controller.selectPenTool()
             }
-            tool(controller.eraser ? "eraser.fill" : "eraser",
-                 label: "橡皮擦", active: controller.eraser, action: controller.selectEraserTool)
-                .accessibilityHint("只擦除橡皮擦范围内的笔迹")
+            tool(eraserIsSelected ? "eraser.fill" : "eraser", label: "橡皮擦", active: eraserIsSelected) {
+                onActivate?()
+                controller.selectEraserTool()
+            }
+            .accessibilityHint("只擦除橡皮擦范围内的笔迹")
             tool("arrow.uturn.backward", label: "撤销", action: controller.undo)
+                .disabled(onActivate != nil)
             tool("trash", label: "清空涂鸦", action: controller.requestClear)
-            tool("paintpalette", label: controller.showSettings ? "收起画笔调节" : "展开画笔调节",
-                 active: controller.showSettings) {
+                .disabled(onActivate != nil)
+            tool("paintpalette", label: settingsAreVisible ? "收起画笔调节" : "展开画笔调节",
+                 active: settingsAreVisible) {
+                onActivate?()
                 controller.showSettings.toggle()
             }
-            tool("hand.draw", label: controller.fingerDrawingEnabled ? "关闭手指涂鸦" : "开启手指涂鸦",
-                 active: controller.fingerDrawingEnabled) {
+            tool("hand.draw", label: fingerDrawingIsEnabled ? "关闭手指涂鸦" : "开启手指涂鸦",
+                 active: fingerDrawingIsEnabled) {
+                onActivate?()
                 controller.fingerDrawingEnabled.toggle()
             }
         }
     }
+
+    private var penIsSelected: Bool { onActivate == nil && !controller.eraser }
+    private var eraserIsSelected: Bool { onActivate == nil && controller.eraser }
+    private var settingsAreVisible: Bool { onActivate == nil && controller.showSettings }
+    private var fingerDrawingIsEnabled: Bool { onActivate == nil && controller.fingerDrawingEnabled }
 
     private func tool(
         _ symbol: String,
