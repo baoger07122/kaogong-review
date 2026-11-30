@@ -109,6 +109,62 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testDraftDoubtCanBeEditedAndDeleted() {
+        continueAfterFailure = false
+        let sessionID = UUID().uuidString
+        let app = launchShenlunFixture(sessionID: sessionID)
+        let practice = element(app, identifier: "shenlun-practice-ui-test-\(sessionID)-practice")
+        XCTAssertTrue(practice.waitForExistence(timeout: 15))
+        practice.tap()
+
+        let scroll = app.scrollViews["shenlun-active-answer-scroll"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10))
+        let add = app.buttons["记疑惑"].firstMatch
+        for _ in 0..<4 where !add.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(add.isHittable)
+        add.tap()
+
+        let editor = app.textViews["shenlun-doubt-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("First doubt")
+        let save = app.buttons["shenlun-doubt-save"]
+        save.tap()
+
+        let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shenlun-doubt-actions-")).firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        let edit = app.buttons["编辑疑惑"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "First doubt")
+        editor.tap()
+        editor.typeText(" revised")
+        save.tap()
+        let updated = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "revised")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["缩放测试材料 · 第 1 页"].exists)
+
+        let delete = app.buttons["删除疑惑"].firstMatch
+        let confirmation = app.alerts["删除这条疑惑？"]
+        actions.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["取消"].tap()
+        XCTAssertTrue(updated.exists)
+
+        actions.tap()
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["删除"].tap()
+        XCTAssertTrue(app.staticTexts["还没有记录疑惑"].waitForExistence(timeout: 5))
+        XCTAssertFalse(updated.exists)
+    }
+
+    @MainActor
     func testNewPaperMaterialEditorUsesAvailableHeightAndKeepsDraftsWhenSwitching() {
         let app = launchShenlunFixture(sessionID: UUID().uuidString)
         let paperTab = app.buttons["shenlun-entry-paper"]

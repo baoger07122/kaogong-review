@@ -30,6 +30,14 @@ private enum ShenlunLayerNameTarget: Equatable {
     var title: String { self == .new ? "新建图层" : "重命名图层" }
 }
 
+private struct ShenlunDoubtTarget: Identifiable {
+    let doubt: ShenlunWorkspaceDoubt
+    let reviewAttemptID: String?
+    let isNew: Bool
+
+    var id: String { doubt.id }
+}
+
 struct ShenlunPracticeDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
@@ -83,7 +91,8 @@ struct ShenlunPracticeDetailView: View {
     @State private var layerName = ""
     @State private var layerNameError: String?
     @State private var isSavingLayerName = false
-    @State private var isShowingDoubtEditor = false
+    @State private var doubtEditorTarget: ShenlunDoubtTarget?
+    @State private var doubtToDelete: ShenlunDoubtTarget?
     @State private var doubtText = ""
     @State private var answerPaperIndex = 0
     @State private var didLoad = false
@@ -259,15 +268,28 @@ struct ShenlunPracticeDetailView: View {
         .navigationTitle(practice.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .sheet(isPresented: $isShowingDoubtEditor) { doubtEditorSheet }
+        .sheet(item: $doubtEditorTarget) { target in doubtEditorSheet(for: target) }
         .sheet(isPresented: $showsBackfill) { backfillSheet }
         .alert("申论工作区", isPresented: Binding(
-            get: { errorMessage != nil && !showsBackfill && !isShowingDoubtEditor },
+            get: { errorMessage != nil && !showsBackfill && doubtEditorTarget == nil && doubtToDelete == nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
             Button("好", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .alert("删除这条疑惑？", isPresented: Binding(
+            get: { doubtToDelete != nil },
+            set: { if !$0 { doubtToDelete = nil } }
+        ), presenting: doubtToDelete) { target in
+            Button("取消", role: .cancel) { doubtToDelete = nil }
+            Button("删除", role: .destructive) {
+                finishKeyboardInput()
+                doubtToDelete = nil
+                _ = applyDoubtChange(target, body: nil)
+            }
+        } message: { _ in
+            Text("删除后无法恢复。")
         }
         .onChange(of: isShowingLayerMenu) { _, shown in
             if !shown { cancelLayerNameEntry() }
@@ -680,6 +702,7 @@ struct ShenlunPracticeDetailView: View {
                     }
                     .padding(12)
                 }
+                .accessibilityIdentifier("shenlun-active-answer-scroll")
                 .onChange(of: answerFocusRequest, initial: true) { _, request in
                     if request != nil { scroll.scrollTo("shenlun-answer-paper-start", anchor: .top) }
                 }
@@ -894,7 +917,7 @@ struct ShenlunPracticeDetailView: View {
                     .font(.system(size: 15, weight: .medium))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                Button(action: openDoubtEditor) {
+                Button { openDoubtEditor() } label: {
                     Label("记疑惑", systemImage: "plus")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(minHeight: 44)
@@ -909,18 +932,9 @@ struct ShenlunPracticeDetailView: View {
                     .padding(.bottom, 4)
             }
             ForEach(doubts) { doubt in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(doubt.body)
-                        .font(.system(size: 14))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let anchor = doubtAnchor(doubt) {
-                        Button(anchor) { goToDoubtAnchor(doubt) }
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppTheme.accent)
-                    }
-                }
-                .padding(10)
-                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                doubtCardContent(doubt)
+                    .padding(10)
+                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(.horizontal, 14)
@@ -928,6 +942,42 @@ struct ShenlunPracticeDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityIdentifier("shenlun-active-doubts")
+    }
+
+    private func doubtCardContent(_ doubt: ShenlunWorkspaceDoubt) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(doubt.body)
+                    .font(.system(size: 14))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+                if let anchor = doubtAnchor(doubt) {
+                    Button(anchor) { goToDoubtAnchor(doubt) }
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(minHeight: 30)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                Button { openDoubtEditor(for: doubt) } label: {
+                    Label("编辑疑惑", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    doubtToDelete = ShenlunDoubtTarget(doubt: doubt, reviewAttemptID: reviewAttemptID, isNew: false)
+                } label: {
+                    Label("删除疑惑", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(AppTheme.accent)
+            .accessibilityLabel("疑惑操作")
+            .accessibilityIdentifier("shenlun-doubt-actions-\(doubt.id)")
+        }
     }
 
     private func doubtAnchor(_ doubt: ShenlunWorkspaceDoubt) -> String? {
@@ -1062,7 +1112,7 @@ struct ShenlunPracticeDetailView: View {
     private func localReviewSection(answer: ShenlunWorkspaceAnswer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             reviewCard("疑惑") {
-                Button(action: openDoubtEditor) {
+                Button { openDoubtEditor() } label: {
                     Label("记疑惑", systemImage: "plus").frame(minHeight: 44)
                 }
                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(AppTheme.accent)
@@ -1074,13 +1124,7 @@ struct ShenlunPracticeDetailView: View {
                 }
                 ForEach($reviewDraft.doubts) { $doubt in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(doubt.body).font(.system(size: 14))
-                        if let anchor = doubtAnchor(doubt) {
-                            Button(anchor) { goToDoubtAnchor(doubt) }
-                                .font(.system(size: 12))
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(minHeight: 30)
-                        }
+                        doubtCardContent(doubt)
                         TextField("记录这条疑惑的结论", text: Binding(
                             get: { doubt.conclusion ?? "" },
                             set: { doubt.conclusion = $0 }
@@ -1298,35 +1342,37 @@ struct ShenlunPracticeDetailView: View {
         }
     }
 
-    private var doubtEditorSheet: some View {
+    private func doubtEditorSheet(for target: ShenlunDoubtTarget) -> some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 10) {
-                Text("记录当前题目中的一个具体疑惑。可在复盘时继续补充或逐条核对。")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                if target.isNew {
+                    Text("每次保存一条疑惑。")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                }
                 ShenlunCommittedTextEditor(text: $doubtText, accessibilityIdentifier: "shenlun-doubt-text")
                     .padding(6)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-                if let currentMaterial {
-                    let anchorPage = currentMaterial.kind == .pdf ? sourcePageIndex : pageIndex
-                    Text("锚点：\(currentMaterial.title) · 第 \(anchorPage + 1) 页")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                } else if isRequirementsPage {
-                    Text("锚点：作答要求 · 第 \(pageIndex + 1) 页")
+                if let anchor = doubtAnchor(target.doubt) {
+                    Text(anchor)
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 sheetError
             }
             .padding(16)
-            .navigationTitle("记疑惑")
+            .navigationTitle(target.isNew ? "记疑惑" : "编辑疑惑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         errorMessage = nil
-                        isShowingDoubtEditor = false
+                        doubtEditorTarget = nil
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("保存") { saveDoubt() }.disabled(doubtText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { saveDoubt(for: target) }
+                        .disabled(doubtText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("shenlun-doubt-save")
+                }
             }
         }
         .presentationDetents([.medium, .large])
@@ -1849,38 +1895,76 @@ struct ShenlunPracticeDetailView: View {
         }
     }
 
-    private func openDoubtEditor() {
-        doubtText = ""
-        isShowingDoubtEditor = true
+    private func openDoubtEditor(for existing: ShenlunWorkspaceDoubt? = nil) {
+        guard let questionID else { return }
+        if let existing {
+            doubtText = existing.body
+            doubtEditorTarget = ShenlunDoubtTarget(doubt: existing, reviewAttemptID: reviewAttemptID, isNew: false)
+        } else {
+            var doubt = ShenlunWorkspaceDoubt(
+                questionID: questionID,
+                body: "",
+                materialID: selectedMaterialID,
+                pageIndex: currentMaterial?.kind == .pdf ? sourcePageIndex : pageIndex
+            )
+            doubt.materialTitle = currentMaterial?.title
+            doubt.materialVersionID = currentMaterial?.versionID
+            doubtText = ""
+            doubtEditorTarget = ShenlunDoubtTarget(doubt: doubt, reviewAttemptID: reviewAttemptID, isNew: true)
+        }
+        errorMessage = nil
     }
 
-    private func saveDoubt() {
-        guard let questionID else { return }
+    private func saveDoubt(for target: ShenlunDoubtTarget) {
+        finishKeyboardInput()
         let text = doubtText
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        var doubt = ShenlunWorkspaceDoubt(
-            questionID: questionID,
-            body: text,
-            materialID: selectedMaterialID,
-            pageIndex: currentMaterial?.kind == .pdf ? sourcePageIndex : pageIndex
-        )
-        doubt.materialTitle = currentMaterial?.title
-        doubt.materialVersionID = currentMaterial?.versionID
-        if let answer = reviewAnswer {
-            var draft = reviewDraft
-            draft.doubts.append(doubt)
-            guard persistReviewDraft(draft, for: answer) else { return }
-            reviewDraft = draft
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              applyDoubtChange(target, body: text) else { return }
+        doubtText = ""
+        doubtEditorTarget = nil
+    }
+
+    private func applyDoubtChange(_ target: ShenlunDoubtTarget, body: String?) -> Bool {
+        let reviewedAttempt = reviewAnswer
+        guard let questionID, questionID == target.doubt.questionID, reviewAttemptID == target.reviewAttemptID,
+              reviewAttemptID == nil || reviewedAttempt != nil else {
+            errorMessage = "当前题目或作答已切换，请重新打开这条疑惑。"
+            return false
+        }
+        errorMessage = nil
+        let existing = currentHistory?.draft
+        var doubts = reviewedAttempt == nil ? (existing?.doubts ?? []) : reviewDraft.doubts
+        if target.isNew, let body {
+            var added = target.doubt
+            added.body = body
+            doubts.append(added)
         } else {
-            let existing = currentHistory?.draft
+            guard let index = doubts.firstIndex(where: { $0.id == target.doubt.id }) else {
+                errorMessage = "找不到这条疑惑，请刷新后重试。"
+                return false
+            }
+            if let body {
+                if doubts[index].body == body { return true }
+                doubts[index].body = body
+            } else {
+                doubts.remove(at: index)
+            }
+        }
+        if let answer = reviewedAttempt {
+            var draft = reviewDraft
+            draft.doubts = doubts
+            guard persistReviewDraft(draft, for: answer) else { return false }
+            reviewDraft = draft
+            reviewSaved = false
+        } else {
             var updated = existing ?? newAttempt(for: questionID)
             updated.answerText = answerText
-            updated.doubts.append(doubt)
-            guard writeAttempt(updated, replacing: existing, failure: "疑惑保存失败") else { return }
+            updated.doubts = doubts
+            guard writeAttempt(updated, replacing: existing, failure: body == nil ? "疑惑删除失败" : "疑惑保存失败") else {
+                return false
+            }
         }
-        doubtText = ""
-        isShowingDoubtEditor = false
-        errorMessage = nil
+        return true
     }
 
     private func goToDoubtAnchor(_ doubt: ShenlunWorkspaceDoubt) {
