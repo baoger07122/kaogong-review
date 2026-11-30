@@ -44,8 +44,8 @@ final class ShenlunWorkspacePaperLayoutTests: XCTestCase {
         XCTAssertEqual(style.firstLineHeadIndent, font.pointSize * 2)
 
         let reader = ShenlunWorkspaceTextPaperPage(text: page, wrapsToAvailableWidth: true).makeTextView()
-        let narrow = reader.sizeThatFits(CGSize(width: 240, height: .greatestFiniteMagnitude))
-        let wide = reader.sizeThatFits(CGSize(width: 540, height: .greatestFiniteMagnitude))
+        let narrow = reader.sizeThatFits(CGSize(width: 240, height: CGFloat.greatestFiniteMagnitude))
+        let wide = reader.sizeThatFits(CGSize(width: 540, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertTrue(reader.isSelectable)
         XCTAssertGreaterThan(narrow.height, wide.height)
     }
