@@ -109,7 +109,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    func testDraftDoubtCanBeEditedAndDeleted() {
+    func testDraftDoubtCanBeEditedAndDeletionRenumbersRemainingDoubt() {
         continueAfterFailure = false
         let sessionID = UUID().uuidString
         let app = launchShenlunFixture(sessionID: sessionID)
@@ -131,8 +131,11 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         let save = app.buttons["shenlun-doubt-save"]
         save.tap()
 
-        let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shenlun-doubt-actions-")).firstMatch
+        let actions = app.buttons.matching(NSPredicate(format: "label == %@", "疑惑 1 的操作")).firstMatch
+        let firstNumber = app.staticTexts["疑惑 1"]
+        let secondNumber = app.staticTexts["疑惑 2"]
         XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        XCTAssertTrue(firstNumber.exists)
         actions.tap()
         let edit = app.buttons["编辑疑惑"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
@@ -146,6 +149,13 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(updated.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["缩放测试材料 · 第 1 页"].exists)
 
+        add.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("Second doubt")
+        save.tap()
+        XCTAssertTrue(secondNumber.waitForExistence(timeout: 5))
+
         let delete = app.buttons["删除疑惑"].firstMatch
         let confirmation = app.alerts["删除这条疑惑？"]
         actions.tap()
@@ -154,14 +164,23 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         confirmation.buttons["取消"].tap()
         XCTAssertTrue(updated.exists)
+        XCTAssertTrue(secondNumber.exists)
 
         actions.tap()
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         confirmation.buttons["删除"].tap()
-        XCTAssertTrue(app.staticTexts["还没有记录疑惑"].waitForExistence(timeout: 5))
-        XCTAssertFalse(updated.exists)
+        let renumbered = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in firstNumber.exists && !secondNumber.exists && !updated.exists },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [renumbered], timeout: 5), .completed)
+        actions.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Second doubt")
     }
 
     @MainActor

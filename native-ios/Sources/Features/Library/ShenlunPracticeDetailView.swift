@@ -931,8 +931,8 @@ struct ShenlunPracticeDetailView: View {
                     .font(.system(size: 13)).foregroundStyle(.secondary)
                     .padding(.bottom, 4)
             }
-            ForEach(doubts) { doubt in
-                doubtCardContent(doubt)
+            ForEach(Array(doubts.enumerated()), id: \.element.id) { index, doubt in
+                doubtCardContent(doubt, number: index + 1)
                     .padding(10)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
             }
@@ -944,13 +944,15 @@ struct ShenlunPracticeDetailView: View {
         .accessibilityIdentifier("shenlun-active-doubts")
     }
 
-    private func doubtCardContent(_ doubt: ShenlunWorkspaceDoubt) -> some View {
+    private func doubtCardContent(_ doubt: ShenlunWorkspaceDoubt, number: Int) -> some View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 4) {
+                Text("疑惑 \(number)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
                 Text(doubt.body)
                     .font(.system(size: 14))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
                 if let anchor = doubtAnchor(doubt) {
                     Button(anchor) { goToDoubtAnchor(doubt) }
                         .font(.system(size: 12))
@@ -958,6 +960,7 @@ struct ShenlunPracticeDetailView: View {
                         .frame(minHeight: 30)
                 }
             }
+            .padding(.top, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 Button { openDoubtEditor(for: doubt) } label: {
@@ -975,7 +978,7 @@ struct ShenlunPracticeDetailView: View {
                     .contentShape(Rectangle())
             }
             .foregroundStyle(AppTheme.accent)
-            .accessibilityLabel("疑惑操作")
+            .accessibilityLabel("疑惑 \(number) 的操作")
             .accessibilityIdentifier("shenlun-doubt-actions-\(doubt.id)")
         }
     }
@@ -1122,19 +1125,20 @@ struct ShenlunPracticeDetailView: View {
                 if answer.reviewState == .pendingVerification {
                     Text("此题曾标记为待核验").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                ForEach($reviewDraft.doubts) { $doubt in
+                ForEach(Array(reviewDraft.doubts.enumerated()), id: \.element.id) { index, doubt in
+                    let draft = reviewDoubtBinding(for: doubt)
                     VStack(alignment: .leading, spacing: 8) {
-                        doubtCardContent(doubt)
+                        doubtCardContent(doubt, number: index + 1)
                         TextField("记录这条疑惑的结论", text: Binding(
-                            get: { doubt.conclusion ?? "" },
-                            set: { doubt.conclusion = $0 }
+                            get: { draft.wrappedValue.conclusion ?? "" },
+                            set: { draft.wrappedValue.conclusion = $0 }
                         ), axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 14))
                         .lineLimit(1...5)
                         Toggle("已核验", isOn: Binding(
-                            get: { doubt.isVerified == true },
-                            set: { doubt.isVerified = $0 }
+                            get: { draft.wrappedValue.isVerified == true },
+                            set: { draft.wrappedValue.isVerified = $0 }
                         ))
                         .font(.system(size: 12))
                     }
@@ -1164,6 +1168,16 @@ struct ShenlunPracticeDetailView: View {
                     .background(AppTheme.accent, in: Capsule())
             }
         }
+    }
+
+    private func reviewDoubtBinding(for doubt: ShenlunWorkspaceDoubt) -> Binding<ShenlunWorkspaceDoubt> {
+        Binding(
+            get: { reviewDraft.doubts.first { $0.id == doubt.id } ?? doubt },
+            set: { updated in
+                guard let index = reviewDraft.doubts.firstIndex(where: { $0.id == doubt.id }) else { return }
+                reviewDraft.doubts[index] = updated
+            }
+        )
     }
 
     private func scoreSection(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
