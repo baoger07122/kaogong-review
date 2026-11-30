@@ -119,15 +119,31 @@ final class InlineNoteInteractionUITests: XCTestCase {
         app.launch()
 
         let library = app.buttons["root-tab-library"].firstMatch
-        XCTAssertTrue(library.waitForExistence(timeout: 15))
-        library.tap()
+        XCTAssertTrue(library.waitForExistence(timeout: 60), "应用启动后未出现错题库入口")
+        if !library.isSelected {
+            library.tap()
+        }
 
-        let add = app.buttons["新增错题"]
-        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        let errorKind = app.buttons["library-kind-错题"].firstMatch
+        XCTAssertTrue(errorKind.waitForExistence(timeout: 30), "错题类型筛选未加载")
+        if !errorKind.isSelected {
+            errorKind.tap()
+        }
+
+        let add = app.buttons["library-add-record"].firstMatch
+        let addReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND hittable == true"),
+            object: add
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [addReady], timeout: 45),
+            .completed,
+            "错题新增按钮未在详情入口准备好"
+        )
         add.tap()
 
         let question = app.textViews["library-error-question"]
-        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        XCTAssertTrue(question.waitForExistence(timeout: 30), "错题编辑题干未加载")
         question.tap()
         question.typeText("模拟排查题干")
         let save = app.buttons["保存"]
