@@ -18,6 +18,7 @@ struct ShenlunWorkspaceView: View {
     @State private var historiesByPractice: [String: [String: ShenlunWorkspaceAttemptHistory]] = [:]
     @State private var legacyRecords: [StoredRecord] = []
     @State private var loadError: String?
+    @State private var paperEditRevision = UUID()
 
     init(navigationPath: Binding<[ShenlunWorkspaceRoute]>) {
         _navigationPath = navigationPath
@@ -263,7 +264,7 @@ struct ShenlunWorkspaceView: View {
     private func destination(for route: ShenlunWorkspaceRoute) -> some View {
         switch route {
         case let .practice(id, selectedQuestionID):
-            if let practice = try? ShenlunWorkspaceRepository.practice(id: id, in: modelContext) {
+            if let practice = try? ShenlunWorkspaceRepository.practice(id: id, in: ModelContext(modelContext.container)) {
                 ShenlunPracticeDetailView(
                     practice: practice,
                     selectedQuestionID: selectedQuestionID,
@@ -273,8 +274,12 @@ struct ShenlunWorkspaceView: View {
                     onAddQuestion: {
                         navigationPath.append(.editor(practiceID: id, questionID: nil, kind: practice.kind))
                     },
+                    onEditPaper: { selectedID in
+                        navigationPath.append(.paperEditor(practiceID: id, selectedQuestionID: selectedID))
+                    },
                     onPracticeChanged: reload
                 )
+                .id(paperEditRevision)
             } else {
                 NativeStatusCard(title: "练习不存在", detail: "该练习可能已被删除。", systemImage: "exclamationmark.triangle", color: AppTheme.warning)
                     .padding(20)
@@ -289,6 +294,19 @@ struct ShenlunWorkspaceView: View {
                     singleTypeFilter = savedQuestion.type
                 }
                 if !navigationPath.isEmpty { navigationPath.removeLast() }
+                navigationPath.append(.practice(id: savedPracticeID, selectedQuestionID: savedQuestionID))
+            }
+        case let .paperEditor(practiceID, selectedQuestionID):
+            ShenlunWorkspaceEditorView(
+                practiceID: practiceID, questionID: nil, kind: .paper,
+                editsWholePaper: true, initialPaperQuestionID: selectedQuestionID
+            ) { savedPracticeID, savedQuestionID in
+                reload()
+                if !navigationPath.isEmpty { navigationPath.removeLast() }
+                if case let .practice(id, _)? = navigationPath.last, id == savedPracticeID {
+                    navigationPath.removeLast()
+                }
+                paperEditRevision = UUID()
                 navigationPath.append(.practice(id: savedPracticeID, selectedQuestionID: savedQuestionID))
             }
         case let .legacy(recordID):
@@ -311,10 +329,11 @@ struct ShenlunWorkspaceView: View {
 
     private func reload() {
         do {
-            let loaded = try ShenlunWorkspaceRepository.practices(in: modelContext)
+            let readContext = ModelContext(modelContext.container)
+            let loaded = try ShenlunWorkspaceRepository.practices(in: readContext)
             var questionMap: [String: [ShenlunWorkspaceQuestion]] = [:]
             for practice in loaded {
-                questionMap[practice.id] = try ShenlunWorkspaceRepository.questions(practiceID: practice.id, in: modelContext)
+                questionMap[practice.id] = try ShenlunWorkspaceRepository.questions(practiceID: practice.id, in: readContext)
             }
             let histories = try ShenlunWorkspaceRepository.attemptHistories(in: modelContext)
             var historyMap: [String: [String: ShenlunWorkspaceAttemptHistory]] = [:]

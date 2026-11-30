@@ -221,6 +221,18 @@ struct ShenlunWorkspaceReviewDraft: Codable, Equatable, Sendable {
     var scoreSource: ShenlunWorkspaceScoreSource? = .selfReview
     var note = ""
     var doubts: [ShenlunWorkspaceDoubt] = []
+    var noteHTML: String? = nil
+
+    var noteEditorHTML: String {
+        if let noteHTML { return noteHTML }
+        guard !note.isEmpty else { return "" }
+        let escaped = note.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let normalized = escaped.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return "<p>" + normalized.replacingOccurrences(of: "\n", with: "</p><p>") + "</p>"
+    }
 
     func validatedScore(maximum: Double?) throws -> Double? {
         let value = scoreText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -271,6 +283,7 @@ struct ShenlunWorkspaceAnswer: Identifiable, Codable, Equatable, Sendable {
     var referenceAnswerAtCompletion: String?
     var scoreSource: ShenlunWorkspaceScoreSource?
     var reviewNote: String?
+    var reviewNoteHTML: String?
     var reviewDraft: ShenlunWorkspaceReviewDraft?
 
     var savedReview: ShenlunWorkspaceReviewDraft {
@@ -278,7 +291,8 @@ struct ShenlunWorkspaceAnswer: Identifiable, Codable, Equatable, Sendable {
             scoreText: confirmedScore.map { $0.formatted(.number.grouping(.never).precision(.fractionLength(0...2))) } ?? "",
             scoreSource: confirmedScore == nil ? .selfReview : scoreSource,
             note: reviewNote ?? "",
-            doubts: doubts
+            doubts: doubts,
+            noteHTML: reviewNoteHTML
         )
     }
 
@@ -363,6 +377,7 @@ struct ShenlunWorkspaceDrawing: Identifiable, Codable, Equatable, Sendable {
 enum ShenlunWorkspaceRoute: Hashable {
     case practice(id: String, selectedQuestionID: String?)
     case editor(practiceID: String?, questionID: String?, kind: ShenlunWorkspaceKind, preferredQuestionType: ShenlunWorkspaceQuestionType = .single)
+    case paperEditor(practiceID: String, selectedQuestionID: String?)
     case legacy(recordID: String)
     case legacyAdaptation(recordID: String)
 }

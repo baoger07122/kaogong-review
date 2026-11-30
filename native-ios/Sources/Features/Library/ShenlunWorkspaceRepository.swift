@@ -157,26 +157,86 @@ enum ShenlunWorkspaceRepository {
         deletingAssetIDs: [String] = [],
         in context: ModelContext
     ) throws {
-        var payloads = try practicePayloads(
-            practice, questions: [question], materials: materials, assets: assets, createdAt: createdAt
+        try savePracticeBundle(
+            practice, questions: [question], createdAt: createdAt, materials: materials, assets: assets,
+            markingScoresFor: markScoresForReview ? [question.id] : [],
+            deletingMaterialIDs: deletingMaterialIDs, deletingAssetIDs: deletingAssetIDs, in: context
         )
-        if markScoresForReview {
-            let readContext = ModelContext(context.container)
-            var history = try attemptHistory(practiceID: practice.id, questionID: question.id, in: readContext)
+    }
+
+    static func saveEditedPaper(
+        _ updated: ShenlunWorkspacePractice,
+        questions editedQuestions: [ShenlunWorkspaceQuestion],
+        materials editedMaterials: [ShenlunWorkspaceMaterial],
+        assets: [ShenlunWorkspaceAsset],
+        original: ShenlunWorkspacePractice,
+        originalQuestions: [ShenlunWorkspaceQuestion],
+        originalMaterials: [ShenlunWorkspaceMaterial],
+        markingScoresFor questionIDs: Set<String>,
+        deletingMaterialIDs: [String],
+        deletingAssetIDs: [String],
+        in context: ModelContext
+    ) throws {
+        let writeContext = ModelContext(context.container)
+        writeContext.autosaveEnabled = false
+        let id = original.id
+        let originalQuestionIDs = Set(originalQuestions.map(\.id))
+        let editedQuestionIDs = Set(editedQuestions.map(\.id))
+        let removedMaterialIDs = Set(deletingMaterialIDs)
+        guard updated.id == id, updated.kind == .paper,
+              originalQuestionIDs.isSubset(of: editedQuestionIDs),
+              editedQuestionIDs.count == editedQuestions.count,
+              updated.questionIDs == editedQuestions.map(\.id),
+              editedQuestions.allSatisfy({ $0.practiceID == id && removedMaterialIDs.isDisjoint(with: $0.materialIDs) }),
+              try practice(id: id, in: writeContext) == original,
+              try questions(practiceID: id, in: writeContext) == originalQuestions,
+              try materials(practiceID: id, in: writeContext) == originalMaterials else {
+            throw PaperEditError.changed
+        }
+        try savePracticeBundle(
+            updated, questions: editedQuestions, createdAt: original.createdAt, materials: editedMaterials, assets: assets,
+            markingScoresFor: questionIDs, deletingMaterialIDs: deletingMaterialIDs,
+            deletingAssetIDs: deletingAssetIDs, in: writeContext
+        )
+    }
+
+    private enum PaperEditError: LocalizedError {
+        case changed
+
+        var errorDescription: String? { "套卷已在其他窗口更新，请核对当前编辑后重新打开套卷。" }
+    }
+
+    private static func savePracticeBundle(
+        _ practice: ShenlunWorkspacePractice,
+        questions: [ShenlunWorkspaceQuestion],
+        createdAt: Date,
+        materials: [ShenlunWorkspaceMaterial],
+        assets: [ShenlunWorkspaceAsset],
+        markingScoresFor questionIDs: Set<String>,
+        deletingMaterialIDs: [String],
+        deletingAssetIDs: [String],
+        in context: ModelContext
+    ) throws {
+        var payloads = try practicePayloads(
+            practice, questions: questions, materials: materials, assets: assets, createdAt: createdAt
+        )
+        let readContext = ModelContext(context.container)
+        for id in questionIDs {
+            var history = try attemptHistory(practiceID: practice.id, questionID: id, in: readContext)
             let scored = history.attempts.indices.filter { history.attempts[$0].confirmedScore != nil }
             if !scored.isEmpty {
                 for index in scored {
                     history.attempts[index].reviewState = .needsReview
                     history.attempts[index].revision += 1
                 }
-                payloads.append(try payload(history, id: question.id, collection: attemptCollection, updatedAt: practice.updatedAt))
+                payloads.append(try payload(history, id: id, collection: attemptCollection, updatedAt: practice.updatedAt))
             }
         }
-        let removedMaterials = try records(collection: materialCollection, in: context)
+        let removedMaterials = deletingMaterialIDs.isEmpty ? [] : try records(collection: materialCollection, in: context)
             .filter { deletingMaterialIDs.contains($0.recordID) }
-        let removedAssets = try records(collection: assetCollection, in: context)
+        let removedAssets = deletingAssetIDs.isEmpty ? [] : try records(collection: assetCollection, in: context)
             .filter { deletingAssetIDs.contains($0.recordID) }
-        let removedDrawings = try records(collection: drawingCollection, in: context).filter { record in
+        let removedDrawings = deletingMaterialIDs.isEmpty ? [] : try records(collection: drawingCollection, in: context).filter { record in
             guard let drawing = try? decode(ShenlunWorkspaceDrawing.self, from: record.payload) else { return false }
             return deletingMaterialIDs.contains(drawing.materialID)
         }

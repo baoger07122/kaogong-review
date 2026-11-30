@@ -43,10 +43,12 @@ struct ShenlunPracticeDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("native.shenlun.completed-answer.grid") private var showsCompletedAnswerGrid = true
     @StateObject private var pencilController = PencilDrawingController()
+    @StateObject private var reviewNoteEditorSession = NativeRichTextEditorSession()
 
     let practice: ShenlunWorkspacePractice
     let onEditQuestion: (String) -> Void
     let onAddQuestion: () -> Void
+    let onEditPaper: (String?) -> Void
     let onPracticeChanged: () -> Void
 
     @State private var questions: [ShenlunWorkspaceQuestion] = []
@@ -57,6 +59,8 @@ struct ShenlunPracticeDetailView: View {
     @State private var previousReviewAttemptID: String?
     @State private var reviewDraft = ShenlunWorkspaceReviewDraft()
     @State private var reviewSaved = false
+    @State private var reviewNoteSessionID = UUID()
+    @State private var expandedReviewDoubtID: String?
     @State private var isEditingScore = false
     @State private var showsHistoryFromAnswer = false
     @State private var showsBackfill = false
@@ -104,11 +108,13 @@ struct ShenlunPracticeDetailView: View {
         selectedQuestionID: String?,
         onEditQuestion: @escaping (String) -> Void,
         onAddQuestion: @escaping () -> Void,
+        onEditPaper: @escaping (String?) -> Void,
         onPracticeChanged: @escaping () -> Void
     ) {
         self.practice = practice
         self.onEditQuestion = onEditQuestion
         self.onAddQuestion = onAddQuestion
+        self.onEditPaper = onEditPaper
         self.onPracticeChanged = onPracticeChanged
         _questionID = State(initialValue: selectedQuestionID ?? practice.questionIDs.first)
     }
@@ -336,6 +342,8 @@ struct ShenlunPracticeDetailView: View {
                     Button { onEditQuestion(currentQuestion.id) } label: { Label("编辑题目", systemImage: "pencil") }
                 }
                 if practice.kind == .paper {
+                    Button(action: editCurrentPaper) { Label("编辑套卷", systemImage: "doc.on.doc") }
+                        .accessibilityIdentifier("shenlun-edit-paper")
                     Button(action: onAddQuestion) { Label("添加题目", systemImage: "plus") }
                 }
                 Button {
@@ -973,12 +981,19 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var doubtsSection: some View {
-        let doubts = currentHistory?.draft?.doubts ?? []
-        return VStack(alignment: .leading, spacing: 8) {
+        compactDoubts(currentHistory?.draft?.doubts ?? [], isReview: false)
+            .accessibilityIdentifier("shenlun-active-doubts")
+    }
+
+    private func compactDoubts(_ doubts: [ShenlunWorkspaceDoubt], isReview: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Label("疑惑", systemImage: "questionmark.bubble")
-                    .font(.system(size: 15, weight: .medium))
+                Text("疑惑")
+                    .font(.system(size: 16, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
+                if !doubts.isEmpty {
+                    Text("\(doubts.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 4)
                 Button { openDoubtEditor() } label: {
                     Label("记疑惑", systemImage: "plus")
@@ -989,61 +1004,99 @@ struct ShenlunPracticeDetailView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(AppTheme.accent)
             }
+            .padding(.horizontal, 12)
             if doubts.isEmpty {
                 Text("还没有记录疑惑")
                     .font(.system(size: 13)).foregroundStyle(.secondary)
-                    .padding(.bottom, 4)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
             }
             ForEach(Array(doubts.enumerated()), id: \.element.id) { index, doubt in
-                doubtCardContent(doubt, number: index + 1)
-                    .padding(10)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                Divider().padding(.horizontal, 12)
+                doubtRow(doubt, number: index + 1, isReview: isReview)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityIdentifier("shenlun-active-doubts")
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private func doubtCardContent(_ doubt: ShenlunWorkspaceDoubt, number: Int) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("疑惑 \(number)")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+    private func doubtRow(_ doubt: ShenlunWorkspaceDoubt, number: Int, isReview: Bool) -> some View {
+        let isExpanded = isReview && expandedReviewDoubtID == doubt.id
+        let conclusion = (doubt.conclusion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(alignment: .top, spacing: 8) {
+            Text("\(number)")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(isExpanded ? AppTheme.accent : Color.secondary)
+                .frame(width: 19, alignment: .leading)
+                .padding(.top, 2)
+                .accessibilityLabel("疑惑 \(number)")
+            VStack(alignment: .leading, spacing: 3) {
                 Text(doubt.body)
-                    .font(.system(size: 14))
+                    .font(.system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
-                if let anchor = doubtAnchor(doubt) {
-                    Button(anchor) { goToDoubtAnchor(doubt) }
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(minHeight: 30)
+                HStack(spacing: 6) {
+                    if let anchor = doubtAnchor(doubt) {
+                        Button(anchor) { goToDoubtAnchor(doubt) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.accent)
+                            .lineLimit(1)
+                            .frame(minHeight: 24)
+                    }
+                    if isReview && !isExpanded && !conclusion.isEmpty {
+                        Text(conclusion).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .font(.system(size: 12))
+                if isExpanded {
+                    let draft = reviewDoubtBinding(for: doubt)
+                    TextField("记录这条疑惑的结论", text: Binding(
+                        get: { draft.wrappedValue.conclusion ?? "" },
+                        set: { draft.wrappedValue.conclusion = $0 }
+                    ), axis: .vertical)
+                        .font(.system(size: 14))
+                        .textFieldStyle(.roundedBorder)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("shenlun-doubt-conclusion-\(doubt.id)")
                 }
             }
-            .padding(.top, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Menu {
-                Button { openDoubtEditor(for: doubt) } label: {
-                    Label("编辑疑惑", systemImage: "pencil")
+            if isReview {
+                Button(isExpanded ? "收起" : (conclusion.isEmpty ? "写结论" : "编辑结论")) {
+                    if isExpanded { finishKeyboardInput() }
+                    expandedReviewDoubtID = isExpanded ? nil : doubt.id
                 }
-                Button(role: .destructive) {
-                    doubtToDelete = ShenlunDoubtTarget(doubt: doubt, reviewAttemptID: reviewAttemptID, isNew: false)
-                } label: {
-                    Label("删除疑惑", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                .font(.system(size: 12, weight: .medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44, alignment: .top)
+                .padding(.top, 2)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(AppTheme.accent)
-            .accessibilityLabel("疑惑 \(number) 的操作")
-            .accessibilityIdentifier("shenlun-doubt-actions-\(doubt.id)")
+            doubtActions(doubt, number: number)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(isExpanded ? AppTheme.accent.opacity(0.065) : Color.clear)
+    }
+
+    private func doubtActions(_ doubt: ShenlunWorkspaceDoubt, number: Int) -> some View {
+        Menu {
+            Button { openDoubtEditor(for: doubt) } label: { Label("编辑疑惑", systemImage: "pencil") }
+            Button(role: .destructive) {
+                doubtToDelete = ShenlunDoubtTarget(doubt: doubt, reviewAttemptID: reviewAttemptID, isNew: false)
+            } label: { Label("删除疑惑", systemImage: "trash") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .medium))
+                .padding(.top, 4)
+                .frame(width: 44, height: 44, alignment: .topTrailing)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(AppTheme.accent)
+        .accessibilityLabel("疑惑 \(number) 的操作")
+        .accessibilityIdentifier("shenlun-doubt-actions-\(doubt.id)")
     }
 
     private func doubtAnchor(_ doubt: ShenlunWorkspaceDoubt) -> String? {
@@ -1059,6 +1112,7 @@ struct ShenlunPracticeDetailView: View {
             HStack(spacing: 5) {
                 ForEach(ShenlunReviewSection.allCases) { section in
                     Button(section.title) {
+                        guard section != selectedReviewSection, persistWorkInProgress() else { return }
                         if section != .answer && isEditingReferenceAnswer {
                             guard saveReferenceAnswer() else { return }
                         }
@@ -1121,81 +1175,80 @@ struct ShenlunPracticeDetailView: View {
                     }
                 }
             }
-            reviewCard("参考答案") {
-                if isEditingReferenceAnswer {
-                    ShenlunCommittedTextEditor(text: $referenceAnswerDraft, accessibilityIdentifier: "shenlun-reference-answer")
-                        .frame(minHeight: 160)
-                    HStack {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Text("参考答案").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    if isEditingReferenceAnswer {
                         Button("取消") {
                             referenceAnswerDraft = question.referenceAnswer
                             isEditingReferenceAnswer = false
                         }
-                        Spacer()
                         Button("保存参考答案") { _ = saveReferenceAnswer() }
+                    } else {
+                        Button(question.referenceAnswer.isEmpty ? "录入参考答案" : "修改参考答案") {
+                            referenceAnswerDraft = question.referenceAnswer
+                            isEditingReferenceAnswer = true
+                        }
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(minHeight: 44)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .tint(AppTheme.accent)
+                .frame(minHeight: 44)
+                if isEditingReferenceAnswer {
+                    ShenlunCommittedTextEditor(
+                        text: $referenceAnswerDraft, accessibilityIdentifier: "shenlun-reference-answer",
+                        expandsToContent: true
+                    )
+                    .frame(minHeight: 52)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(AppTheme.accent.opacity(0.25), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
                 } else {
                     Text(question.referenceAnswer.isEmpty ? "尚未录入参考答案。" : question.referenceAnswer)
                         .font(.system(size: 15))
                         .foregroundStyle(question.referenceAnswer.isEmpty ? Color.secondary : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                    Button("修改参考答案") {
-                        referenceAnswerDraft = question.referenceAnswer
-                        isEditingReferenceAnswer = true
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(minHeight: 44)
                 }
                 if let original = answer.referenceAnswerAtCompletion,
                    !original.isEmpty, original != question.referenceAnswer {
                     DisclosureGroup("作答时的参考答案") {
-                        Text(original).font(.system(size: 14)).textSelection(.enabled)
+                        Text(original).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     .font(.system(size: 13))
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
     private func localReviewSection(answer: ShenlunWorkspaceAnswer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            reviewCard("疑惑") {
-                Button { openDoubtEditor() } label: {
-                    Label("记疑惑", systemImage: "plus").frame(minHeight: 44)
-                }
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(AppTheme.accent)
-                if reviewDraft.doubts.isEmpty {
-                    Text("还没有记录疑惑").font(.system(size: 13)).foregroundStyle(.secondary)
-                }
-                ForEach(Array(reviewDraft.doubts.enumerated()), id: \.element.id) { index, doubt in
-                    let draft = reviewDoubtBinding(for: doubt)
-                    VStack(alignment: .leading, spacing: 8) {
-                        doubtCardContent(doubt, number: index + 1)
-                        TextField("记录这条疑惑的结论", text: Binding(
-                            get: { draft.wrappedValue.conclusion ?? "" },
-                            set: { draft.wrappedValue.conclusion = $0 }
-                        ), axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 14))
-                        .lineLimit(1...5)
-                    }
-                    .padding(10)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
+            compactDoubts(reviewDraft.doubts, isReview: true)
             reviewCard("复盘心得") {
-                TextField("这次漏了什么？下次准备怎么改？", text: $reviewDraft.note, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 15))
-                    .lineLimit(3...10)
-                    .accessibilityLabel("复盘心得")
+                NativeRichTextEditor(
+                    html: reviewNoteBinding(attemptID: answer.id),
+                    minHeight: 116,
+                    documentStyle: true,
+                    noteFormatting: true,
+                    tableAppearance: .libraryContent,
+                    editorSession: reviewNoteEditorSession,
+                    editorDocumentID: reviewNoteDocumentID(for: answer.id),
+                    editorSessionID: reviewNoteSessionID,
+                    defersPhotoPickerToParent: false
+                )
+                .accessibilityLabel("复盘心得")
                 .accessibilityIdentifier("shenlun-review-note")
             }
             HStack {
-                if reviewSaved, answer.doubts == reviewDraft.doubts, (answer.reviewNote ?? "") == reviewDraft.note {
+                if reviewSaved, answer.doubts == reviewDraft.doubts,
+                   answer.savedReview.note == reviewDraft.note, answer.reviewNoteHTML == reviewDraft.noteHTML {
                     Label("已保存", systemImage: "checkmark.circle")
                         .font(.system(size: 12)).foregroundStyle(AppTheme.success)
                 }
@@ -1208,6 +1261,22 @@ struct ShenlunPracticeDetailView: View {
                     .background(AppTheme.accent, in: Capsule())
             }
         }
+    }
+
+    private func reviewNoteDocumentID(for attemptID: String) -> String {
+        "shenlun-review-note:\(practice.id):\(attemptID)"
+    }
+
+    private func reviewNoteBinding(attemptID: String) -> Binding<String> {
+        let sessionID = reviewNoteSessionID
+        return Binding(
+            get: { reviewDraft.noteEditorHTML },
+            set: { html in
+                guard reviewAttemptID == attemptID, reviewNoteSessionID == sessionID,
+                      html != reviewDraft.noteEditorHTML else { return }
+                reviewDraft.noteHTML = html
+            }
+        )
     }
 
     private func reviewDoubtBinding(for doubt: ShenlunWorkspaceDoubt) -> Binding<ShenlunWorkspaceDoubt> {
@@ -1254,7 +1323,7 @@ struct ShenlunPracticeDetailView: View {
 
     private func scoreSummary(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
         let saved = answer.savedReview
-        let hasDraft = saved.scoreText != reviewDraft.scoreText || saved.scoreSource != reviewDraft.scoreSource
+        let hasDraft = saved.scoreText != reviewDraft.scoreText
         let needsReview = answer.reviewState == .needsReview
         return Button {
             if isEditingScore { finishKeyboardInput() }
@@ -1267,8 +1336,6 @@ struct ShenlunPracticeDetailView: View {
                 if needsReview || hasDraft {
                     Text(needsReview ? "待复核" : "有草稿")
                         .font(.system(size: 11)).foregroundStyle(AppTheme.warning)
-                } else if answer.confirmedScore != nil, let source = answer.scoreSource {
-                    Text(source.rawValue).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Image(systemName: isEditingScore ? "chevron.up" : "pencil")
                     .font(.system(size: 11, weight: .semibold))
@@ -1302,17 +1369,12 @@ struct ShenlunPracticeDetailView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     scoreField(for: question, answer: answer)
-                    scoreSourcePicker
                     Spacer(minLength: 0)
                     saveScoreButton(answer: answer)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     scoreField(for: question, answer: answer)
-                    HStack {
-                        scoreSourcePicker
-                        Spacer(minLength: 0)
-                        saveScoreButton(answer: answer)
-                    }
+                    saveScoreButton(answer: answer).frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
@@ -1345,20 +1407,6 @@ struct ShenlunPracticeDetailView: View {
         }
         .font(.system(size: 14))
         .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var scoreSourcePicker: some View {
-        Picker("评分来源", selection: $reviewDraft.scoreSource) {
-            if reviewDraft.scoreSource == nil {
-                Text("未注明来源").tag(nil as ShenlunWorkspaceScoreSource?)
-            }
-            ForEach(ShenlunWorkspaceScoreSource.allCases, id: \.self) { source in
-                Text(source.rawValue).tag(Optional(source))
-            }
-        }
-        .pickerStyle(.menu)
-        .font(.system(size: 13))
-        .fixedSize()
     }
 
     private var historySection: some View {
@@ -1626,8 +1674,9 @@ struct ShenlunPracticeDetailView: View {
     private func loadInitialData() {
         guard !didLoad else { return }
         do {
-            questions = try ShenlunWorkspaceRepository.questions(practiceID: practice.id, in: modelContext)
-            materials = try ShenlunWorkspaceRepository.materials(practiceID: practice.id, in: modelContext)
+            let readContext = ModelContext(modelContext.container)
+            questions = try ShenlunWorkspaceRepository.questions(practiceID: practice.id, in: readContext)
+            materials = try ShenlunWorkspaceRepository.materials(practiceID: practice.id, in: readContext)
             histories = try ShenlunWorkspaceRepository.attemptHistories(practiceID: practice.id, in: modelContext)
             if let data = UserDefaults.standard.data(forKey: readingLocationDefaultsKey),
                let saved = try? JSONDecoder().decode([String: ShenlunQuestionReadingLocation].self, from: data) {
@@ -1801,6 +1850,13 @@ struct ShenlunPracticeDetailView: View {
         }
     }
 
+    private func editCurrentPaper() {
+        finishKeyboardInput()
+        guard persistWorkInProgress() else { return }
+        if isEditingReferenceAnswer, !saveReferenceAnswer() { return }
+        commitDrawingBeforeTransition { self.onEditPaper(self.questionID) }
+    }
+
     private func loadQuestionWork(_ id: String) {
         referenceAnswerDraft = questions.first { $0.id == id }?.referenceAnswer ?? ""
         isEditingReferenceAnswer = false
@@ -1826,6 +1882,8 @@ struct ShenlunPracticeDetailView: View {
         showsAnswerPaper = false
         answerPaperIndex = 0
         reviewAttemptID = answer.id
+        reviewNoteSessionID = UUID()
+        expandedReviewDoubtID = nil
         reviewDraft = answer.reviewDraft ?? answer.savedReview
         reviewSaved = false
         isEditingScore = false
@@ -1848,7 +1906,7 @@ struct ShenlunPracticeDetailView: View {
     private func resumeAnswer() {
         finishKeyboardInput()
         if isEditingReferenceAnswer, !saveReferenceAnswer() { return }
-        guard persistReviewDraft() else { return }
+        guard persistWorkInProgress() else { return }
         previousReviewAttemptID = reviewAttemptID
         reviewAttemptID = nil
         reviewDraft = .init()
@@ -1908,7 +1966,34 @@ struct ShenlunPracticeDetailView: View {
     @discardableResult
     private func persistWorkInProgress() -> Bool {
         guard didLoad else { return true }
-        return reviewAttemptID == nil ? persistAnswerDraft() : persistReviewDraft()
+        if reviewAttemptID == nil { return persistAnswerDraft() }
+        return captureReviewNote() && persistReviewDraft()
+    }
+
+    private func captureReviewNote() -> Bool {
+        guard let reviewAttemptID,
+              reviewNoteEditorSession.documentID == reviewNoteDocumentID(for: reviewAttemptID),
+              reviewNoteEditorSession.sessionID == reviewNoteSessionID else { return true }
+        reviewNoteEditorSession.commitCompositionIfNeeded()
+        guard reviewNoteEditorSession.canFinishEditing else {
+            errorMessage = "当前编辑尚未结束，请完成输入后再保存复盘。"
+            return false
+        }
+        let wasPlain = reviewDraft.noteHTML == nil
+        guard let snapshot = reviewNoteEditorSession.captureSnapshot() else { return true }
+        guard snapshot.hasConsistentImageMarkers else {
+            errorMessage = "复盘心得中的图片尚未准备好，当前编辑已保留。"
+            return false
+        }
+        if wasPlain && snapshot.userEditRevision == 0 {
+            reviewDraft.noteHTML = nil
+        } else {
+            reviewDraft.noteHTML = snapshot.html
+            reviewDraft.note = snapshot.attributedText.string
+                .replacingOccurrences(of: "\u{200B}", with: "")
+                .replacingOccurrences(of: "\u{FFFC}", with: "")
+        }
+        return true
     }
 
     @discardableResult
@@ -1952,7 +2037,7 @@ struct ShenlunPracticeDetailView: View {
             updated.referenceAnswerAtCompletion = question.referenceAnswer
         }
         updated.confirmedScore = score
-        updated.scoreSource = score == nil ? nil : reviewDraft.scoreSource
+        if answer.confirmedScore != score { updated.scoreSource = nil }
         if score != nil {
             updated.reviewState = .confirmed
         } else if score == nil && (answer.reviewState == .confirmed || answer.reviewState == .needsReview) {
@@ -1971,8 +2056,10 @@ struct ShenlunPracticeDetailView: View {
     private func saveReview() {
         guard let answer = reviewAnswer else { return }
         finishKeyboardInput()
+        guard captureReviewNote() else { return }
         var updated = answer
         updated.reviewNote = reviewDraft.note
+        updated.reviewNoteHTML = reviewDraft.noteHTML
         updated.doubts = reviewDraft.doubts
         updated.reviewDraft = reviewDraft == updated.savedReview ? nil : reviewDraft
         guard writeAttempt(updated, replacing: answer, failure: "复盘保存失败") else { return }
@@ -2311,6 +2398,7 @@ private struct ShenlunCommittedTextEditor: UIViewRepresentable {
     @Binding var text: String
     let accessibilityIdentifier: String
     var focusRequest: UUID? = nil
+    var expandsToContent = false
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -2330,8 +2418,17 @@ private struct ShenlunCommittedTextEditor: UIViewRepresentable {
             view.selectedRange = NSRange(location: text.utf16.count, length: 0)
         }
         view.focusRequest = focusRequest
-        view.isScrollEnabled = true
+        view.isScrollEnabled = !expandsToContent
+        if expandsToContent {
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: FocusableTextView, context: Context) -> CGSize? {
+        guard expandsToContent, let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(fitting.height))
     }
 
     func updateUIView(_ view: FocusableTextView, context: Context) {

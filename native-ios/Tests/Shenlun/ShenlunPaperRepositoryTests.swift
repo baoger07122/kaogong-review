@@ -59,6 +59,66 @@ final class ShenlunPaperRepositoryTests: XCTestCase {
         XCTAssertTrue(try ShenlunWorkspaceRepository.materials(practiceID: practice.id, in: context).isEmpty)
     }
 
+    func testEditingExistingPaperKeepsAttemptAndRejectsStaleEdit() throws {
+        let context = try memoryContext()
+        let original = ShenlunWorkspacePractice(
+            id: "paper", name: "原套卷", kind: .paper, questionIDs: ["first", "second"], materialIDs: ["shared"]
+        )
+        let first = ShenlunWorkspaceQuestion(
+            id: "first", practiceID: original.id, order: 0, title: "原题干", fullScore: 20, materialIDs: ["shared"]
+        )
+        let second = ShenlunWorkspaceQuestion(id: "second", practiceID: original.id, order: 1, title: "第二题")
+        let material = ShenlunWorkspaceMaterial(
+            id: "shared", practiceID: original.id, title: "材料 1", order: 0, text: "共用内容"
+        )
+        try ShenlunWorkspaceRepository.saveNewPractice(
+            original, questions: [first, second], materials: [material], assets: [], in: context
+        )
+        var attempt = ShenlunWorkspaceAnswer(
+            practiceID: original.id, questionID: first.id, answerText: "已完成作答", reviewState: .confirmed, confirmedScore: 11
+        )
+        attempt.attemptID = "attempt"
+        attempt.reviewNote = "整理要点"
+        attempt.reviewNoteHTML = "<p><strong>整理要点</strong></p>"
+        attempt.complete(on: .now, for: first)
+        _ = try ShenlunWorkspaceRepository.saveAttempt(attempt, replacingRevision: nil, in: context)
+
+        var edited = original
+        edited.name = "更新套卷"
+        edited.updatedAt = .now
+        var editedFirst = first
+        editedFirst.title = "修改后的题干"
+        editedFirst.revision += 1
+        func saveEdit() throws {
+            try ShenlunWorkspaceRepository.saveEditedPaper(
+                edited, questions: [editedFirst, second], materials: [material], assets: [],
+                original: original, originalQuestions: [first, second], originalMaterials: [material],
+                markingScoresFor: [first.id], deletingMaterialIDs: [], deletingAssetIDs: [], in: context
+            )
+        }
+        try saveEdit()
+        let readContext = ModelContext(context.container)
+        XCTAssertEqual(try ShenlunWorkspaceRepository.practice(id: original.id, in: readContext)?.name, edited.name)
+        XCTAssertEqual(try ShenlunWorkspaceRepository.questions(practiceID: original.id, in: readContext), [editedFirst, second])
+        XCTAssertEqual(try ShenlunWorkspaceRepository.material(id: material.id, in: readContext), material)
+        let histories = try ShenlunWorkspaceRepository.attemptHistories(practiceID: original.id, in: readContext)
+        let saved = try XCTUnwrap(histories[first.id]?.completed.first)
+        XCTAssertEqual(saved.id, "attempt")
+        XCTAssertEqual(saved.answerText, "已完成作答")
+        XCTAssertEqual(saved.confirmedScore, 11)
+        XCTAssertEqual(saved.reviewState, .needsReview)
+        XCTAssertEqual(saved.savedReview.noteEditorHTML, attempt.reviewNoteHTML)
+        XCTAssertThrowsError(try saveEdit())
+    }
+
+    func testLegacyPlainReviewNoteOpensAsLiteralText() {
+        var draft = ShenlunWorkspaceReviewDraft()
+        draft.note = "<标题> & 要点\n第二行"
+        XCTAssertEqual(draft.noteEditorHTML, "<p>&lt;标题&gt; &amp; 要点</p><p>第二行</p>")
+        draft.noteHTML = "<p><strong>加粗</strong></p>"
+        XCTAssertEqual(draft.noteEditorHTML, draft.noteHTML)
+    }
+
     func testLegacyAnswerStaysIndependentOfRetryAndBackfill() throws {
         let context = try memoryContext()
         let question = ShenlunWorkspaceQuestion(id: "q", practiceID: "paper", order: 0, fullScore: 20)

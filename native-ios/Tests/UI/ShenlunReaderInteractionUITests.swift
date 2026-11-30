@@ -107,7 +107,8 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
             "The score card should precede the answer content"
         )
         reviewTab.tap()
-        let note = element(app, identifier: "shenlun-review-note")
+        let richTextView = app.textViews["shenlun-review-note"].firstMatch
+        let note = richTextView.exists ? richTextView : element(app, identifier: "shenlun-review-note")
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.tap()
         note.typeText("Independent review note")
@@ -122,7 +123,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertFalse(score.exists, "Saving should return to the compact score")
 
         reviewTab.tap()
-        XCTAssertEqual(note.value as? String, "Independent review note")
+        XCTAssertTrue((note.value as? String)?.contains("Independent review note") == true)
         app.buttons["保存本次复盘"].tap()
         answerTab.tap()
         scoreSummary.tap()
