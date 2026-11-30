@@ -41,6 +41,65 @@ struct ExamModuleResult: Identifiable, Codable, Equatable {
     }
 }
 
+struct ExamModuleEditDraft: Identifiable {
+    enum ValidationError: LocalizedError {
+        case missingModule
+        case invalidTime
+
+        var errorDescription: String? {
+            switch self {
+            case .missingModule: "请选择模块。"
+            case .invalidTime: "请检查用时格式，例如 1:25 或 1小时25分。"
+            }
+        }
+    }
+
+    var line: ExamModuleResult
+    var timeText: String
+    let isNew: Bool
+    private let originalSubject: String
+    private let originalTimeText: String
+
+    var id: String { line.id }
+
+    init(_ existing: ExamModuleResult?) {
+        let result = existing ?? ExamModuleResult(subject: ExamModuleCatalog.placeholderSubject)
+        line = result
+        isNew = existing == nil
+        originalSubject = result.subject
+        let formatted = Self.editableTime(result.timeSeconds)
+        originalTimeText = formatted
+        timeText = formatted
+    }
+
+    func finalized() throws -> ExamModuleResult {
+        guard line.subject != ExamModuleCatalog.placeholderSubject else { throw ValidationError.missingModule }
+        var result = line
+        if line.subject != originalSubject {
+            result.parentSubject = ExamModuleCatalog.parentSubject(for: line.subject)
+        }
+        if timeText != originalTimeText {
+            let trimmed = timeText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                result.timeSeconds = ""
+            } else {
+                guard let seconds = ExamReportParser.parseTime(trimmed) else { throw ValidationError.invalidTime }
+                result.timeSeconds = String(seconds)
+            }
+        }
+        return result
+    }
+
+    static func editableTime(_ stored: String) -> String {
+        guard let seconds = Int(stored), seconds >= 0 else { return stored }
+        if seconds >= 3_600 {
+            let remainder = String(format: "%02d:%02d", seconds % 3_600 / 60, seconds % 60)
+            return "\(seconds / 3_600):\(remainder)"
+        }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
 struct ExamDerivedMetrics {
     var totalQuestions: Int?
     var correctCount: Int?

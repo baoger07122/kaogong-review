@@ -9,6 +9,7 @@ enum ExamDomainBehavior {
         checksSplitAndOptionalFields()
         checksUnknownAndConflictingRows()
         checksTimeParsing()
+        checksModuleRowEditing()
         checksMergePreservesManualValues()
         checksReviewSourcePolicy()
         print("Exam domain behavior checks passed")
@@ -170,6 +171,26 @@ enum ExamDomainBehavior {
         check(ExamModuleCatalog.canonicalSubject("未知模块") == nil, "unknown module should not be mapped")
         check(ExamModuleCatalog.parentSubject(for: "逻辑填空") == "言语理解与表达", "known child module should have a fixed parent")
         check(!ExamModuleResult(subject: "历史自定义模块").isTopLevel, "unmapped historical modules must not enter an official summary")
+    }
+
+    private static func checksModuleRowEditing() {
+        let original = ExamModuleResult(id: "entry", subject: "常识判断", timeSeconds: "3661")
+        var edit = ExamModuleEditDraft(original)
+        check(edit.timeText == "1:01:01", "a stored duration should populate the input")
+        edit.line.subject = "逻辑填空"
+        edit.timeText = "1:99"
+        check((try? edit.finalized()) == nil, "out-of-range seconds should block committing a row")
+        edit.timeText = "1:25"
+        let updated = try? edit.finalized()
+        check(updated?.id == original.id, "editing a row should retain its identity")
+        check(updated?.parentSubject == "言语理解与表达", "changing the module should update its parent")
+        check(updated?.timeSeconds == "85", "a committed duration should be stored in seconds")
+        edit.timeText = " "
+        check((try? edit.finalized())?.timeSeconds == "", "a cleared duration should stay unknown")
+
+        let legacy = ExamModuleResult(subject: "常识判断", timeSeconds: "旧值")
+        check((try? ExamModuleEditDraft(legacy).finalized()) == legacy, "an unchanged legacy duration should be retained")
+        check((try? ExamModuleEditDraft(nil).finalized()) == nil, "a new row requires a chosen module")
     }
 
     private static func checksMergePreservesManualValues() {

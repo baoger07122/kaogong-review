@@ -9,7 +9,9 @@ struct ExamEditorView: View {
     let recordID: String?
     @State private var draft: ExamDraft
     @State private var metricsState: ExamModuleMetricsState
-    @State private var timeInputBuffer = ExamTimeInputBuffer()
+    @State private var moduleEdit: ExamModuleEditDraft?
+    @State private var moduleEditError: String?
+    @State private var reviewNoteHTML: String
     @State private var reviewNoteEditorSession = NativeRichTextEditorSession()
     @State private var reviewNoteEditorSessionID = UUID()
     @State private var showDelete = false
@@ -17,35 +19,26 @@ struct ExamEditorView: View {
     @State private var reparseMessage: String?
     @State private var editorErrorMessage: String?
 
-    init(record: StoredRecord? = nil, preferredType: LibraryReviewSource? = nil) {
+    init(record: StoredRecord? = nil) {
         recordID = record?.recordID
-        var value = ExamDraft(record: record)
-        if record == nil, let preferredType, preferredType != .pending { value.examType = preferredType }
+        let value = ExamDraft(record: record)
+        if record == nil { value.maximumScore = "100" }
         _draft = State(initialValue: value)
         _metricsState = State(initialValue: ExamModuleMetricsState(lines: value.moduleResults))
+        _reviewNoteHTML = State(initialValue: value.reviewNote)
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ExamAttemptSection(draft: draft)
-                ExamReportSummarySection(
-                    rawReport: draft.rawReport,
-                    reparseMessage: reparseMessage,
-                    onEdit: { showReportParser = true }
-                )
-                ExamResultSection(draft: draft, metricsState: metricsState, timeInputBuffer: timeInputBuffer)
-                ExamScoreSection(draft: draft)
-                ExamLinkedErrorsSection(draft: draft, metricsState: metricsState)
-                ExamReviewNoteSection(
-                    initialHTML: draft.reviewNote,
-                    documentID: "exam-review-note:\(recordID ?? "new")",
-                    sessionID: reviewNoteEditorSessionID,
-                    session: reviewNoteEditorSession
-                )
-                ExamModuleMetricsObserver(draft: draft, metricsState: metricsState)
+        GeometryReader { geometry in
+            let inset: CGFloat = geometry.size.width < 520 ? 16 : 20
+            ScrollView {
+                formContent(compact: geometry.size.width < 450)
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
             }
-            .padding(20)
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(AppTheme.groupedBackground)
         .navigationTitle(recordID == nil ? "记录套卷" : "编辑套卷")
@@ -88,6 +81,79 @@ struct ExamEditorView: View {
         }
     }
 
+    @ViewBuilder
+    private func formContent(compact: Bool) -> some View {
+        let groups = ExamEntryModuleGroup.make(from: draft.moduleResults)
+        VStack(alignment: .leading, spacing: 12) {
+            ExamAttemptSection(draft: draft, compact: compact)
+            ExamReportSummarySection(
+                rawReport: draft.rawReport,
+                moduleCount: groups.count,
+                reparseMessage: reparseMessage,
+                onEdit: {
+                    guard commitModuleEdit() else { return }
+                    showReportParser = true
+                }
+            )
+            ExamResultSection(
+                groups: groups, metricsState: metricsState, compact: compact,
+                edit: $moduleEdit, editError: moduleEditError,
+                onEdit: beginModuleEdit, onFinish: { _ = commitModuleEdit() },
+                onCancel: cancelModuleEdit, onDelete: removeEditedModule
+            )
+            ExamEditorCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    ExamScoreSection(draft: draft)
+                    Divider()
+                    ExamReviewNoteSection(
+                        html: $reviewNoteHTML,
+                        documentID: "exam-review-note:\(recordID ?? "new")",
+                        sessionID: reviewNoteEditorSessionID,
+                        session: reviewNoteEditorSession
+                    )
+                }
+            }
+            if recordID != nil {
+                ExamLinkedErrorsSection(draft: draft, metricsState: metricsState)
+            }
+            ExamModuleMetricsObserver(draft: draft, metricsState: metricsState)
+        }
+    }
+
+    private func beginModuleEdit(_ line: ExamModuleResult?) {
+        guard commitModuleEdit() else { return }
+        moduleEdit = ExamModuleEditDraft(line)
+    }
+
+    private func cancelModuleEdit() {
+        moduleEdit = nil
+        moduleEditError = nil
+    }
+
+    private func removeEditedModule() {
+        guard let edit = moduleEdit, !edit.isNew else { return }
+        draft.moduleResults.removeAll { $0.id == edit.id }
+        cancelModuleEdit()
+    }
+
+    @discardableResult
+    private func commitModuleEdit() -> Bool {
+        guard let edit = moduleEdit else { return true }
+        do {
+            let line = try edit.finalized()
+            if edit.isNew {
+                draft.moduleResults.append(line)
+            } else if let index = draft.moduleResults.firstIndex(where: { $0.id == edit.id }) {
+                draft.moduleResults[index] = line
+            }
+            cancelModuleEdit()
+            return true
+        } catch {
+            moduleEditError = error.localizedDescription
+            return false
+        }
+    }
+
     private func applyParsedReport(
         _ rawText: String,
         result: ExamReportParser.Result,
@@ -122,24 +188,17 @@ struct ExamEditorView: View {
     }
 
     private func save() {
-        let committed = timeInputBuffer.applyingPending(to: draft.moduleResults)
-        guard committed.invalidIDs.isEmpty else {
-            let subjects = committed.invalidIDs.compactMap { id in
-                draft.moduleResults.first(where: { $0.id == id })?.subject
-            }
-            let detail = subjects.isEmpty ? "" : "：\(subjects.joined(separator: "、"))"
-            editorErrorMessage = "请检查用时格式\(detail)，例如 1:25 或 1小时25分。修改后的内容尚未保存。"
+        guard commitModuleEdit() else {
+            editorErrorMessage = moduleEditError
             return
         }
-        if committed.lines != draft.moduleResults { draft.moduleResults = committed.lines }
-        metricsState.updateIfNeeded(from: committed.lines)
+        metricsState.updateIfNeeded(from: draft.moduleResults)
 
         let noteCaptureStart = ProcessInfo.processInfo.systemUptime
         reviewNoteEditorSession.commitCompositionIfNeeded()
-        if let latestHTML = reviewNoteEditorSession.captureSnapshot()?.html
-            ?? reviewNoteEditorSession.latestHTML() {
-            draft.reviewNote = latestHTML
-        }
+        draft.reviewNote = reviewNoteEditorSession.captureSnapshot()?.html
+            ?? reviewNoteEditorSession.latestHTML()
+            ?? reviewNoteHTML
         LibraryPerformanceLog.markIfSlow("exam.editor.note-capture", since: noteCaptureStart)
 
         do {
@@ -218,72 +277,111 @@ private struct ExamSaveToolbarButton: View {
 
 private struct ExamAttemptSection: View {
     @Bindable var draft: ExamDraft
+    let compact: Bool
 
     var body: some View {
         ExamEditorCard {
             VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ExamEditorFieldLabel(title: "考试类型")
-                        Picker("考试类型", selection: $draft.examType) {
-                            Text("真题").tag(LibraryReviewSource.real)
-                            Text("模拟卷").tag(LibraryReviewSource.mock)
-                            if draft.examType == .pending { Text("未分类").tag(LibraryReviewSource.pending) }
-                        }
-                        .pickerStyle(.segmented)
-                        .font(.system(size: 12.5))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        ExamEditorFieldLabel(title: "考试日期")
-                        DatePicker("考试日期", selection: $draft.examDate, displayedComponents: .date)
-                            .labelsHidden()
-                            .datePickerStyle(.compact)
-                            .font(.system(size: 12.5))
-                            .padding(.horizontal, 8)
-                            .frame(height: 38)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.11), lineWidth: 0.8))
-                    }
-                }
-                ExamEditorFieldLabel(title: "套卷名称")
+                ExamEditorSectionTitle(title: "套卷信息")
                 TextField("套卷名称", text: $draft.name)
                     .textFieldStyle(ErrorFormTextFieldStyle())
+                if compact {
+                    VStack(alignment: .leading, spacing: 9) {
+                        typeField
+                        dateField
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 14) {
+                        typeField.frame(maxWidth: .infinity)
+                        dateField
+                    }
+                }
             }
+        }
+    }
+
+    private var typeField: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ExamEditorFieldLabel(title: "考试类型")
+            Picker("考试类型", selection: $draft.examType) {
+                Text("真题").tag(LibraryReviewSource.real)
+                Text("模拟卷").tag(LibraryReviewSource.mock)
+                if draft.examType == .pending { Text("未分类").tag(LibraryReviewSource.pending) }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private var dateField: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ExamEditorFieldLabel(title: "考试日期")
+            DatePicker("考试日期", selection: $draft.examDate, displayedComponents: .date)
+                .labelsHidden()
+                .datePickerStyle(.compact)
         }
     }
 }
 
 private struct ExamReportSummarySection: View {
     let rawReport: String
+    let moduleCount: Int
     let reparseMessage: String?
     let onEdit: () -> Void
+    @State private var showsReport = false
 
     var body: some View {
         ExamEditorCard {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    ExamEditorSectionTitle(title: "成绩报告原文")
-                    Spacer()
-                    Button(action: onEdit) {
-                        Label("粘贴 / 编辑", systemImage: "doc.on.clipboard")
-                            .font(.system(size: 12.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        status.fixedSize(horizontal: true, vertical: false)
+                        Spacer()
+                        actions.fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 4) {
+                        status
+                        actions
+                    }
                 }
-                Text(rawReport.isEmpty ? "尚未粘贴成绩报告原文" : rawReport)
-                    .font(AppTheme.auxiliaryFont)
-                    .foregroundStyle(rawReport.isEmpty ? Color.secondary : Color.primary)
-                    .lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 9))
+                if !rawReport.isEmpty && showsReport {
+                    Text(rawReport)
+                        .font(.system(size: 13))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                }
                 if let reparseMessage {
                     Text(reparseMessage).font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ExamEditorSectionTitle(title: "成绩报告")
+            if rawReport.isEmpty {
+                Text("尚未粘贴成绩报告").font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
+            } else {
+                Text(moduleCount > 0 ? "已录入 \(moduleCount) 个模块" : "已保留原文")
+                    .font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            if !rawReport.isEmpty {
+                Button(showsReport ? "收起原文" : "查看原文") { showsReport.toggle() }
+                    .frame(minHeight: 44)
+            }
+            Button(rawReport.isEmpty ? "粘贴成绩报告" : "重新粘贴", action: onEdit)
+                .frame(minHeight: 44)
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(AppTheme.accent)
+        .buttonStyle(.plain)
     }
 }
 
@@ -291,117 +389,287 @@ private struct ExamScoreSection: View {
     @Bindable var draft: ExamDraft
 
     var body: some View {
-        ExamEditorCard {
-            VStack(alignment: .leading, spacing: 9) {
-                ExamEditorSectionTitle(title: "实际得分")
-                HStack(spacing: 8) {
-                    TextField("实际得分", text: $draft.score)
-                        .keyboardType(.decimalPad)
-                        .textFieldStyle(ErrorFormTextFieldStyle())
-                    Text("/").foregroundStyle(.secondary)
-                    TextField("满分", text: $draft.maximumScore)
-                        .keyboardType(.decimalPad)
-                        .textFieldStyle(ErrorFormTextFieldStyle())
-                }
-                Text("得分与正确率分别记录；正确率按有效题数加权计算。")
-                    .font(AppTheme.auxiliaryFont)
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 6) {
+            ExamEditorSectionTitle(title: "实际得分")
+            Spacer(minLength: 4)
+            scoreField("得分", text: $draft.score)
+            Text("/").foregroundStyle(.secondary)
+            scoreField("满分", text: $draft.maximumScore)
         }
+        .padding(.bottom, 9)
+    }
+
+    private func scoreField(_ title: String, text: Binding<String>) -> some View {
+        TextField(title, text: text)
+            .keyboardType(.decimalPad)
+            .multilineTextAlignment(.center)
+            .textFieldStyle(ErrorFormTextFieldStyle())
+            .frame(maxWidth: 68)
+            .accessibilityLabel(title)
     }
 }
 
 private struct ExamResultSection: View {
-    @Bindable var draft: ExamDraft
+    let groups: [ExamEntryModuleGroup]
     let metricsState: ExamModuleMetricsState
-    let timeInputBuffer: ExamTimeInputBuffer
+    let compact: Bool
+    @Binding var edit: ExamModuleEditDraft?
+    let editError: String?
+    let onEdit: (ExamModuleResult?) -> Void
+    let onFinish: () -> Void
+    let onCancel: () -> Void
+    let onDelete: () -> Void
+    @State private var expandedGroups: Set<String> = []
 
     var body: some View {
         ExamEditorCard {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    ExamEditorSectionTitle(title: "可编辑的模块成绩")
+                    ExamEditorSectionTitle(title: "模块成绩")
                     Spacer()
-                    Button {
-                        draft.moduleResults.append(ExamModuleResult(
-                            subject: ExamModuleCatalog.placeholderSubject,
-                            parentSubject: ExamModuleCatalog.placeholderSubject
-                        ))
-                    } label: {
-                        Label("手动添加", systemImage: "plus")
-                            .font(.system(size: 12.5, weight: .semibold))
+                    Button { onEdit(nil) } label: {
+                        Label("添加模块", systemImage: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(edit?.isNew == true)
                 }
-
-                if draft.moduleResults.isEmpty {
-                    Text("解析后可修改各项；也可以直接手动添加。留空的字段会按未知处理，不按 0 统计。")
+                ExamDerivedMetricsSummary(metrics: metricsState.metrics, compact: compact)
+                if edit?.isNew == true { moduleEditor }
+                if groups.isEmpty && edit == nil {
+                    Text("粘贴成绩报告导入，或手动添加模块。")
                         .font(AppTheme.auxiliaryFont)
                         .foregroundStyle(.secondary)
-                } else {
-                    if draft.moduleResults.contains(where: { $0.subject == ExamModuleCatalog.placeholderSubject }) {
-                        Text("请先为手动添加的每一项选择模块，未选择时不能保存。")
-                            .font(AppTheme.auxiliaryFont)
-                            .foregroundStyle(AppTheme.warning)
-                    }
-                    ScrollView(.horizontal) {
-                        VStack(spacing: 5) {
-                            HStack(spacing: ExamModuleColumn.spacing) {
-                                header("模块", width: ExamModuleColumn.module)
-                                header("总题数", width: ExamModuleColumn.total)
-                                header("答对", width: ExamModuleColumn.correct)
-                                header("报告率", width: ExamModuleColumn.accuracy)
-                                header("用时", width: ExamModuleColumn.time)
-                                Text("").frame(width: ExamModuleColumn.delete)
-                            }
-                            ForEach($draft.moduleResults) { $line in
-                                ExamModuleResultRow(
-                                    line: $line,
-                                    draft: draft,
-                                    timeInputBuffer: timeInputBuffer
-                                )
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    .scrollIndicators(.hidden)
                 }
-
-                ExamDerivedMetricsSummary(metricsState: metricsState)
+                if !groups.isEmpty {
+                    VStack(spacing: 0) {
+                        if !compact {
+                            HStack(spacing: 8) {
+                                Text("模块").frame(maxWidth: .infinity, alignment: .leading)
+                                ExamEntryModuleValues(counts: "答对 / 题数", accuracy: "正确率", time: "用时")
+                                Color.clear.frame(width: 44, height: 0).accessibilityHidden(true)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 5)
+                        }
+                        ForEach(groups) { group in
+                            moduleGroup(group)
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func header(_ title: String, width: CGFloat) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: width, alignment: .leading)
+    @ViewBuilder
+    private func moduleGroup(_ group: ExamEntryModuleGroup) -> some View {
+        let isExpanded = expandedGroups.contains(group.id) || group.children.contains { $0.id == edit?.id }
+        let toggle: (() -> Void)? = group.children.isEmpty ? nil : {
+            if expandedGroups.contains(group.id) { expandedGroups.remove(group.id) }
+            else { expandedGroups.insert(group.id) }
+        }
+        if group.parents.isEmpty {
+            let metrics = ExamReportParser.metrics(for: group.children)
+            ExamEntryModuleRow(
+                title: group.id, counts: counts(correct: metrics.correctCount, total: metrics.totalQuestions),
+                accuracy: metrics.accuracyPercent, seconds: metrics.totalTimeSeconds,
+                compact: compact, expanded: isExpanded, onToggle: toggle
+            )
+        } else {
+            ForEach(group.parents) { line in
+                moduleRow(line, isChild: false, expanded: isExpanded, onToggle: line.id == group.parents.first?.id ? toggle : nil)
+            }
+        }
+        if isExpanded {
+            ForEach(group.children) { line in
+                moduleRow(line, isChild: true)
+            }
+        }
+    }
+
+    private func moduleRow(
+        _ line: ExamModuleResult, isChild: Bool, expanded: Bool = false, onToggle: (() -> Void)? = nil
+    ) -> some View {
+        let accuracy = line.validCounts.map { Double($0.correct) / Double($0.total) * 100 }
+        return VStack(spacing: 0) {
+            ExamEntryModuleRow(
+                title: line.subject, counts: counts(correct: Int(line.correctCount), total: Int(line.totalQuestions)),
+                accuracy: accuracy ?? Double(line.reportedAccuracy), seconds: Int(line.timeSeconds),
+                compact: compact, isChild: isChild, expanded: expanded, onToggle: onToggle,
+                onEdit: { onEdit(line) }, isEditing: edit?.id == line.id
+            )
+            if edit?.id == line.id { moduleEditor }
+        }
+    }
+
+    @ViewBuilder
+    private var moduleEditor: some View {
+        if let editBinding = Binding($edit) {
+            ExamModuleInlineEditor(
+                edit: editBinding, compact: compact, error: editError,
+                onFinish: onFinish, onCancel: onCancel, onDelete: onDelete
+            )
+            .id(editBinding.wrappedValue.id)
+            .padding(.vertical, 5)
+        }
+    }
+
+    private func counts(correct: Int?, total: Int?) -> String {
+        "\(correct.map(String.init) ?? "—") / \(total.map(String.init) ?? "—")"
     }
 }
 
-private enum ExamModuleColumn {
-    static let module: CGFloat = 154
-    static let total: CGFloat = 78
-    static let correct: CGFloat = 70
-    static let accuracy: CGFloat = 88
-    static let time: CGFloat = 92
-    static let delete: CGFloat = 32
-    static let spacing: CGFloat = 6
+private struct ExamEntryModuleGroup: Identifiable {
+    let id: String
+    var parents: [ExamModuleResult] = []
+    var children: [ExamModuleResult] = []
+
+    static func make(from lines: [ExamModuleResult]) -> [Self] {
+        var groups: [String: Self] = [:]
+        var order: [String] = []
+        for line in lines {
+            let canonical = ExamModuleCatalog.canonicalSubject(line.subject)
+            let parent = canonical.map(ExamModuleCatalog.parentSubject(for:)) ?? line.parentSubject
+            let groupID = parent.isEmpty ? line.subject : parent
+            if groups[groupID] == nil { order.append(groupID) }
+            if (canonical ?? line.subject) == groupID {
+                groups[groupID, default: Self(id: groupID)].parents.append(line)
+            } else {
+                groups[groupID, default: Self(id: groupID)].children.append(line)
+            }
+        }
+        let standard = ExamModuleCatalog.topLevel
+        return (standard + order.filter { !standard.contains($0) }).compactMap { groups[$0] }
+    }
 }
 
-private struct ExamModuleResultRow: View {
-    @Binding var line: ExamModuleResult
-    let draft: ExamDraft
-    let timeInputBuffer: ExamTimeInputBuffer
+private struct ExamEntryModuleValues: View {
+    let counts: String
+    let accuracy: String
+    let time: String
 
     var body: some View {
-        HStack(spacing: ExamModuleColumn.spacing) {
-            Picker("模块", selection: $line.subject) {
-                if line.subject == ExamModuleCatalog.placeholderSubject {
-                    Text("选择模块").tag(ExamModuleCatalog.placeholderSubject)
-                } else if !ExamModuleCatalog.selectableSubjects.contains(line.subject) {
-                    Text("历史模块 · \(line.subject)").tag(line.subject)
+        HStack(spacing: 8) {
+            Text(counts).frame(width: 78, alignment: .trailing)
+            Text(accuracy).frame(width: 58, alignment: .trailing)
+            Text(time).frame(width: 63, alignment: .trailing)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .monospacedDigit()
+    }
+}
+
+private struct ExamEntryModuleRow: View {
+    let title: String
+    let counts: String
+    let accuracy: Double?
+    let seconds: Int?
+    let compact: Bool
+    var isChild = false
+    var expanded = false
+    var onToggle: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var isEditing = false
+
+    private var percent: String {
+        guard let accuracy, (0...100).contains(accuracy) else { return "—" }
+        return String(format: "%.0f%%", accuracy)
+    }
+
+    private var time: String {
+        guard let seconds, seconds >= 0 else { return "—" }
+        return ExamModuleEditDraft.editableTime(String(seconds))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                if let onToggle {
+                    Button(action: onToggle) {
+                        titleBlock(icon: expanded ? "chevron.down" : "chevron.right")
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(expanded ? "收起子模块" : "展开子模块")
+                } else {
+                    titleBlock(icon: nil)
+                }
+                if !compact {
+                    ExamEntryModuleValues(counts: counts, accuracy: percent, time: time)
+                        .font(.system(size: 14))
+                }
+                if let onEdit {
+                    Button(action: onEdit) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(isEditing)
+                    .accessibilityLabel("编辑\(title)")
+                } else {
+                    Color.clear.frame(width: 44, height: 0).accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, isChild ? 16 : 0)
+            .background(isChild ? Color.primary.opacity(0.025) : Color.clear)
+        }
+    }
+
+    private func titleBlock(icon: String?) -> some View {
+        HStack(spacing: 5) {
+            if let icon {
+                Image(systemName: icon).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: isChild ? .regular : .medium))
+                if compact {
+                    Text("\(counts) · \(percent) · \(time)")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+}
+
+private struct ExamModuleInlineEditor: View {
+    @Binding var edit: ExamModuleEditDraft
+    let compact: Bool
+    let error: String?
+    let onFinish: () -> Void
+    let onCancel: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                ExamEditorSectionTitle(title: edit.isNew ? "添加模块" : "编辑模块")
+                Spacer()
+                if !edit.isNew {
+                    Button(role: .destructive, action: onDelete) {
+                        Image(systemName: "trash")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.danger)
+                    .accessibilityLabel("移除本行")
+                }
+            }
+            Picker("模块", selection: $edit.line.subject) {
+                if !ExamModuleCatalog.selectableSubjects.contains(edit.line.subject) {
+                    Text(edit.line.subject).tag(edit.line.subject)
                 }
                 ForEach(ExamModuleCatalog.topLevel, id: \.self) { parent in
                     if let children = ExamModuleCatalog.children[parent], !children.isEmpty {
@@ -414,197 +682,83 @@ private struct ExamModuleResultRow: View {
                     }
                 }
             }
-            .labelsHidden()
             .pickerStyle(.menu)
-            .font(.system(size: 12.5))
-            .frame(width: ExamModuleColumn.module, height: 38, alignment: .leading)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.11), lineWidth: 0.8))
-            .accessibilityLabel("模块，当前 \(line.subject)")
 
-            resultField("总题数", text: $line.totalQuestions, keyboard: .numberPad, width: ExamModuleColumn.total)
-            resultField("答对", text: $line.correctCount, keyboard: .numberPad, width: ExamModuleColumn.correct)
-            resultField("报告率", text: $line.reportedAccuracy, keyboard: .decimalPad, width: ExamModuleColumn.accuracy, suffix: "%")
-            ExamTimeField(
-                seconds: $line.timeSeconds,
-                rowID: line.id,
-                inputBuffer: timeInputBuffer,
-                width: ExamModuleColumn.time
-            )
-            Button {
-                draft.moduleResults.removeAll { $0.id == line.id }
-            } label: {
-                Image(systemName: "trash")
-                    .foregroundStyle(AppTheme.danger)
-                    .font(.system(size: 12))
-                    .frame(width: ExamModuleColumn.delete, height: 38)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 2 : 4), spacing: 8) {
+                field("总题数", text: $edit.line.totalQuestions, keyboard: .numberPad)
+                field("答对", text: $edit.line.correctCount, keyboard: .numberPad)
+                field("报告率 %", text: $edit.line.reportedAccuracy, keyboard: .decimalPad)
+                field("用时", placeholder: "分:秒", text: $edit.timeText, keyboard: .numbersAndPunctuation)
             }
+            if let error {
+                Text(error).font(.system(size: 12)).foregroundStyle(AppTheme.danger)
+            }
+            HStack(spacing: 14) {
+                Spacer()
+                Button("取消", action: onCancel).frame(minHeight: 44)
+                Button("完成", action: onFinish).frame(minHeight: 44)
+                    .fontWeight(.semibold)
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(AppTheme.accent)
             .buttonStyle(.plain)
-            .accessibilityLabel("删除\(line.subject)")
         }
-        .onChange(of: line.subject) { _, value in
-            line.parentSubject = ExamModuleCatalog.parentSubject(for: value)
+        .padding(10)
+        .background(AppTheme.accent.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(AppTheme.accent.opacity(0.24), lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 
-    private func resultField(
-        _ title: String,
-        text: Binding<String>,
-        keyboard: UIKeyboardType,
-        width: CGFloat,
-        suffix: String = ""
-    ) -> some View {
-        HStack(spacing: 2) {
-            TextField("", text: text)
+    private func field(_ title: String, placeholder: String = "—", text: Binding<String>, keyboard: UIKeyboardType) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ExamEditorFieldLabel(title: title)
+            TextField(placeholder, text: text)
                 .keyboardType(keyboard)
-                .multilineTextAlignment(.center)
                 .textFieldStyle(ErrorFormTextFieldStyle())
                 .accessibilityLabel(title)
-            if !suffix.isEmpty {
-                Text(suffix).font(.system(size: 11)).foregroundStyle(.secondary)
-            }
         }
-        .frame(width: width)
-    }
-}
-
-@MainActor
-private final class ExamTimeInputBuffer {
-    private var pendingValues: [String: String] = [:]
-
-    func stage(rowID: String, rawValue: String) {
-        pendingValues[rowID] = rawValue
-    }
-
-    func hasPendingValue(for rowID: String) -> Bool {
-        pendingValues[rowID] != nil
-    }
-
-    func commit(rowID: String) -> String? {
-        guard let rawValue = pendingValues[rowID],
-              let value = normalizedValue(rawValue) else { return nil }
-        pendingValues.removeValue(forKey: rowID)
-        return value
-    }
-
-    func applyingPending(to lines: [ExamModuleResult]) -> (lines: [ExamModuleResult], invalidIDs: [String]) {
-        let activeIDs = Set(lines.map(\.id))
-        pendingValues = pendingValues.filter { activeIDs.contains($0.key) }
-        let invalidIDs = pendingValues.compactMap { rowID, rawValue in
-            normalizedValue(rawValue) == nil ? rowID : nil
-        }
-        guard invalidIDs.isEmpty else { return (lines, invalidIDs) }
-
-        var result = lines
-        for index in result.indices {
-            guard let rawValue = pendingValues[result[index].id],
-                  let normalized = normalizedValue(rawValue) else { continue }
-            result[index].timeSeconds = normalized
-        }
-        pendingValues.removeAll()
-        return (result, [])
-    }
-
-    private func normalizedValue(_ rawValue: String) -> String? {
-        if rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
-        guard let value = ExamReportParser.parseTime(rawValue), value >= 0 else { return nil }
-        return String(value)
-    }
-}
-
-private struct ExamTimeField: View {
-    @Binding private var seconds: String
-    @State private var text: String
-    @FocusState private var isFocused: Bool
-    let rowID: String
-    let inputBuffer: ExamTimeInputBuffer
-    let width: CGFloat
-
-    init(seconds: Binding<String>, rowID: String, inputBuffer: ExamTimeInputBuffer, width: CGFloat) {
-        _seconds = seconds
-        _text = State(initialValue: Self.displayValue(seconds.wrappedValue))
-        self.rowID = rowID
-        self.inputBuffer = inputBuffer
-        self.width = width
-    }
-
-    private var textBinding: Binding<String> {
-        Binding(
-            get: { text },
-            set: { value in
-                text = value
-                inputBuffer.stage(rowID: rowID, rawValue: value)
-            }
-        )
-    }
-
-    var body: some View {
-        TextField("分:秒", text: textBinding)
-            .keyboardType(.numbersAndPunctuation)
-            .multilineTextAlignment(.center)
-            .textFieldStyle(ErrorFormTextFieldStyle())
-            .frame(width: width)
-            .focused($isFocused)
-            .onChange(of: isFocused) { _, focused in
-                if !focused { commitPendingValue() }
-            }
-            .onChange(of: seconds) { _, value in
-                if !isFocused && !inputBuffer.hasPendingValue(for: rowID) {
-                    text = Self.displayValue(value)
-                }
-            }
-    }
-
-    private func commitPendingValue() {
-        guard let value = inputBuffer.commit(rowID: rowID) else { return }
-        seconds = value
-        text = Self.displayValue(value)
-    }
-
-    private static func displayValue(_ value: String) -> String {
-        guard let seconds = Int(value), seconds >= 0 else { return value }
-        return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
     }
 }
 
 private struct ExamDerivedMetricsSummary: View {
-    let metricsState: ExamModuleMetricsState
+    let metrics: ExamDerivedMetrics
+    let compact: Bool
 
     var body: some View {
-        let value = metricsState.metrics
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                metricText("总题数", value.totalQuestions.map(String.init) ?? "—")
-                metricText("答对", value.correctCount.map(String.init) ?? "—")
-                metricText("答错", value.wrongCount.map(String.init) ?? "—")
-                metricText("加权正确率", value.accuracyPercent.map { String(format: "%.2f%%", $0) } ?? "—")
-                metricText("总用时", value.totalTimeSeconds.map { examFormatDuration(seconds: $0) } ?? "—")
+        VStack(alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 3 : 5), alignment: .leading, spacing: 10) {
+                metricText("总题数", metrics.totalQuestions.map(String.init) ?? "—")
+                metricText("答对", metrics.correctCount.map(String.init) ?? "—")
+                metricText("答错", metrics.wrongCount.map(String.init) ?? "—")
+                metricText("正确率", metrics.accuracyPercent.map { String(format: "%.2f%%", $0) } ?? "—")
+                metricText("总用时", metrics.totalTimeSeconds.map { ExamModuleEditDraft.editableTime(String($0)) } ?? "—")
             }
-            if !value.conflictModules.isEmpty {
-                Text("以下模块存在互相矛盾的重复数据，请核对：\(value.conflictModules.sorted().joined(separator: "、"))")
+            .padding(10)
+            .background(AppTheme.accent.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
+            if !metrics.conflictModules.isEmpty {
+                Text("以下模块存在互相矛盾的重复数据，请核对：\(metrics.conflictModules.sorted().joined(separator: "、"))")
                     .font(AppTheme.auxiliaryFont)
                     .foregroundStyle(AppTheme.warning)
             }
-            ForEach(value.hierarchyWarnings, id: \.self) { warning in
+            ForEach(metrics.hierarchyWarnings, id: \.self) { warning in
                 Text(warning + "，请人工核对；统计仍只取总项，不重复累计子项。")
                     .font(AppTheme.auxiliaryFont)
                     .foregroundStyle(AppTheme.warning)
             }
         }
-        .padding(.top, 4)
     }
 
     private func metricText(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
+            ExamEditorFieldLabel(title: title)
             Text(value)
-                .font(.system(size: 11, weight: .semibold))
-                .monospacedDigit()
+                .font(.system(size: 17, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(title)
-                .font(.system(size: 8))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .accessibilityLabel("\(title) \(value)")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -736,22 +890,35 @@ private struct ExamLinkedErrorProjection {
 }
 
 private struct ExamReviewNoteSection: View {
-    @State private var html: String
+    @Binding var html: String
     let documentID: String
     let sessionID: UUID
     let session: NativeRichTextEditorSession
-
-    init(initialHTML: String, documentID: String, sessionID: UUID, session: NativeRichTextEditorSession) {
-        _html = State(initialValue: initialHTML)
-        self.documentID = documentID
-        self.sessionID = sessionID
-        self.session = session
-    }
+    @State private var isExpanded = false
 
     var body: some View {
-        ExamEditorCard {
-            VStack(alignment: .leading, spacing: 8) {
-                ExamEditorSectionTitle(title: "复盘笔记")
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if isExpanded {
+                    session.commitCompositionIfNeeded()
+                    html = session.captureSnapshot()?.html ?? session.latestHTML() ?? html
+                }
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    ExamEditorSectionTitle(title: "复盘备注").foregroundStyle(.primary)
+                    Spacer()
+                    Text(isExpanded ? "收起" : (html.isEmpty ? "选填" : "查看"))
+                        .font(.system(size: 12))
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(AppTheme.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isExpanded {
                 NativeRichTextEditor(
                     html: $html,
                     minHeight: 140,

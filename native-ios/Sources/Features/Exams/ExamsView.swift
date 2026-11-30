@@ -2,9 +2,15 @@ import SwiftData
 import SwiftUI
 
 private struct ExamRecordTarget: Hashable { let recordID: String }
-private struct ExamEditorTarget: Identifiable { let recordID: String?; var id: String { recordID ?? "new" } }
 private enum ExamTypeFilter: String, CaseIterable, Identifiable { case all = "全部", real = "真题", mock = "模拟卷"; var id: String { rawValue } }
 private enum ExamSort: String, CaseIterable, Identifiable { case latest = "最新", accuracyHigh = "正确率高→低", accuracyLow = "正确率低→高"; var id: String { rawValue } }
+
+private struct ExamScoreEntry {
+    let id: String
+    let score: Double
+    let maximum: Double
+    let date: Date
+}
 
 private enum ExamDisplayFormatting {
     static func score(_ value: Any?) -> String {
@@ -33,12 +39,11 @@ private enum ExamDisplayFormatting {
 
 @MainActor
 struct ExamsView: View {
-    @Environment(\.rootTabBarIsVisible) private var rootTabBarIsVisible
     @Query(filter: #Predicate<StoredRecord> { $0.collection == "exams" }) private var records: [StoredRecord]
     @AppStorage("native.exams.showsReviewNotes") private var showsReviewNotes = true
     @State private var selectedType: ExamTypeFilter = .all
     @State private var selectedSort: ExamSort = .latest
-    @State private var editorTarget: ExamEditorTarget?
+    @State private var showNewExam = false
     @State private var attemptTarget: ExamRecordTarget?
     @State private var expandedNotes: Set<String> = []
     @State private var reviewDrafts = ExamReviewNoteDrafts()
@@ -69,16 +74,13 @@ struct ExamsView: View {
 
     var body: some View {
         let visibleExams = exams
+        let comparableScores = comparableScoreEntries
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 listFilters
-                HStack(spacing: 9) {
-                    metric("套卷次数", "\(statisticsExams.count)")
-                    metric(scoreMetricTitle, averageScoreText)
-                    metric("总体正确率", overallAccuracyText)
-                }
+                statisticsOverview(comparableScores)
                 if visibleExams.isEmpty {
-                    NativeStatusCard(title: "暂无套卷", detail: "点击加号记录一次真题或模拟卷", systemImage: "doc.text", color: AppTheme.accent)
+                    NativeStatusCard(title: "暂无套卷", detail: "点「记录套卷」添加一次考试", systemImage: "doc.text", color: AppTheme.accent)
                 } else {
                     HStack {
                         Text("套卷记录")
@@ -98,41 +100,66 @@ struct ExamsView: View {
             }
             .frame(maxWidth: 900)
             .padding(16)
-            .padding(.bottom, 56)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.groupedBackground)
-        .overlay(alignment: .bottomTrailing) {
-            GeometryReader { geometry in
-                Button { editorTarget = ExamEditorTarget(recordID: nil) } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 23, weight: .medium))
-                        .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
-                        .background(AppTheme.accent, in: Circle())
-                        .shadow(color: AppTheme.accent.opacity(0.28), radius: 12, y: 5)
-                }
-                .buttonStyle(NativePressButtonStyle())
-                .accessibilityLabel("记录新套卷")
-                .accessibilityIdentifier("exams-add-record")
-                .padding(.trailing, 18)
-                .padding(.bottom, 8)
-                .offset(y: NativeFloatingActionPlacement.maySitAtTabBarTopEdge(
-                    windowWidth: geometry.size.width,
-                    tabBarVisible: rootTabBarIsVisible
-                ) ? 34 : 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            }
-        }
         .navigationTitle("套卷统计")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $editorTarget) { target in
-            NavigationStack { ExamEditorView(record: records.first { $0.collection == "exams" && $0.recordID == target.recordID }) }
-                .secondaryPageTabBarHidden()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showNewExam = true } label: {
+                    Label("记录套卷", systemImage: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .accessibilityLabel("记录新套卷")
+                .accessibilityIdentifier("exams-add-record")
+            }
+        }
+        .navigationDestination(isPresented: $showNewExam) {
+            ExamEditorView().secondaryPageTabBarHidden()
         }
         .navigationDestination(item: $attemptTarget) { target in
             ExamAttemptDetailView(recordID: target.recordID, reviewDrafts: reviewDrafts)
                 .secondaryPageTabBarHidden()
+        }
+    }
+
+    private func statisticsOverview(_ scores: [ExamScoreEntry]) -> some View {
+        let recent = Array(scores.suffix(5))
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                metric("套卷次数", "\(statisticsExams.count)")
+                metric("平均得分", averageScoreText(scores), emphasized: true)
+                metric("总体正确率", overallAccuracyText)
+            }
+            if !recent.isEmpty {
+                HStack {
+                    Text("得分走势")
+                        .font(.system(size: 15, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    Text("最近 \(recent.count) 次")
+                        .font(AppTheme.auxiliaryFont)
+                        .foregroundStyle(.secondary)
+                }
+                ExamScoreTrend(entries: recent)
+                    .frame(height: 118)
+            }
+        }
+        .padding(15)
+        .background {
+            RoundedRectangle(cornerRadius: 17).fill(
+                LinearGradient(
+                    colors: [AppTheme.accent.opacity(0.11), AppTheme.secondaryBackground],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 17)
+                .strokeBorder(AppTheme.accent.opacity(0.12), lineWidth: 0.8)
+                .allowsHitTesting(false)
         }
     }
 
@@ -220,13 +247,13 @@ struct ExamsView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("exam-open-\(exam.recordID)")
-            if showsReviewNotes, let summary = note.summary {
-                notePreview(note, summary: summary, recordID: exam.recordID)
-            }
             if date != .distantPast {
                 Text(date, format: .dateTime.year().month().day())
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+            }
+            if showsReviewNotes, let summary = note.summary {
+                notePreview(note, summary: summary, recordID: exam.recordID)
             }
         }
         .nativeCard(padding: 13)
@@ -240,8 +267,7 @@ struct ExamsView: View {
                 else { expandedNotes.insert(recordID) }
             } label: {
                 HStack(spacing: 7) {
-                    Text("备注")
-                        .fontWeight(.semibold)
+                    Image(systemName: "note.text")
                         .foregroundStyle(AppTheme.accent)
                     Text(summary)
                         .lineLimit(1)
@@ -256,6 +282,7 @@ struct ExamsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("备注，\(summary)")
             .accessibilityValue(expanded ? "已展开" : "已收起")
             .accessibilityIdentifier("exam-review-preview-\(recordID)")
             if expanded {
@@ -267,21 +294,29 @@ struct ExamsView: View {
         .background(AppTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func metric(_ title: String, _ value: String) -> some View {
+    private func metric(_ title: String, _ value: String, emphasized: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(value)
-                .font(.system(size: 24, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
             Text(title)
-                .font(AppTheme.auxiliaryFont)
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+            Text(value)
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(emphasized ? AppTheme.accent : Color.primary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .nativeCard(padding: 13)
+        .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(AppTheme.secondaryBackground.opacity(0.90), in: RoundedRectangle(cornerRadius: 11))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(AppTheme.accent.opacity(0.12), lineWidth: 0.8)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .combine)
     }
 
@@ -305,22 +340,21 @@ struct ExamsView: View {
         let correct = rows.reduce(0.0) { $0 + Double($1.correct) }
         return String(format: "%.2f%%", correct * 100 / total)
     }
-    private var scoreEntries: [(score: Double, maximum: Double, date: Date)] {
-        statisticsExams.compactMap { record in
+    private var comparableScoreEntries: [ExamScoreEntry] {
+        let scored = statisticsExams.compactMap { record -> ExamScoreEntry? in
             let object = record.indexObject ?? [:]
-            guard let score = Double(numberText(object["score"])),
-                  let maximum = Double(numberText(object["maximumScore"])), maximum > 0 else { return nil }
-            return (score, maximum, examDate(record))
+            guard let score = Double(numberText(object["score"])), score.isFinite,
+                  let maximum = Double(numberText(object["maximumScore"])), maximum.isFinite, maximum > 0 else { return nil }
+            return ExamScoreEntry(id: record.recordID, score: score, maximum: maximum, date: examDate(record))
         }
+        .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+        guard let latest = scored.last else { return [] }
+        return scored.filter { abs($0.maximum - latest.maximum) < 0.0001 }
     }
-    private var scoreMetricTitle: String {
-        "平均得分"
-    }
-    private var averageScoreText: String {
-        guard let latest = scoreEntries.max(by: { $0.date < $1.date }) else { return "—" }
-        let comparable = scoreEntries.filter { abs($0.maximum - latest.maximum) < 0.0001 }
-        guard !comparable.isEmpty else { return "—" }
-        return formatNumber(comparable.reduce(0) { $0 + $1.score } / Double(comparable.count))
+    private func averageScoreText(_ scores: [ExamScoreEntry]) -> String {
+        guard !scores.isEmpty else { return "—" }
+        let average = scores.reduce(0) { $0 + $1.score / Double(scores.count) }
+        return formatNumber(average)
     }
 
     private func questionCounts(in record: StoredRecord) -> (total: Int, correct: Int)? {
@@ -345,7 +379,100 @@ struct ExamsView: View {
         return (value as? NSNumber)?.stringValue ?? (value as? String ?? "")
     }
     private func intValue(_ value: Any?) -> Int? { Int(numberText(value)) }
-    private func formatNumber(_ value: Double) -> String { value.rounded() == value ? String(Int(value)) : String(format: "%.2f", value) }
+    private func formatNumber(_ value: Double) -> String { String(format: value.rounded() == value ? "%.0f" : "%.2f", value) }
+}
+
+private struct ExamScoreTrend: View {
+    let entries: [ExamScoreEntry]
+
+    var body: some View {
+        Canvas { context, size in
+            drawTrend(in: size, context: context)
+        }
+        .accessibilityLabel("最近 \(entries.count) 次得分走势")
+        .accessibilityValue(entries.map { "\(dateLabel($0.date))，\(scoreLabel($0.score)) 分" }.joined(separator: "，"))
+        .accessibilityIdentifier("exam-score-trend")
+    }
+
+    private func drawTrend(in size: CGSize, context: GraphicsContext) {
+        let scores = entries.map(\.score)
+        guard let minimum = scores.min(), let maximum = scores.max() else { return }
+        let plot = CGRect(x: 34, y: 19, width: max(1, size.width - 56), height: max(1, size.height - 41))
+        let lower = floor(minimum / 10) * 10
+        let upper = max(lower + 10, ceil(maximum / 10) * 10)
+        let range = upper - lower
+        guard range.isFinite, range > 0 else { return }
+        func y(_ value: Double) -> CGFloat {
+            plot.maxY - plot.height * CGFloat((value - lower) / range)
+        }
+
+        for value in [lower, lower + range / 2, upper] {
+            let position = y(value)
+            var rule = Path()
+            rule.move(to: CGPoint(x: plot.minX, y: position))
+            rule.addLine(to: CGPoint(x: plot.maxX, y: position))
+            context.stroke(rule, with: .color(Color.secondary.opacity(0.18)), lineWidth: 0.8)
+            context.draw(
+                Text(scoreLabel(value)).font(.system(size: 9).monospacedDigit()).foregroundColor(.secondary),
+                at: CGPoint(x: plot.minX - 6, y: position), anchor: .trailing
+            )
+        }
+
+        let points = entries.enumerated().map { index, entry in
+            let progress = entries.count == 1 ? 0.5 : CGFloat(index) / CGFloat(entries.count - 1)
+            return CGPoint(x: plot.minX + plot.width * progress, y: y(entry.score))
+        }
+        if let first = points.first, let last = points.last, points.count > 1 {
+            var line = Path()
+            line.move(to: first)
+            for point in points.dropFirst() { line.addLine(to: point) }
+            var area = line
+            area.addLine(to: CGPoint(x: last.x, y: plot.maxY))
+            area.addLine(to: CGPoint(x: first.x, y: plot.maxY))
+            area.closeSubpath()
+            context.fill(area, with: .linearGradient(
+                Gradient(colors: [AppTheme.accent.opacity(0.20), AppTheme.accent.opacity(0.02)]),
+                startPoint: CGPoint(x: plot.midX, y: plot.minY),
+                endPoint: CGPoint(x: plot.midX, y: plot.maxY)
+            ))
+            context.stroke(line, with: .color(AppTheme.accent), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        }
+
+        let peak = scores.firstIndex(of: maximum)
+        for (index, point) in points.enumerated() {
+            let isLatest = index == entries.count - 1
+            let radius: CGFloat = isLatest ? 4 : 3
+            if isLatest {
+                let halo = CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14)
+                context.fill(Path(ellipseIn: halo), with: .color(AppTheme.accent.opacity(0.16)))
+            }
+            let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            context.fill(dot, with: .color(isLatest ? AppTheme.accent : AppTheme.secondaryBackground))
+            context.stroke(dot, with: .color(isLatest ? AppTheme.secondaryBackground : AppTheme.accent), lineWidth: 1.4)
+            context.draw(
+                Text(dateLabel(entries[index].date)).font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary),
+                at: CGPoint(x: point.x, y: plot.maxY + 13)
+            )
+            if isLatest || index == peak {
+                context.draw(
+                    Text(scoreLabel(entries[index].score)).font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(AppTheme.accent),
+                    at: CGPoint(x: point.x, y: point.y - 12)
+                )
+            }
+        }
+    }
+
+    private func dateLabel(_ date: Date) -> String {
+        guard date != .distantPast else { return "—" }
+        let day = Calendar.current.dateComponents([.month, .day], from: date)
+        return String(format: "%02d.%02d", day.month ?? 0, day.day ?? 0)
+    }
+
+    private func scoreLabel(_ score: Double) -> String {
+        if abs(score) > 999_999 { return String(format: "%.1e", score) }
+        return ExamDisplayFormatting.score(score)
+    }
 }
 
 private struct ExamModuleDisplayRow: Identifiable {
@@ -425,9 +552,8 @@ private struct ExamAttemptDetailView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("编辑") { showEdit = true }.disabled(record == nil) }
         }
-        .sheet(isPresented: $showEdit) {
-            NavigationStack { ExamEditorView(record: record) }
-                .secondaryPageTabBarHidden()
+        .navigationDestination(isPresented: $showEdit) {
+            if let record { ExamEditorView(record: record).secondaryPageTabBarHidden() }
         }
         .sheet(isPresented: $showAddError) {
             NavigationStack {
