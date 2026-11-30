@@ -95,6 +95,24 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testFirstTextInNewNumberedListAndFollowingItemComesAfterMarker() {
+        continueAfterFailure = false
+        let app = openQuestionWithEmptyNote()
+        app.staticTexts["点击添加错题笔记"].tap()
+        let note = app.textViews.firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.typeText("甲\n")
+
+        let numbers = app.buttons["有序列表"].firstMatch
+        XCTAssertTrue(numbers.waitForExistence(timeout: 5))
+        numbers.tap()
+        note.typeText("乙\n丙")
+
+        let text = (note.value as? String)?.replacingOccurrences(of: "\u{200B}", with: "")
+        XCTAssertEqual(text, "甲\n1.\t乙\n2.\t丙")
+    }
+
+    @MainActor
     func testSingleTapMovesNoteCaret() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()

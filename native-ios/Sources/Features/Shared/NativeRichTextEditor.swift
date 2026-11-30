@@ -45,6 +45,18 @@ private enum NativeRichTextNoteFormatting {
     static let placeholder = "\u{200B}"
     static let markerInset: CGFloat = 3
 
+    static func isEmptyBody(_ body: Substring) -> Bool {
+        body.allSatisfy { $0.isWhitespace || $0 == "\u{200B}" }
+    }
+
+    static func paragraphRange(in source: NSString, selection: NSRange) -> NSRange {
+        if selection.location == source.length, selection.length == 0,
+           source.length == 0 || [10, 13, 0x2028, 0x2029].contains(source.character(at: source.length - 1)) {
+            return selection
+        }
+        return source.paragraphRange(for: selection)
+    }
+
     static func isNeutralBackground(_ value: Any?) -> Bool {
         guard let color = value as? UIColor else { return false }
         var red: CGFloat = 0
@@ -435,6 +447,7 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
     private var drawsBullet = false
     private var caption: String?
     private var style: NSParagraphStyle?
+    private(set) var emptyBodyCaret: (prefixLength: Int, indent: CGFloat)?
 
     private var drawingArea: CGRect {
         let lines = textLineFragments.reduce(CGRect.null) { $0.union($1.typographicBounds) }
@@ -459,9 +472,9 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
     }
 
     private var captionFrame: CGRect? {
-        guard let caption, let first = textLineFragments.first else { return nil }
+        guard let caption, let emptyBodyCaret, let first = textLineFragments.first else { return nil }
         let size = (caption as NSString).size(withAttributes: captionAttributes)
-        return CGRect(x: style?.headIndent ?? 0, y: first.typographicBounds.midY - size.height / 2,
+        return CGRect(x: emptyBodyCaret.indent, y: first.typographicBounds.midY - size.height / 2,
                       width: size.width, height: size.height)
     }
 
@@ -545,21 +558,20 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
         let block = NativeRichTextNoteFormatting.block(in: attributes)
         let list = NoteListMarker.read(in: paragraph.attributedString)
         let drawsBullet = list?.kind == .bullet
-        var caption: String?
-        if editing, list != nil || block?.includesQuote == true {
-            let body = paragraph.attributedString.string.dropFirst(list?.prefix.count ?? 0)
-            if body.allSatisfy({ $0.isWhitespace || $0 == "\u{200B}" }) {
-                caption = list == nil ? "空白引用" : "项目"
-            }
-        }
-        guard block != nil || drawsBullet || caption != nil else {
+        let isEmptyEditableBody = editing && (list != nil || (block != nil && block != .divider))
+            && NativeRichTextNoteFormatting.isEmptyBody(paragraph.attributedString.string.dropFirst(list?.prefix.count ?? 0))
+        guard block != nil || drawsBullet || isEmptyEditableBody else {
             return NSTextLayoutFragment(textElement: element, range: nil)
         }
         let fragment = NoteParagraphLayoutFragment(textElement: element, range: nil)
         fragment.block = block
         fragment.drawsBullet = drawsBullet
-        fragment.caption = caption
         fragment.style = attributes[.paragraphStyle] as? NSParagraphStyle
+        if isEmptyEditableBody {
+            fragment.emptyBodyCaret = (list?.prefix.utf16.count ?? 0, fragment.style?.headIndent ?? 0)
+            if list != nil { fragment.caption = "项目" }
+            else if block?.includesQuote == true { fragment.caption = "空白引用" }
+        }
         return fragment
     }
 }
@@ -2063,6 +2075,7 @@ private final class RichTextPasteTextView: UITextView {
     var onBoundsChange: ((UITextView) -> Void)?
     var onBackspace: ((UITextView) -> Bool)?
     var focusOnceAttached: (() -> Void)?
+    var alignsEmptyNoteCaret = false
     private var lastReportedBoundsSize: CGSize?
 
     init(pasteEnabledUsingTextLayoutManager: Bool) {
@@ -2090,6 +2103,29 @@ private final class RichTextPasteTextView: UITextView {
     override func deleteBackward() {
         if onBackspace?(self) == true { return }
         super.deleteBackward()
+    }
+
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        var rect = super.caretRect(for: position)
+        guard alignsEmptyNoteCaret else { return rect }
+        let selection = selectedRange
+        guard selection.length == 0, markedTextRange == nil,
+              !rect.isNull, !rect.isInfinite, rect.height > 0,
+              selection.location <= textStorage.length,
+              offset(from: beginningOfDocument, to: position) == selection.location,
+              let layout = textLayoutManager, let content = layout.textContentManager else { return rect }
+        let source = textStorage.string as NSString
+        let paragraph = NativeRichTextNoteFormatting.paragraphRange(in: source, selection: selection)
+        guard paragraph.length > 0,
+              let location = content.location(content.documentRange.location, offsetBy: paragraph.location),
+              let fragment = layout.textLayoutFragment(for: location) as? NoteParagraphLayoutFragment,
+              let anchor = fragment.emptyBodyCaret else { return rect }
+        let bodyStart = paragraph.location + anchor.prefixLength
+        let isAfterPlaceholder = selection.location == bodyStart + 1 && source.character(at: bodyStart) == 0x200B
+        guard selection.location == bodyStart || isAfterPlaceholder else { return rect }
+        // Use the same origin and indent as the empty paragraph's on-screen text.
+        rect.origin.x = textContainerInset.left + fragment.layoutFragmentFrame.minX + anchor.indent
+        return rect
     }
 
     override func copy(_ sender: Any?) {
@@ -2230,6 +2266,7 @@ private struct RichTextTextView: UIViewRepresentable {
         view.onBackspace = { [weak coordinator = context.coordinator] textView in
             coordinator?.handleNoteBackspace(in: textView) ?? false
         }
+        view.alignsEmptyNoteCaret = noteFormatting
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
         view.onLayout = { [weak coordinator = context.coordinator] textView in
             coordinator?.updateNativeTableWidths(in: textView)
@@ -2345,6 +2382,7 @@ private struct RichTextTextView: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         guard let view = textView(in: host) else { return }
         context.coordinator.parent = self
+        view.alignsEmptyNoteCaret = noteFormatting
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
         context.coordinator.updateKeyboardAccessory(
             keyboardAccessory,
@@ -2788,6 +2826,9 @@ private struct RichTextTextView: UIViewRepresentable {
             let isComposing = textView.markedTextRange != nil
             connectedSession?.setComposingText(isComposing)
             guard !isComposing else { return }
+            if parent.noteFormatting, let bodyStart = emptyListBodyStart(for: textView) {
+                textView.selectedRange = NSRange(location: bodyStart, length: 0)
+            }
             rememberSelection(textView.selectedRange)
             let tableMatch = tableAttachment(near: textView.selectedRange, view: textView)
             let table = tableMatch?.attachment.table
@@ -2863,12 +2904,22 @@ private struct RichTextTextView: UIViewRepresentable {
         }
 
         private func noteParagraphRange(in view: UITextView, selection: NSRange) -> NSRange {
-            let source = view.textStorage.string as NSString
-            if selection.location == source.length, selection.length == 0,
-               source.length == 0 || [10, 13, 0x2029].contains(source.character(at: source.length - 1)) {
-                return selection
-            }
-            return source.paragraphRange(for: selection)
+            NativeRichTextNoteFormatting.paragraphRange(in: view.textStorage.string as NSString, selection: selection)
+        }
+
+        private func emptyListBodyStart(for view: UITextView) -> Int? {
+            let selection = view.selectedRange
+            guard selection.length == 0, selection.location < view.textStorage.length else { return nil }
+            let paragraph = noteParagraphRange(in: view, selection: selection)
+            guard paragraph.length > 0,
+                  view.textStorage.attribute(NativeRichTextNoteFormatting.listKey, at: paragraph.location, effectiveRange: nil) as? Bool == true
+            else { return nil }
+            let text = (view.textStorage.string as NSString).substring(with: paragraph)
+            guard let marker = NoteListMarker.read(text) else { return nil }
+            let bodyStart = paragraph.location + marker.prefix.utf16.count
+            guard selection.location < bodyStart,
+                  NativeRichTextNoteFormatting.isEmptyBody(text.dropFirst(marker.prefix.count)) else { return nil }
+            return bodyStart
         }
 
         private func noteTextWithoutPlaceholder(_ text: String) -> String {
