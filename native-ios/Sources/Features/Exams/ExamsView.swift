@@ -12,6 +12,11 @@ private struct ExamScoreEntry {
     let date: Date
 }
 
+private struct ExamAccuracyEntry {
+    let record: StoredRecord
+    let accuracy: Double
+}
+
 private enum ExamDisplayFormatting {
     static func score(_ value: Any?) -> String {
         guard let value, !(value is NSNull) else { return "" }
@@ -55,14 +60,28 @@ struct ExamsView: View {
         if selectedSort == .latest {
             return statisticsExams.sorted { examDate($0) > examDate($1) }
         }
-        return statisticsExams
-            .map { record in
-                let accuracy = questionCounts(in: record).map { Double($0.correct) / Double($0.total) } ?? -1
-                return (record: record, accuracy: accuracy)
-            }
-            .sorted { selectedSort == .accuracyHigh ? $0.accuracy > $1.accuracy : $0.accuracy < $1.accuracy }
-            .map(\.record)
+        return accuracySortedExams
     }
+
+    private var accuracySortedExams: [StoredRecord] {
+        let entries = statisticsExams.map { record in
+            let accuracy = questionCounts(in: record).map { counts in
+                Double(counts.correct) / Double(counts.total)
+            } ?? -1
+            return ExamAccuracyEntry(record: record, accuracy: accuracy)
+        }
+        return entries.sorted(by: compareAccuracy).map(\.record)
+    }
+
+    private func compareAccuracy(_ lhs: ExamAccuracyEntry, _ rhs: ExamAccuracyEntry) -> Bool {
+        switch selectedSort {
+        case .accuracyHigh:
+            return lhs.accuracy > rhs.accuracy
+        case .accuracyLow, .latest:
+            return lhs.accuracy < rhs.accuracy
+        }
+    }
+
     private func matchesSelectedType(_ record: StoredRecord) -> Bool {
         let type = LibraryReviewSource.explicitValue(in: record.indexObject ?? [:]) ?? .pending
         switch selectedType {
