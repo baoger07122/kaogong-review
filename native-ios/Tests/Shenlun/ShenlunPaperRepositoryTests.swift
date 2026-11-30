@@ -59,6 +59,50 @@ final class ShenlunPaperRepositoryTests: XCTestCase {
         XCTAssertTrue(try ShenlunWorkspaceRepository.materials(practiceID: practice.id, in: context).isEmpty)
     }
 
+    func testRequirementsAnnotationsKeepTheirLayersAndPageDrawingsSeparateFromMaterials() throws {
+        let context = try memoryContext()
+        let repository = ShenlunWorkspaceRepository.self
+        let practice = ShenlunWorkspacePractice(id: "paper", name: "测试套卷", kind: .paper)
+        var requirements = try repository.requirementsAnnotation(practiceID: practice.id, versionID: "v1", in: context)
+        let layer = ShenlunWorkspaceLayer(id: "review-layer", name: "要求重点")
+        requirements.layers.append(layer)
+        requirements.activeLayerID = layer.id
+        try repository.saveRequirementsAnnotation(requirements, in: context)
+
+        let pageID = "page-1"
+        let drawing = ShenlunWorkspaceDrawing(
+            id: repository.drawingRecordID(
+                practiceID: practice.id, materialID: requirements.id, materialVersionID: "v1", pageID: pageID, layerID: layer.id
+            ),
+            practiceID: practice.id, materialID: requirements.id, materialVersionID: "v1",
+            pageID: pageID, layerID: layer.id, drawingData: Data([1, 2, 3]), updatedAt: .now
+        )
+        try repository.save(drawing, in: context)
+
+        let readContext = ModelContext(context.container)
+        XCTAssertTrue(try repository.materials(practiceID: practice.id, in: readContext).isEmpty)
+        XCTAssertEqual(try repository.requirementsAnnotation(practiceID: practice.id, versionID: "v1", in: readContext), requirements)
+        XCTAssertEqual(try repository.requirementsAnnotation(practiceID: "other-paper", versionID: "v1", in: readContext).layers.map(\.name), ["批注"])
+
+        func drawings(on page: String, version: String) throws -> [ShenlunWorkspaceDrawing] {
+            try repository.drawings(
+                practiceID: practice.id, materialID: requirements.id, materialVersionID: version, pageID: page, in: readContext
+            )
+        }
+        XCTAssertEqual(try drawings(on: pageID, version: "v1").map(\.drawingData), [drawing.drawingData])
+        XCTAssertTrue(try drawings(on: "page-2", version: "v1").isEmpty)
+        XCTAssertTrue(try drawings(on: pageID, version: "v2").isEmpty)
+
+        let records = try readContext.fetch(FetchDescriptor<StoredRecord>())
+        let backup = try LegacyBackupImporter.parse(data: LegacyBackupExporter.makeData(records: records))
+        XCTAssertTrue(backup.records.contains { $0.collection == repository.requirementsAnnotationCollection && $0.recordID == requirements.id })
+        XCTAssertTrue(backup.records.contains { $0.collection == repository.drawingCollection && $0.recordID == drawing.id })
+
+        try repository.deletePractice(practice, in: readContext)
+        XCTAssertTrue(try drawings(on: pageID, version: "v1").isEmpty)
+        XCTAssertEqual(try repository.requirementsAnnotation(practiceID: practice.id, versionID: "v1", in: readContext).layers.map(\.name), ["批注"])
+    }
+
     func testEditingExistingPaperKeepsAttemptAndRejectsStaleEdit() throws {
         let context = try memoryContext()
         let original = ShenlunWorkspacePractice(

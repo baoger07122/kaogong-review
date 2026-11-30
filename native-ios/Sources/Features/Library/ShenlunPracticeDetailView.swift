@@ -1,3 +1,4 @@
+import CryptoKit
 import PDFKit
 import PencilKit
 import SwiftData
@@ -85,11 +86,13 @@ struct ShenlunPracticeDetailView: View {
     @State private var isDoodling = false
     @State private var isClosingDoodle = false
     @State private var drawingData = ""
+    @State private var loadedDrawingKey: String?
     @State private var drawingPreviews: [String: UIImage] = [:]
     @State private var assetImage: UIImage?
     @State private var pageAspect: CGFloat = 612 / 866
     @State private var textPaperLayout: ShenlunWorkspacePaperLayout?
     @State private var requirementsPaperLayout: ShenlunWorkspacePaperLayout?
+    @State private var requirementsAnnotation: ShenlunWorkspaceMaterial?
     @State private var readingLocations: [String: ShenlunQuestionReadingLocation] = [:]
     @State private var errorMessage: String?
     @State private var isShowingLayerMenu = false
@@ -157,11 +160,13 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var activeLayer: ShenlunWorkspaceLayer? {
-        guard let currentMaterial, let activeLayerID = currentMaterial.activeLayerID else { return nil }
-        return currentMaterial.layers.first { $0.id == activeLayerID }
+        guard let drawingMaterial, let activeLayerID = drawingMaterial.activeLayerID else { return nil }
+        return drawingMaterial.layers.first { $0.id == activeLayerID }
     }
 
     private var isRequirementsPage: Bool { selectedMaterialID == nil }
+    private var drawingMaterial: ShenlunWorkspaceMaterial? { isRequirementsPage ? requirementsAnnotation : currentMaterial }
+    private var isTextPage: Bool { isRequirementsPage || currentMaterial?.kind == .text }
 
     private var currentTextPaperLayout: ShenlunWorkspacePaperLayout? {
         isRequirementsPage ? requirementsPaperLayout : textPaperLayout
@@ -178,8 +183,7 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var drawingPageID: String {
-        if isRequirementsPage { return "requirements-page-\(pageIndex)" }
-        return "\(currentMaterial?.id ?? "missing")|\(currentMaterial?.versionID ?? "missing")|\(sourcePageIndex)"
+        return "\(drawingMaterial?.id ?? "missing")|\(drawingMaterial?.versionID ?? "missing")|\(sourcePageIndex)"
     }
 
     private var drawingLoadKey: String { "\(didLoad)|\(drawingPageID)|\(activeLayer?.id ?? "none")" }
@@ -210,7 +214,7 @@ struct ShenlunPracticeDetailView: View {
             let paneWidth = available / 2
             let movesDrawingToolsBelowBar = proxy.size.width < 580
             VStack(spacing: 0) {
-                if isDoodling && showsMaterialTools && movesDrawingToolsBelowBar {
+                if isDoodling && movesDrawingToolsBelowBar {
                     drawingToolbar
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
@@ -333,18 +337,48 @@ struct ShenlunPracticeDetailView: View {
         .onChange(of: selectedMaterialID) { _, _ in showsOriginalTextPaper = false }
     }
 
-    private var showsMaterialTools: Bool { !isRequirementsPage && currentMaterial != nil }
+    private var canOpenDoodling: Bool {
+        loadedDrawingKey == drawingLoadKey && activeLayer?.isVisible == true && drawingMaterial?.showAllLayers == true
+    }
 
     private func practiceToolbar(showsInlineDrawingTools: Bool) -> some View {
         HStack(spacing: 8) {
+            if isDoodling {
+                if showsInlineDrawingTools { drawingToolbar }
+            } else {
+                Button(action: openDoodling) {
+                    Image(systemName: "pencil.and.scribble")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 36, height: 44)
+                }
+                .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
+                .disabled(!canOpenDoodling)
+                .accessibilityLabel("涂鸦")
+                .accessibilityIdentifier("shenlun-doodle-open")
+            }
+
+            Button { isShowingLayerMenu.toggle() } label: {
+                Image(systemName: "square.3.layers.3d")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 36, height: 44)
+            }
+            .disabled(drawingMaterial == nil)
+            .accessibilityLabel("批注图层")
+            .accessibilityIdentifier("shenlun-doodle-layers")
+            .popover(isPresented: $isShowingLayerMenu, arrowEdge: .top) { layerPopover }
+
             Menu {
                 if let currentQuestion {
-                    Button { onEditQuestion(currentQuestion.id) } label: { Label("编辑题目", systemImage: "pencil") }
+                    Button {
+                        commitDrawingBeforeTransition { onEditQuestion(currentQuestion.id) }
+                    } label: { Label("编辑题目", systemImage: "pencil") }
                 }
                 if practice.kind == .paper {
                     Button(action: editCurrentPaper) { Label("编辑套卷", systemImage: "doc.on.doc") }
                         .accessibilityIdentifier("shenlun-edit-paper")
-                    Button(action: onAddQuestion) { Label("添加题目", systemImage: "plus") }
+                    Button {
+                        commitDrawingBeforeTransition(onAddQuestion)
+                    } label: { Label("添加题目", systemImage: "plus") }
                 }
                 Button {
                     selectMaterial(nil)
@@ -355,37 +389,14 @@ struct ShenlunPracticeDetailView: View {
                     .frame(width: 36, height: 44)
             }
             .accessibilityLabel("更多操作")
-
-            if showsMaterialTools {
-                Button { isShowingLayerMenu.toggle() } label: {
-                    Image(systemName: "square.3.layers.3d")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 36, height: 44)
-                }
-                .accessibilityLabel("批注图层")
-                .popover(isPresented: $isShowingLayerMenu, arrowEdge: .top) { layerPopover }
-
-                if !isDoodling {
-                    Button(action: openDoodling) {
-                        Label("涂鸦", systemImage: "pencil.tip.crop.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .frame(height: 44)
-                    }
-                    .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
-                    .disabled(activeLayer?.isVisible != true || currentMaterial?.showAllLayers != true)
-                    .accessibilityIdentifier("shenlun-doodle-open")
-                } else if showsInlineDrawingTools {
-                    drawingToolbar
-                }
-            }
+            .accessibilityIdentifier("shenlun-more-actions")
         }
     }
 
     private var drawingToolbar: some View {
         NativePencilDrawingToolbar(
             controller: pencilController,
-            toolsEnabled: pencilController.canvasReady && activeLayer?.isVisible == true && currentMaterial?.showAllLayers == true,
+            toolsEnabled: pencilController.canvasReady && canOpenDoodling,
             isClosing: isClosingDoodle,
             closeIdentifier: "shenlun-doodle-close",
             onClose: closeDoodling
@@ -408,7 +419,7 @@ struct ShenlunPracticeDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            if isRequirementsPage || (currentMaterial?.kind == .text && !showsOriginalTextPaper && !isDoodling) {
+            if isTextPage && !showsOriginalTextPaper && !isDoodling {
                 readableTextViewport
             } else {
                 materialZoomViewport
@@ -526,6 +537,7 @@ struct ShenlunPracticeDetailView: View {
                     tabLabel("作答要求", isSelected: isRequirementsPage)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("shenlun-requirements-tab")
             }
             .padding(.horizontal, 14)
         }
@@ -558,7 +570,8 @@ struct ShenlunPracticeDetailView: View {
                 .frame(width: size.width, height: size.height)
 
             ForEach(visibleDrawingLayerIDs, id: \.self) { layerID in
-                if let preview = drawingPreviews[layerID], !(isDoodling && activeLayer?.id == layerID) {
+                if loadedDrawingKey == drawingLoadKey, let preview = drawingPreviews[layerID],
+                   !(isDoodling && activeLayer?.id == layerID) {
                     Image(uiImage: preview)
                         .resizable()
                         .frame(width: size.width, height: size.height)
@@ -567,7 +580,7 @@ struct ShenlunPracticeDetailView: View {
                 }
             }
 
-            if isDoodling, activeLayer?.isVisible == true, let currentMaterial, currentMaterial.showAllLayers {
+            if isDoodling, canOpenDoodling, let drawingMaterial, let activeLayer {
                 NativePencilDrawingEditor(
                     encodedData: $drawingData,
                     transparentBackground: true,
@@ -577,7 +590,7 @@ struct ShenlunPracticeDetailView: View {
                     controller: pencilController
                 )
                 .frame(width: size.width, height: size.height)
-                .accessibilityIdentifier("shenlun-page-drawing-\(currentMaterial.id)-\(activeLayer!.id)")
+                .accessibilityIdentifier("shenlun-page-drawing-\(drawingMaterial.id)-\(activeLayer.id)")
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -586,7 +599,9 @@ struct ShenlunPracticeDetailView: View {
     }
 
     @ViewBuilder private var pageSurface: some View {
-        if let currentMaterial {
+        if isRequirementsPage {
+            paperPage(textPage(from: requirementsPaperLayout?.pages ?? []))
+        } else if let currentMaterial {
             switch currentMaterial.kind {
             case .text:
                 paperPage(textPage(from: textPaperLayout?.pages ?? []))
@@ -647,7 +662,7 @@ struct ShenlunPracticeDetailView: View {
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .semibold))
             Spacer(minLength: 0)
-            if currentMaterial?.kind == .text, showsOriginalTextPaper || !drawingPreviews.isEmpty {
+            if isTextPage, showsOriginalTextPaper || (loadedDrawingKey == drawingLoadKey && !drawingPreviews.isEmpty) {
                 Button(showsOriginalTextPaper ? "清晰阅读" : "看批注") {
                     if showsOriginalTextPaper {
                         commitDrawingBeforeTransition {
@@ -1568,15 +1583,15 @@ struct ShenlunPracticeDetailView: View {
                     .frame(minHeight: 44)
                     .disabled(isSavingLayerName)
             }
-            if let currentMaterial {
+            if let drawingMaterial {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(currentMaterial.layers) { layer in
-                            layerMenuRow(layer, isActive: layer.id == currentMaterial.activeLayerID)
+                        ForEach(drawingMaterial.layers) { layer in
+                            layerMenuRow(layer, isActive: layer.id == drawingMaterial.activeLayerID)
                         }
                     }
                 }
-                .frame(height: CGFloat(max(1, min(currentMaterial.layers.count, 4))) * 44)
+                .frame(height: CGFloat(max(1, min(drawingMaterial.layers.count, 4))) * 44)
                 .disabled(isSavingLayerName)
                 if let target = layerNameTarget { layerNameForm(target) }
                 Divider()
@@ -1589,18 +1604,18 @@ struct ShenlunPracticeDetailView: View {
                     }
                     Spacer(minLength: 0)
                     Button {
-                        var updated = currentMaterial
+                        var updated = drawingMaterial
                         updated.showAllLayers.toggle()
                         commitDrawingBeforeTransition {
-                            guard self.saveMaterial(updated) else { return }
+                            guard self.saveDrawingMaterial(updated) else { return }
                             if !updated.showAllLayers {
                                 self.isDoodling = false
                                 self.pencilController.showSettings = false
                             }
                         }
                     } label: {
-                        Label(currentMaterial.showAllLayers ? "隐藏笔迹" : "显示笔迹",
-                              systemImage: currentMaterial.showAllLayers ? "eye.slash" : "eye")
+                        Label(drawingMaterial.showAllLayers ? "隐藏笔迹" : "显示笔迹",
+                              systemImage: drawingMaterial.showAllLayers ? "eye.slash" : "eye")
                             .frame(minHeight: 44)
                     }
                 }
@@ -1667,8 +1682,8 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var visibleDrawingLayerIDs: [String] {
-        guard let currentMaterial, currentMaterial.showAllLayers else { return [] }
-        return currentMaterial.layers.filter(\.isVisible).map(\.id)
+        guard let drawingMaterial, drawingMaterial.showAllLayers else { return [] }
+        return drawingMaterial.layers.filter(\.isVisible).map(\.id)
     }
 
     private func loadInitialData() {
@@ -1683,7 +1698,7 @@ struct ShenlunPracticeDetailView: View {
                 readingLocations = saved
             }
             if !questions.contains(where: { $0.id == questionID }) { questionID = questions.first?.id }
-            requirementsPaperLayout = ShenlunWorkspacePaperLayout.requirements(questions: questions)
+            loadRequirementsPaper(in: readContext)
             if let questionID {
                 let location = readingLocation(for: questionID)
                 selectedMaterialID = location.materialID
@@ -1697,6 +1712,26 @@ struct ShenlunPracticeDetailView: View {
             if questionID != nil { workFocusRequest = UUID() }
         } catch {
             errorMessage = "无法载入练习：\(error.localizedDescription)"
+        }
+    }
+
+    private func loadRequirementsPaper(in context: ModelContext) {
+        let layout = ShenlunWorkspacePaperLayout.requirements(questions: questions)
+        requirementsPaperLayout = layout
+        var hash = SHA256()
+        hash.update(data: Data("requirements-paper-v1".utf8))
+        for page in layout.pages {
+            let content = Data(page.string.utf8)
+            hash.update(data: Data("\(content.count):".utf8))
+            hash.update(data: content)
+        }
+        let versionID = Data(hash.finalize()).base64EncodedString()
+        do {
+            requirementsAnnotation = try ShenlunWorkspaceRepository.requirementsAnnotation(
+                practiceID: practice.id, versionID: versionID, in: context
+            )
+        } catch {
+            errorMessage = "作答要求图层读取失败：\(error.localizedDescription)"
         }
     }
 
@@ -1767,35 +1802,31 @@ struct ShenlunPracticeDetailView: View {
 
     private func loadPageAssetsAndDrawings() {
         loadCurrentAssetPage()
+        loadedDrawingKey = nil
         drawingPreviews = [:]
-        if let currentMaterial {
-            var layers = currentMaterial.layers
-            if layers.isEmpty {
-                layers = [.init(name: "批注")]
-                var repaired = currentMaterial
-                repaired.layers = layers
-                repaired.activeLayerID = layers.first?.id
-                saveMaterial(repaired)
+        drawingData = ""
+        guard var material = drawingMaterial else { return }
+        if material.layers.isEmpty {
+            let layer = ShenlunWorkspaceLayer(name: "批注")
+            material.layers = [layer]
+            material.activeLayerID = layer.id
+            guard saveDrawingMaterial(material) else { return }
+        }
+        do {
+            let drawings = try ShenlunWorkspaceRepository.drawings(
+                practiceID: practice.id,
+                materialID: material.id,
+                materialVersionID: material.versionID,
+                pageID: drawingPageID,
+                in: modelContext
+            )
+            for drawing in drawings {
+                drawingPreviews[drawing.layerID] = drawingPreview(from: drawing.drawingData)
             }
-            do {
-                let drawings = try ShenlunWorkspaceRepository.drawings(
-                    practiceID: practice.id,
-                    materialID: currentMaterial.id,
-                    materialVersionID: currentMaterial.versionID,
-                    pageID: drawingPageID,
-                    in: modelContext
-                )
-                for drawing in drawings {
-                    drawingPreviews[drawing.layerID] = drawingPreview(from: drawing.drawingData)
-                }
-                let activeID = currentMaterial.activeLayerID ?? layers.first?.id
-                drawingData = drawings.first(where: { $0.layerID == activeID })?.drawingData.base64EncodedString() ?? ""
-            } catch {
-                errorMessage = "笔迹读取失败：\(error.localizedDescription)"
-            }
-        } else {
-            drawingData = ""
-            drawingPreviews = [:]
+            drawingData = drawings.first(where: { $0.layerID == material.activeLayerID })?.drawingData.base64EncodedString() ?? ""
+            loadedDrawingKey = drawingLoadKey
+        } catch {
+            errorMessage = "笔迹读取失败：\(error.localizedDescription)"
         }
     }
 
@@ -2218,11 +2249,11 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func openDoodling() {
-        guard !isDoodling, !isClosingDoodle,
-              activeLayer?.isVisible == true, currentMaterial?.showAllLayers == true else { return }
+        guard !isDoodling, !isClosingDoodle, canOpenDoodling else { return }
         pencilController.prepareForPresentation(preservingLoadedDrawing: true)
-        if currentMaterial?.kind == .text { showsOriginalTextPaper = true }
+        if isTextPage { showsOriginalTextPaper = true }
         isDoodling = true
+        readingFocusRequest = UUID()
     }
 
     private func closeDoodling() {
@@ -2250,11 +2281,11 @@ struct ShenlunPracticeDetailView: View {
 
     @discardableResult
     private func persistDrawingNow(updatesPreview: Bool = false) -> Bool {
-        guard let currentMaterial, let activeLayer else { return false }
+        guard loadedDrawingKey == drawingLoadKey, let drawingMaterial, let activeLayer else { return false }
         let id = ShenlunWorkspaceRepository.drawingRecordID(
             practiceID: practice.id,
-            materialID: currentMaterial.id,
-            materialVersionID: currentMaterial.versionID,
+            materialID: drawingMaterial.id,
+            materialVersionID: drawingMaterial.versionID,
             pageID: drawingPageID,
             layerID: activeLayer.id
         )
@@ -2264,8 +2295,8 @@ struct ShenlunPracticeDetailView: View {
                 try ShenlunWorkspaceRepository.save(ShenlunWorkspaceDrawing(
                     id: id,
                     practiceID: practice.id,
-                    materialID: currentMaterial.id,
-                    materialVersionID: currentMaterial.versionID,
+                    materialID: drawingMaterial.id,
+                    materialVersionID: drawingMaterial.versionID,
                     pageID: drawingPageID,
                     layerID: activeLayer.id,
                     drawingData: data,
@@ -2285,26 +2316,26 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func activateLayer(_ id: String) {
-        guard let currentMaterial, let layerIndex = currentMaterial.layers.firstIndex(where: { $0.id == id }) else { return }
+        guard let drawingMaterial, let layerIndex = drawingMaterial.layers.firstIndex(where: { $0.id == id }) else { return }
         let update = {
-            var material = currentMaterial
+            var material = drawingMaterial
             material.layers[layerIndex].isVisible = true
             material.activeLayerID = id
-            guard self.saveMaterial(material) else { return }
+            guard self.saveDrawingMaterial(material) else { return }
             self.isShowingLayerMenu = false
         }
         commitDrawingBeforeTransition(update)
     }
 
     private func toggleLayer(_ id: String) {
-        guard let currentMaterial, let index = currentMaterial.layers.firstIndex(where: { $0.id == id }) else { return }
-        var material = currentMaterial
+        guard let drawingMaterial, let index = drawingMaterial.layers.firstIndex(where: { $0.id == id }) else { return }
+        var material = drawingMaterial
         material.layers[index].isVisible.toggle()
         if material.activeLayerID == id && !material.layers[index].isVisible {
             material.activeLayerID = material.layers.first(where: \.isVisible)?.id
         }
         let update = {
-            guard self.saveMaterial(material) else { return }
+            guard self.saveDrawingMaterial(material) else { return }
             if material.activeLayerID == nil {
                 self.isDoodling = false
                 self.pencilController.showSettings = false
@@ -2326,14 +2357,14 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func submitLayerName() {
-        guard !isSavingLayerName, let target = layerNameTarget, var material = currentMaterial else { return }
+        guard !isSavingLayerName, let target = layerNameTarget, var material = drawingMaterial else { return }
         let name = layerName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             layerNameError = "图层名称不能为空。"
             return
         }
         guard !material.layers.contains(where: { $0.name == name && target != .existing($0.id) }) else {
-            layerNameError = "此材料中已有同名图层。"
+            layerNameError = "已有同名图层。"
             return
         }
         switch target {
@@ -2350,8 +2381,8 @@ struct ShenlunPracticeDetailView: View {
         let updated = material
         let finish = {
             defer { self.isSavingLayerName = false }
-            guard self.currentMaterial?.id == updated.id else { return }
-            if self.saveMaterial(updated) {
+            guard self.drawingMaterial?.id == updated.id else { return }
+            if self.saveDrawingMaterial(updated) {
                 self.cancelLayerNameEntry()
             } else {
                 self.layerNameError = self.errorMessage
@@ -2371,10 +2402,15 @@ struct ShenlunPracticeDetailView: View {
     }
 
     @discardableResult
-    private func saveMaterial(_ updated: ShenlunWorkspaceMaterial) -> Bool {
+    private func saveDrawingMaterial(_ updated: ShenlunWorkspaceMaterial) -> Bool {
         do {
-            try ShenlunWorkspaceRepository.save(updated, in: modelContext)
-            if let index = materials.firstIndex(where: { $0.id == updated.id }) { materials[index] = updated }
+            if updated.id == requirementsAnnotation?.id {
+                try ShenlunWorkspaceRepository.saveRequirementsAnnotation(updated, in: modelContext)
+                requirementsAnnotation = updated
+            } else {
+                try ShenlunWorkspaceRepository.save(updated, in: modelContext)
+                if let index = materials.firstIndex(where: { $0.id == updated.id }) { materials[index] = updated }
+            }
             return true
         } catch {
             errorMessage = "材料或图层保存失败：\(error.localizedDescription)"

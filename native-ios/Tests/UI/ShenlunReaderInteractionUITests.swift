@@ -64,6 +64,76 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testRequirementsDrawingRestoresAfterLeavingPractice() throws {
+        let sessionID = UUID().uuidString
+        let practiceID = "ui-test-\(sessionID)-practice"
+        let app = launchShenlunFixture(sessionID: sessionID)
+        let practice = element(app, identifier: "shenlun-practice-\(practiceID)")
+        XCTAssertTrue(practice.waitForExistence(timeout: 15))
+        practice.tap()
+
+        let materialID = "shenlun-material-tab-ui-test-\(sessionID)-material"
+        let material = app.buttons[materialID].firstMatch
+        XCTAssertTrue(material.waitForExistence(timeout: 10))
+        let requirements = app.buttons["shenlun-requirements-tab"].firstMatch
+        requirements.tap()
+        let doodle = app.buttons["shenlun-doodle-open"].firstMatch
+        let layers = app.buttons["shenlun-doodle-layers"].firstMatch
+        let more = element(app, identifier: "shenlun-more-actions")
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
+            object: doodle
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        XCTAssertTrue(layers.exists)
+        XCTAssertTrue(more.exists)
+        XCTAssertLessThan(doodle.frame.midX, layers.frame.midX)
+        XCTAssertLessThan(layers.frame.midX, more.frame.midX)
+        layers.tap()
+        let closeLayers = app.buttons["关闭"].firstMatch
+        XCTAssertTrue(closeLayers.waitForExistence(timeout: 5))
+        closeLayers.tap()
+
+        doodle.tap()
+        let canvas = element(app, identifier: "shenlun-page-drawing-\(practiceID)-requirements-default")
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        let fingerDrawing = app.buttons["开启手指涂鸦"].firstMatch
+        let fingerReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
+            object: fingerDrawing
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [fingerReady], timeout: 5), .completed)
+        fingerDrawing.tap()
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.24))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.24))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        app.buttons["shenlun-doodle-close"].firstMatch.tap()
+        XCTAssertTrue(doodle.waitForExistence(timeout: 10))
+
+        let showAnnotations = app.buttons["shenlun-toggle-original-text-paper"].firstMatch
+        XCTAssertTrue(showAnnotations.exists)
+        material.tap()
+        let materialIsClean = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == NO"),
+            object: showAnnotations
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [materialIsClean], timeout: 5), .completed)
+
+        app.terminate()
+        let reopened = launchShenlunFixture(sessionID: sessionID)
+        let reopenedPractice = element(reopened, identifier: "shenlun-practice-\(practiceID)")
+        XCTAssertTrue(reopenedPractice.waitForExistence(timeout: 15))
+        reopenedPractice.tap()
+        XCTAssertTrue(reopened.buttons[materialID].firstMatch.waitForExistence(timeout: 10))
+        reopened.buttons["shenlun-requirements-tab"].firstMatch.tap()
+        let persistedAnnotations = reopened.buttons["shenlun-toggle-original-text-paper"].firstMatch
+        XCTAssertTrue(persistedAnnotations.waitForExistence(timeout: 10))
+        XCTAssertEqual(persistedAnnotations.label, "看批注")
+        persistedAnnotations.tap()
+        XCTAssertTrue(element(reopened, identifier: "shenlun-material-paper").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testAnswerAndReviewTabsSaveTheirOwnFields() throws {
         let sessionID = UUID().uuidString
         let app = launchShenlunFixture(sessionID: sessionID)

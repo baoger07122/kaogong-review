@@ -40,7 +40,8 @@ enum LegacyBackupExporter {
         ("shenlun_workspace_assets", "shenlunWorkspaceAssets"),
         ("shenlun_workspace_answers", "shenlunWorkspaceAnswers"),
         ("shenlun_workspace_attempt_history", "shenlunWorkspaceAttemptHistory"),
-        ("shenlun_workspace_drawings", "shenlunWorkspaceDrawings")
+        ("shenlun_workspace_drawings", "shenlunWorkspaceDrawings"),
+        (ShenlunWorkspaceRepository.requirementsAnnotationCollection, "shenlunWorkspaceRequirementsAnnotations")
     ]
 
     static func makeDocument(

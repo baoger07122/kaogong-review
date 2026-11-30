@@ -9,6 +9,7 @@ enum ShenlunWorkspaceRepository {
     static let answerCollection = "shenlun_workspace_answers"
     static let attemptCollection = "shenlun_workspace_attempt_history"
     static let drawingCollection = "shenlun_workspace_drawings"
+    static let requirementsAnnotationCollection = "shenlun_workspace_requirements_annotations"
 
     private struct PendingPayload {
         var collection: String
@@ -46,6 +47,26 @@ enum ShenlunWorkspaceRepository {
     static func material(id: String, in context: ModelContext) throws -> ShenlunWorkspaceMaterial? {
         try value(ShenlunWorkspaceMaterial.self, id: id, collection: materialCollection, in: context)
     }
+
+    static func requirementsAnnotation(
+        practiceID: String, versionID: String, in context: ModelContext
+    ) throws -> ShenlunWorkspaceMaterial {
+        let id = requirementsAnnotationID(practiceID: practiceID)
+        var annotation = try value(
+            ShenlunWorkspaceMaterial.self, id: id, collection: requirementsAnnotationCollection, in: context
+        ) ?? ShenlunWorkspaceMaterial(
+            id: id, practiceID: practiceID, title: "作答要求", order: 0,
+            versionID: versionID, layers: [.init(id: "default", name: "批注")]
+        )
+        annotation.versionID = versionID
+        return annotation
+    }
+
+    static func saveRequirementsAnnotation(_ annotation: ShenlunWorkspaceMaterial, in context: ModelContext) throws {
+        try write(annotation, id: annotation.id, collection: requirementsAnnotationCollection, updatedAt: .now, in: context)
+    }
+
+    private static func requirementsAnnotationID(practiceID: String) -> String { "\(practiceID)-requirements" }
 
     static func asset(id: String, in context: ModelContext) throws -> ShenlunWorkspaceAsset? {
         try value(ShenlunWorkspaceAsset.self, id: id, collection: assetCollection, in: context)
@@ -328,6 +349,9 @@ enum ShenlunWorkspaceRepository {
         let all = try context.fetch(FetchDescriptor<StoredRecord>())
         let related = all.filter { record in
             if record.collection == practiceCollection && record.recordID == practice.id { return true }
+            if record.collection == requirementsAnnotationCollection {
+                return record.recordID == requirementsAnnotationID(practiceID: practice.id)
+            }
             if record.collection == questionCollection && questionIDs.contains(record.recordID) { return true }
             if record.collection == materialCollection && materialIDs.contains(record.recordID) { return true }
             if record.collection == answerCollection || record.collection == attemptCollection {
