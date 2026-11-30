@@ -1484,7 +1484,9 @@ struct ShenlunPracticeDetailView: View {
             textPaperLayout = nil
             return
         }
-        textPaperLayout = ShenlunWorkspacePaperLayout.material(title: material.title, text: material.text)
+        textPaperLayout = ShenlunWorkspacePaperLayout.material(
+            title: material.title, text: material.text, indentsParagraphs: material.usesIndentedParagraphs == true
+        )
         pageIndex = min(pageIndex, max(0, (textPaperLayout?.pages.count ?? 1) - 1))
     }
 
@@ -1516,7 +1518,10 @@ struct ShenlunPracticeDetailView: View {
             let pageCount: Int
             if let materialID = saved.materialID, let material = materials.first(where: { $0.id == materialID }) {
                 switch material.kind {
-                case .text: pageCount = ShenlunWorkspacePaperLayout.material(title: material.title, text: material.text).pages.count
+                case .text:
+                    pageCount = ShenlunWorkspacePaperLayout.material(
+                        title: material.title, text: material.text, indentsParagraphs: material.usesIndentedParagraphs == true
+                    ).pages.count
                 case .pdf: pageCount = material.selectedPDFPageIndices.count
                 case .image: pageCount = 1
                 }

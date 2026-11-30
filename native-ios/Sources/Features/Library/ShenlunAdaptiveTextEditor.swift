@@ -75,12 +75,12 @@ struct ShenlunTextView: UIViewRepresentable {
         view.textColor = .label
         view.backgroundColor = .clear
         view.accessibilityIdentifier = accessibilityIdentifier
-        view.text = text
+        setText(text, in: view)
         view.textContainerInset = UIEdgeInsets(top: 9, left: 9, bottom: 9, right: 9)
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.widthTracksTextView = true
         view.textContainer.lineBreakMode = .byCharWrapping
-        view.typingAttributes = Self.typingAttributes(fontSize: fontSize)
+        view.typingAttributes = textAttributes
         view.isScrollEnabled = !growsWithContent
         view.alwaysBounceVertical = false
         view.showsVerticalScrollIndicator = growsWithContent == false
@@ -93,18 +93,19 @@ struct ShenlunTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         view.accessibilityIdentifier = accessibilityIdentifier
-        view.font = UIFont.systemFont(ofSize: fontSize ?? AppTheme.inputUIFont.pointSize)
+        let font = UIFont.systemFont(ofSize: fontSize ?? AppTheme.inputUIFont.pointSize)
+        if view.font != font { view.font = font }
         view.textContainer.widthTracksTextView = true
         view.textContainer.lineBreakMode = .byCharWrapping
-        view.typingAttributes = Self.typingAttributes(fontSize: fontSize)
         let appliesMaterialChange = onFormattedMaterialPaste != nil && view.markedTextRange == nil
         if view.text != text, !view.isFirstResponder || appliesMaterialChange {
             let previousCaret = view.selectedRange.location
-            view.text = text
+            setText(text, in: view)
             if view.isFirstResponder {
                 view.selectedRange = NSRange(location: min(previousCaret, text.utf16.count), length: 0)
             }
         }
+        if view.markedTextRange == nil { view.typingAttributes = textAttributes }
         view.isScrollEnabled = !growsWithContent
         view.showsVerticalScrollIndicator = !growsWithContent
         updateHeight(view, coordinator: context.coordinator)
@@ -127,12 +128,24 @@ struct ShenlunTextView: UIViewRepresentable {
         )
     }
 
-    private static func typingAttributes(fontSize: CGFloat?) -> [NSAttributedString.Key: Any] {
+    private func setText(_ value: String, in view: UITextView) {
+        if onFormattedMaterialPaste != nil {
+            view.attributedText = NSAttributedString(string: value, attributes: textAttributes)
+        } else {
+            view.text = value
+        }
+    }
+
+    private var textAttributes: [NSAttributedString.Key: Any] {
+        let font = UIFont.systemFont(ofSize: fontSize ?? AppTheme.inputUIFont.pointSize)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = AppTheme.inputLineSpacing
         paragraph.lineBreakMode = .byCharWrapping
+        if onFormattedMaterialPaste != nil {
+            paragraph.firstLineHeadIndent = font.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
+        }
         return [
-            .font: UIFont.systemFont(ofSize: fontSize ?? AppTheme.inputUIFont.pointSize),
+            .font: font,
             .foregroundColor: UIColor.label,
             .paragraphStyle: paragraph
         ]

@@ -7,7 +7,7 @@ import UIKit
 struct ShenlunWorkspaceEditorView: View {
     private enum MaterialFormattingState {
         case unchanged
-        case undo(text: String, versionID: String)
+        case undo(text: String, versionID: String, usesIndentedParagraphs: Bool?)
     }
 
     @Environment(\.modelContext) private var modelContext
@@ -385,12 +385,16 @@ struct ShenlunWorkspaceEditorView: View {
             title: title ?? "材料 \(materials.count + 1)",
             order: materials.count,
             kind: .text,
-            text: text
+            text: text,
+            usesIndentedParagraphs: true
         )
         materials.append(material)
         selectPaperMaterial(material.id)
         attachNewMaterialIfEditingOneQuestion(material.id)
-        if !text.isEmpty { formatMaterial(id: material.id, reportsUnchanged: false) }
+        let formatted = ShenlunMaterialTextFormatter.format(text)
+        if formatted != text {
+            applyMaterialFormatting(id: material.id, formatted: formatted, restore: text)
+        }
     }
 
     private func attachNewMaterialIfEditingOneQuestion(_ id: String) {
@@ -766,16 +770,17 @@ struct ShenlunWorkspaceEditorView: View {
             guard let index = materials.firstIndex(where: { $0.id == id }),
                   materials[index].text != value else { return }
             materials[index].text = value
+            materials[index].usesIndentedParagraphs = true
             materials[index].versionID = UUID().uuidString
             materialFormatting.removeValue(forKey: id)
         })
     }
 
-    private func formatMaterial(id: String, reportsUnchanged: Bool = true) {
+    private func formatMaterial(id: String) {
         guard let material = materials.first(where: { $0.id == id }), material.kind == .text else { return }
-        let formatted = ShenlunMaterialTextFormatter.format(material.text)
-        guard formatted != material.text else {
-            if reportsUnchanged { materialFormatting[id] = .unchanged }
+        let formatted = ShenlunMaterialTextFormatter.compactParagraphs(material.text)
+        guard formatted != material.text || material.usesIndentedParagraphs != true else {
+            materialFormatting[id] = .unchanged
             return
         }
         applyMaterialFormatting(id: id, formatted: formatted, restore: material.text)
@@ -785,18 +790,22 @@ struct ShenlunWorkspaceEditorView: View {
         guard let index = materials.firstIndex(where: { $0.id == id }), materials[index].kind == .text else { return }
         let material = materials[index]
         let restoredVersionID = material.text == restore ? material.versionID : UUID().uuidString
-        materialFormatting[id] = .undo(text: restore, versionID: restoredVersionID)
-        if material.text != formatted {
+        materialFormatting[id] = .undo(
+            text: restore, versionID: restoredVersionID, usesIndentedParagraphs: material.usesIndentedParagraphs
+        )
+        if material.text != formatted || material.usesIndentedParagraphs != true {
             materials[index].text = formatted
+            materials[index].usesIndentedParagraphs = true
             materials[index].versionID = UUID().uuidString
         }
     }
 
     private func undoMaterialFormatting(id: String) {
         guard let index = materials.firstIndex(where: { $0.id == id }),
-              case let .undo(text, versionID)? = materialFormatting[id] else { return }
+              case let .undo(text, versionID, usesIndentedParagraphs)? = materialFormatting[id] else { return }
         materials[index].text = text
         materials[index].versionID = versionID
+        materials[index].usesIndentedParagraphs = usesIndentedParagraphs
         materialFormatting.removeValue(forKey: id)
     }
 
@@ -976,6 +985,13 @@ struct ShenlunWorkspaceEditorView: View {
                 selectPaperMaterial(material.id)
                 errorMessage = "\(material.title)的正文为空，请补录或移除这份材料。"
                 return
+            }
+            if material.kind == .text, material.usesIndentedParagraphs == true {
+                let compact = ShenlunMaterialTextFormatter.compactParagraphs(material.text)
+                if compact != material.text {
+                    savedMaterials[index].text = compact
+                    savedMaterials[index].versionID = UUID().uuidString
+                }
             }
             if material.kind == .pdf {
                 guard let pageCount = pageCounts[material.id],

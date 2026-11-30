@@ -9,7 +9,7 @@ struct ShenlunWorkspacePaperLayout {
 
     var pages: [NSAttributedString]
 
-    static func material(title: String, text: String) -> ShenlunWorkspacePaperLayout {
+    static func material(title: String, text: String, indentsParagraphs: Bool = false) -> ShenlunWorkspacePaperLayout {
         let value = NSMutableAttributedString(string: "")
         let headerStyle = NSMutableParagraphStyle()
         headerStyle.alignment = .left
@@ -19,7 +19,7 @@ struct ShenlunWorkspacePaperLayout {
             .foregroundColor: UIColor(red: 0.12, green: 0.29, blue: 0.47, alpha: 1),
             .paragraphStyle: headerStyle
         ]))
-        value.append(NSAttributedString(string: text, attributes: bodyAttributes()))
+        value.append(NSAttributedString(string: text, attributes: bodyAttributes(indentsParagraphs: indentsParagraphs)))
         return paginate(value)
     }
 
@@ -75,7 +75,7 @@ struct ShenlunWorkspacePaperLayout {
         return expression.firstMatch(in: text, range: range) != nil
     }
 
-    private static func bodyAttributes() -> [NSAttributedString.Key: Any] {
+    private static func bodyAttributes(indentsParagraphs: Bool = false) -> [NSAttributedString.Key: Any] {
         let fallback = UIFont(name: "STFangsong", size: 11.31)
             ?? UIFont(name: "Songti SC", size: 11.31)
             ?? UIFont.systemFont(ofSize: 11.31)
@@ -85,6 +85,9 @@ struct ShenlunWorkspacePaperLayout {
         paragraph.minimumLineHeight = 20.6
         paragraph.maximumLineHeight = 20.6
         paragraph.paragraphSpacing = 0
+        if indentsParagraphs {
+            paragraph.firstLineHeadIndent = fallback.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
+        }
         return [.font: fallback, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
     }
 

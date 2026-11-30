@@ -42,6 +42,21 @@ final class ShenlunWorkspacePaperLayoutTests: XCTestCase {
         XCTAssertTrue(ShenlunWorkspacePaperLayout.requirements(questions: [question]).pages.map(\.string).joined().contains("\n　作答要求"))
     }
 
+    func testIndentedMaterialKeepsTextAndUsesFirstLineOnlyIndent() throws {
+        let body = "第一段。\n第二段。"
+        let layout = ShenlunWorkspacePaperLayout.material(title: "材料 1", text: body, indentsParagraphs: true)
+        let page = try XCTUnwrap(layout.pages.first)
+        XCTAssertEqual(page.string, "材料 1\n" + body)
+        for paragraph in ["第一段。", "第二段。"] {
+            let location = (page.string as NSString).range(of: paragraph).location
+            let style = try XCTUnwrap(page.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
+            let font = try XCTUnwrap(page.attribute(.font, at: location, effectiveRange: nil) as? UIFont)
+            XCTAssertEqual(style.firstLineHeadIndent, font.pointSize * 2)
+            XCTAssertEqual(style.headIndent, 0)
+            XCTAssertEqual(style.paragraphSpacing, 0)
+        }
+    }
+
     private func lineCountInsidePaper(for page: NSAttributedString) -> Int {
         let size = ShenlunWorkspacePaperLayout.textSize
         let reader = ShenlunWorkspaceTextPaperPage(text: page).makeTextView()

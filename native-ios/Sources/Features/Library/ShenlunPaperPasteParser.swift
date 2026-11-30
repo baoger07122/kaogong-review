@@ -57,6 +57,8 @@ enum ShenlunPaperPasteParser {
                 if heading != nil { finishEntry() }
                 heading = match[0]
                 if !match[1].isEmpty { lines.append(match[1]) }
+            } else if kind == .materials {
+                lines.append(line)
             } else {
                 lines.append(ShenlunMaterialTextFormatter.unindentedPaste(line, in: "", replacing: NSRange(location: 0, length: 0)))
             }

@@ -110,26 +110,32 @@ enum ShenlunWorkspaceBehavior {
         """
         let expected = """
         “今年父母双双退休，父亲有高压电工证，母亲有执业药师证，退休后想找份相对轻松的工作。”几个月前，小丁开始在社交平台上给退休的父母找工作。信息发布后引起了反响，有不少网友表示支持。
-
         33岁的小丁是一名律师，经常加班，她很羡慕退休后时间更加自由的父母，但父母都出现了不同程度的焦虑。
         """
         let formatted = ShenlunMaterialTextFormatter.format(copiedFromPDF)
         precondition(formatted == expected, "word wraps and orphan closing quotes must join without merging the inferred paragraphs")
-        precondition(ShenlunMaterialTextFormatter.format(formatted) == formatted, "formatted material should stay stable")
+        precondition(ShenlunMaterialTextFormatter.compactParagraphs(formatted) == formatted,
+                     "saving or cleaning an already formatted material must preserve paragraph boundaries")
 
         let structured = "材料4\r\n　　第一段内容，\r\n跨行继续。\r\n\r\n第二段内容。\r\n（一）第一项\r\n接着说明。\r\n（二）第二项"
-        let expectedStructure = "材料4\n\n第一段内容，跨行继续。\n\n第二段内容。\n\n（一）第一项接着说明。\n\n（二）第二项"
+        let expectedStructure = "材料4\n第一段内容，跨行继续。\n第二段内容。\n（一）第一项接着说明。\n（二）第二项"
         precondition(ShenlunMaterialTextFormatter.format(structured) == expectedStructure,
-                     "keep the heading, existing paragraph gaps and list starts")
-        precondition(ShenlunMaterialTextFormatter.format("public\nservice\u{2029}下一段") == "public service\n\n下一段",
+                     "keep the heading and paragraph breaks without extra empty lines")
+        precondition(ShenlunMaterialTextFormatter.format("public\nservice\u{2029}下一段") == "public service\n下一段",
                      "retain word spacing and Unicode paragraph separators")
         precondition(ShenlunMaterialTextFormatter.format("无须整理的单段。") == "无须整理的单段。",
                      "preserve text with no line breaks")
 
         let wrappedQuotes = "隆金公司把这类看起来极其简\n单、极其普通的小物件做到行业顶尖。\n　“\n  一个小小的门把手做起来并不简单，\n要保证开启和关闭的流畅度。\n  ”汪董事长说。"
-        let joinedQuotes = "隆金公司把这类看起来极其简单、极其普通的小物件做到行业顶尖。\n\n“一个小小的门把手做起来并不简单，要保证开启和关闭的流畅度。”汪董事长说。"
+        let joinedQuotes = "隆金公司把这类看起来极其简单、极其普通的小物件做到行业顶尖。\n“一个小小的门把手做起来并不简单，要保证开启和关闭的流畅度。”汪董事长说。"
         precondition(ShenlunMaterialTextFormatter.format(wrappedQuotes) == joinedQuotes,
                      "join word-wrap and detached quotes even when copied lines carry indentation")
+        let rawBatch = ShenlunPaperPasteParser.parse("材料 1\n第一段\n　下一段\n继续。", kind: .materials)
+        precondition(rawBatch.count == 1 && ShenlunMaterialTextFormatter.format(rawBatch[0].text) == "第一段\n下一段继续。",
+                     "batch splitting must keep source indentation until the formatter detects paragraphs")
+        let edited = ShenlunMaterialTextFormatter.compactParagraphs("　　手动输入第一段\r\n　\r\n  手动输入第二段\n\n")
+        precondition(edited == "手动输入第一段\n手动输入第二段",
+                     "cleanup removes leading spaces and blank lines while keeping a deliberate return without punctuation")
 
         let editorText = "前文🚦替换处后文"
         let selection = (editorText as NSString).range(of: "替换处")
@@ -140,6 +146,12 @@ enum ShenlunWorkspaceBehavior {
         precondition(edit?.restoredText == "前文🚦 极其简\n单 后文",
                      "undo formatting must restore only the new paste's original line breaks")
         precondition(ShenlunMaterialTextFormatter.formattedPaste("普通粘贴", in: editorText, replacing: selection) == nil)
+        let paste = ShenlunMaterialTextFormatter.formattedPaste("\n\n第一段。\n\n　第二段。\n\n", in: "前后",
+                                                              replacing: NSRange(location: 1, length: 0))
+        precondition(paste?.formattedText == "前\n第一段。\n第二段。\n后")
+        let wholeMaterial = ShenlunMaterialTextFormatter.formattedPaste("\n\n第一段。\n\n　第二段。\n", in: "",
+                                                                       replacing: NSRange(location: 0, length: 0))
+        precondition(wholeMaterial?.formattedText == "第一段。\n第二段。")
         let pastedParagraphs = "　　第一段。\r\n  第二段。"
         let start = NSRange(location: 0, length: 0)
         precondition(ShenlunMaterialTextFormatter.unindentedPaste(pastedParagraphs, in: "", replacing: start) == "第一段。\r\n第二段。")

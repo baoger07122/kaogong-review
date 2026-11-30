@@ -127,7 +127,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(first.frame.height, 240)
         first.tap()
-        first.typeText("First material")
+        first.typeText("First material\nSecond paragraph")
 
         addMaterial.tap()
         XCTAssertTrue(newText.waitForExistence(timeout: 5))
@@ -139,7 +139,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
 
         app.buttons["shenlun-paper-material-0"].tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertEqual(first.value as? String, "First material")
+        XCTAssertEqual(first.value as? String, "First material\nSecond paragraph")
         app.buttons["shenlun-paper-material-1"].tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertEqual(second.value as? String, "Second material")

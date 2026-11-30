@@ -131,6 +131,7 @@ struct ShenlunWorkspaceMaterial: Identifiable, Codable, Equatable, Sendable {
     var order: Int
     var kind: ShenlunWorkspaceMaterialKind
     var text: String
+    var usesIndentedParagraphs: Bool?
     var assetID: String?
     var sourceName: String?
     var selectedPDFPageIndices: [Int]
@@ -146,6 +147,7 @@ struct ShenlunWorkspaceMaterial: Identifiable, Codable, Equatable, Sendable {
         order: Int,
         kind: ShenlunWorkspaceMaterialKind = .text,
         text: String = "",
+        usesIndentedParagraphs: Bool? = nil,
         assetID: String? = nil,
         sourceName: String? = nil,
         selectedPDFPageIndices: [Int] = [],
@@ -160,6 +162,7 @@ struct ShenlunWorkspaceMaterial: Identifiable, Codable, Equatable, Sendable {
         self.order = order
         self.kind = kind
         self.text = text
+        self.usesIndentedParagraphs = usesIndentedParagraphs
         self.assetID = assetID
         self.sourceName = sourceName
         self.selectedPDFPageIndices = selectedPDFPageIndices

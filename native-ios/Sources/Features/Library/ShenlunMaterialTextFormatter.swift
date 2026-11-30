@@ -7,6 +7,8 @@ struct ShenlunMaterialPasteEdit {
 }
 
 enum ShenlunMaterialTextFormatter {
+    static let firstLineIndentInEm: CGFloat = 2
+
     private static let materialHeading = #"^(?:给定)?材料[ \t　]*[0-9０-９一二三四五六七八九十]+[：:]?$"#
     private static let numberedItem = #"^(?:[一二三四五六七八九十]+[、．]|[（(][一二三四五六七八九十0-9０-９]+[）)]|[0-9０-９]+[、．]|[0-9]+\.[ \t]|[•●▪]|[-*][ \t])"#
     private static let closingPunctuation = "，。！？；：、）》】〕〉”’」』…％,.!?;:)]}"
@@ -19,7 +21,18 @@ enum ShenlunMaterialTextFormatter {
         let formatted = format(body)
         let leading = pasted.prefix(while: \.isWhitespace)
         let trailing = pasted.reversed().prefix(while: \.isWhitespace).reversed()
-        let candidate = formatted == body ? pasted : String(leading) + formatted + String(trailing)
+        let candidate: String
+        if body.isEmpty {
+            candidate = pasted.contains(where: \.isNewline) ? "\n" : pasted
+        } else {
+            let beforeLine = text[..<selection.lowerBound].reversed().prefix { !$0.isNewline }
+            let afterLine = text[selection.upperBound...].prefix { !$0.isNewline }
+            let prefix = leading.contains(where: \.isNewline)
+                ? (beforeLine.allSatisfy(\.isWhitespace) ? "" : "\n") : String(leading)
+            let suffix = trailing.contains(where: \.isNewline)
+                ? (afterLine.allSatisfy(\.isWhitespace) ? "" : "\n") : String(trailing)
+            candidate = prefix + formatted + suffix
+        }
         let insertion = unindentedPaste(candidate, in: text, replacing: range)
         guard insertion != pasted else { return nil }
         return ShenlunMaterialPasteEdit(
@@ -52,7 +65,8 @@ enum ShenlunMaterialTextFormatter {
             lines.append(Line(text: content, hasParagraphBoundary: indented || afterBlank))
             afterBlank = false
         }
-        guard let first = lines.first, lines.count > 1 else { return text }
+        guard let first = lines.first else { return "" }
+        guard lines.count > 1 else { return first.text }
 
         let hasExplicitParagraphs = lines.dropFirst().contains { $0.hasParagraphBoundary || $0.isNumberedItem }
         // A short sentence-ending line is likelier to mark the end of a paragraph
@@ -87,7 +101,14 @@ enum ShenlunMaterialTextFormatter {
             previous = line
         }
         paragraphs.append(paragraph)
-        return paragraphs.joined(separator: "\n\n")
+        return paragraphs.joined(separator: "\n")
+    }
+
+    static func compactParagraphs(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 
     private static func endsSentence(_ text: String) -> Bool {
