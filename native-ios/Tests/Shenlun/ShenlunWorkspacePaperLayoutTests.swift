@@ -31,6 +31,25 @@ final class ShenlunWorkspacePaperLayoutTests: XCTestCase {
         XCTAssertGreaterThan(lineCountInsidePaper(for: page), 3)
     }
 
+    func testReadingTextKeepsPageContentsAndUsesFixedFontAtDifferentWidths() throws {
+        let body = String(repeating: "这是需要在窄栏中自动折行的材料正文。", count: 50)
+        let layout = ShenlunWorkspacePaperLayout.material(title: "材料 1", text: body, indentsParagraphs: true)
+        XCTAssertEqual(layout.readingPages.map(\.string), layout.pages.map(\.string))
+
+        let page = try XCTUnwrap(layout.readingPages.first)
+        let bodyStart = (page.string as NSString).range(of: "这是").location
+        let font = try XCTUnwrap(page.attribute(.font, at: bodyStart, effectiveRange: nil) as? UIFont)
+        XCTAssertEqual(font, UIFont.systemFont(ofSize: 17))
+        let style = try XCTUnwrap(page.attribute(.paragraphStyle, at: bodyStart, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(style.firstLineHeadIndent, font.pointSize * 2)
+
+        let reader = ShenlunWorkspaceTextPaperPage(text: page, wrapsToAvailableWidth: true).makeTextView()
+        let narrow = reader.sizeThatFits(CGSize(width: 240, height: .greatestFiniteMagnitude))
+        let wide = reader.sizeThatFits(CGSize(width: 540, height: .greatestFiniteMagnitude))
+        XCTAssertTrue(reader.isSelectable)
+        XCTAssertGreaterThan(narrow.height, wide.height)
+    }
+
     func testBodyStartsFlushAndPreservesExplicitParagraphSpaces() throws {
         let material = ShenlunWorkspacePaperLayout.material(title: "材料 1", text: "正文\n　手动缩进")
         let page = try XCTUnwrap(material.pages.first)

@@ -6,8 +6,16 @@ struct ShenlunWorkspacePaperLayout {
     static let paperSize = CGSize(width: 612, height: 866)
     static let textSize = CGSize(width: 472, height: 741)
     static let textOrigin = CGPoint(x: 70, y: 68)
+    static let readingFontSize: CGFloat = 17
+    private static let readingFontKey = NSAttributedString.Key("com.kaogong.shenlun.reading-font")
 
-    var pages: [NSAttributedString]
+    let pages: [NSAttributedString]
+    let readingPages: [NSAttributedString]
+
+    private init(pages: [NSAttributedString]) {
+        self.pages = pages
+        readingPages = pages.map(Self.readingPage)
+    }
 
     static func material(title: String, text: String, indentsParagraphs: Bool = false) -> ShenlunWorkspacePaperLayout {
         let value = NSMutableAttributedString(string: "")
@@ -16,6 +24,7 @@ struct ShenlunWorkspacePaperLayout {
         headerStyle.paragraphSpacing = 11
         value.append(NSAttributedString(string: title + "\n", attributes: [
             .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            readingFontKey: UIFont.systemFont(ofSize: 16, weight: .semibold),
             .foregroundColor: UIColor(red: 0.12, green: 0.29, blue: 0.47, alpha: 1),
             .paragraphStyle: headerStyle
         ]))
@@ -30,6 +39,7 @@ struct ShenlunWorkspacePaperLayout {
         titleStyle.paragraphSpacing = 11
         value.append(NSAttributedString(string: "作答要求\n", attributes: [
             .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+            readingFontKey: UIFont.systemFont(ofSize: 18, weight: .semibold),
             .foregroundColor: UIColor.label,
             .paragraphStyle: titleStyle
         ]))
@@ -49,6 +59,7 @@ struct ShenlunWorkspacePaperLayout {
             centered.paragraphSpacing = 3
             value.append(NSAttributedString(string: numberText + "\n", attributes: [
                 .font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                readingFontKey: UIFont.systemFont(ofSize: 16, weight: .semibold),
                 .foregroundColor: UIColor.label,
                 .paragraphStyle: centered
             ]))
@@ -58,6 +69,7 @@ struct ShenlunWorkspacePaperLayout {
             titleStyle.paragraphSpacing = 2
             value.append(NSAttributedString(string: question.title + "\n", attributes: [
                 .font: UIFont.systemFont(ofSize: 13, weight: .bold),
+                readingFontKey: UIFont.systemFont(ofSize: readingFontSize, weight: .semibold),
                 .foregroundColor: UIColor.label,
                 .paragraphStyle: titleStyle
             ]))
@@ -89,6 +101,26 @@ struct ShenlunWorkspacePaperLayout {
             paragraph.firstLineHeadIndent = fallback.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
         }
         return [.font: fallback, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
+    }
+
+    private static func readingPage(_ page: NSAttributedString) -> NSAttributedString {
+        let reading = NSMutableAttributedString(attributedString: page)
+        let bodyFont = UIFont.systemFont(ofSize: readingFontSize)
+        page.enumerateAttributes(in: NSRange(location: 0, length: page.length)) { attributes, range, _ in
+            let font = (attributes[readingFontKey] as? UIFont) ?? bodyFont
+            let originalStyle = attributes[.paragraphStyle] as? NSParagraphStyle
+            let style = NSMutableParagraphStyle()
+            style.alignment = originalStyle?.alignment == .center ? .center : .left
+            style.lineBreakMode = .byCharWrapping
+            style.minimumLineHeight = 26
+            style.paragraphSpacing = originalStyle?.paragraphSpacing ?? 0
+            if let originalStyle, originalStyle.firstLineHeadIndent > 0 {
+                style.firstLineHeadIndent = font.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
+            }
+            reading.addAttributes([.font: font, .foregroundColor: UIColor.label, .paragraphStyle: style], range: range)
+            reading.removeAttribute(readingFontKey, range: range)
+        }
+        return reading
     }
 
     private static func paginate(_ source: NSAttributedString) -> ShenlunWorkspacePaperLayout {
@@ -150,6 +182,7 @@ struct ShenlunWorkspacePaperLayout {
 
 struct ShenlunWorkspaceTextPaperPage: UIViewRepresentable {
     let text: NSAttributedString
+    var wrapsToAvailableWidth = false
 
     func makeUIView(context: Context) -> UITextView {
         makeTextView()
@@ -167,12 +200,22 @@ struct ShenlunWorkspaceTextPaperPage: UIViewRepresentable {
         view.contentInset = .zero
         view.textContainerInset = .zero
         view.layoutManager.usesFontLeading = true
+        if wrapsToAvailableWidth {
+            view.textContainer.widthTracksTextView = true
+            view.textContainer.heightTracksTextView = false
+            view.textContainer.lineFragmentPadding = 0
+            view.textContainer.lineBreakMode = .byCharWrapping
+            view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         applyPage(to: view)
         return view
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        ShenlunWorkspacePaperLayout.textSize
+        if !wrapsToAvailableWidth { return ShenlunWorkspacePaperLayout.textSize }
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
@@ -181,8 +224,10 @@ struct ShenlunWorkspaceTextPaperPage: UIViewRepresentable {
 
     private func applyPage(to view: UITextView) {
         view.attributedText = text
-        ShenlunWorkspacePaperLayout.configure(view.textContainer)
-        view.layoutManager.ensureLayout(for: view.textContainer)
+        if !wrapsToAvailableWidth {
+            ShenlunWorkspacePaperLayout.configure(view.textContainer)
+            view.layoutManager.ensureLayout(for: view.textContainer)
+        }
         view.setContentOffset(.zero, animated: false)
     }
 }

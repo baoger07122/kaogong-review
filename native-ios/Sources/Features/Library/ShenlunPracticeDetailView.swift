@@ -57,13 +57,14 @@ struct ShenlunPracticeDetailView: View {
     @State private var previousReviewAttemptID: String?
     @State private var reviewDraft = ShenlunWorkspaceReviewDraft()
     @State private var reviewSaved = false
-    @State private var scoreSaved = false
+    @State private var isEditingScore = false
     @State private var showsHistoryFromAnswer = false
     @State private var showsBackfill = false
     @State private var backfillDate = Date.now
     @State private var backfillAnswer = ""
     @State private var selectedMaterialID: String?
     @State private var pageIndex = 0
+    @State private var showsOriginalTextPaper = false
     @State private var zoomFraction: CGFloat = 1
     @State private var zoomRequest: ShenlunReaderZoomRequest?
     @State private var zoomActivity = 0
@@ -129,13 +130,7 @@ struct ShenlunPracticeDetailView: View {
         currentHistory?.completed.first { $0.id == reviewAttemptID }
     }
 
-    private var currentAttemptNumber: Int {
-        reviewAnswer?.attemptNumber ?? currentHistory?.nextNumber ?? 1
-    }
-
-    private var completedCount: Int { currentHistory?.completed.count ?? 0 }
-
-    private var canReturnToReview: Bool { completedCount > 0 }
+    private var canReturnToReview: Bool { currentHistory?.completed.isEmpty == false }
 
     private var hasAnswerDraft: Bool {
         guard let draft = currentHistory?.draft else { return false }
@@ -161,6 +156,10 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var isRequirementsPage: Bool { selectedMaterialID == nil }
+
+    private var currentTextPaperLayout: ShenlunWorkspacePaperLayout? {
+        isRequirementsPage ? requirementsPaperLayout : textPaperLayout
+    }
 
     private var leftPageCount: Int {
         if isRequirementsPage { return max(1, requirementsPaperLayout?.pages.count ?? 1) }
@@ -303,8 +302,9 @@ struct ShenlunPracticeDetailView: View {
         .task(id: drawingLoadKey) { loadPageAssetsAndDrawings() }
         .task(id: drawingData) {
             guard isDoodling, !drawingData.isEmpty else { return }
+            let page = drawingLoadKey
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isDoodling, drawingLoadKey == page else { return }
             _ = persistDrawingNow()
         }
         .task(id: answerDraftTaskKey) {
@@ -324,6 +324,7 @@ struct ShenlunPracticeDetailView: View {
             if phase != .active { persistWorkInProgress() }
         }
         .onChange(of: currentMaterial?.versionID) { _, _ in refreshTextPaperLayout() }
+        .onChange(of: selectedMaterialID) { _, _ in showsOriginalTextPaper = false }
     }
 
     private var showsMaterialTools: Bool { !isRequirementsPage && currentMaterial != nil }
@@ -399,12 +400,31 @@ struct ShenlunPracticeDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            materialZoomViewport
-            .background(Color(red: 0.95, green: 0.96, blue: 0.97))
+            if isRequirementsPage || (currentMaterial?.kind == .text && !showsOriginalTextPaper && !isDoodling) {
+                readableTextViewport
+            } else {
+                materialZoomViewport
+                    .background(Color(red: 0.95, green: 0.96, blue: 0.97))
+            }
             leftPaperControls
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.95, green: 0.96, blue: 0.97))
+    }
+
+    private var readableTextViewport: some View {
+        ScrollView {
+            let pages = currentTextPaperLayout?.readingPages ?? []
+            ShenlunWorkspaceTextPaperPage(text: textPage(from: pages), wrapsToAvailableWidth: true)
+                .accessibilityIdentifier("shenlun-readable-material-text")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .id(drawingPageID)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+        .accessibilityIdentifier("shenlun-readable-material")
     }
 
     private var materialZoomViewport: some View {
@@ -558,14 +578,10 @@ struct ShenlunPracticeDetailView: View {
     }
 
     @ViewBuilder private var pageSurface: some View {
-        if isRequirementsPage {
-            let pages = requirementsPaperLayout?.pages ?? []
-            paperPage(pages.indices.contains(pageIndex) ? pages[pageIndex] : (pages.first ?? NSAttributedString(string: "")))
-        } else if let currentMaterial {
+        if let currentMaterial {
             switch currentMaterial.kind {
             case .text:
-                let pages = textPaperLayout?.pages ?? []
-                paperPage(pages.indices.contains(pageIndex) ? pages[pageIndex] : (pages.first ?? NSAttributedString(string: "")))
+                paperPage(textPage(from: textPaperLayout?.pages ?? []))
             case .pdf, .image:
                 ZStack {
                     Color.white
@@ -581,6 +597,11 @@ struct ShenlunPracticeDetailView: View {
         } else {
             paperPage(NSAttributedString(string: "尚未选择材料。"))
         }
+    }
+
+    private func textPage(from pages: [NSAttributedString]) -> NSAttributedString {
+        if pages.indices.contains(pageIndex) { return pages[pageIndex] }
+        return pages.first ?? NSAttributedString(string: "")
     }
 
     private func paperPage(_ attributedText: NSAttributedString) -> some View {
@@ -599,27 +620,53 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private var leftPaperControls: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
             HStack(spacing: 12) {
-                Button { changePage(to: pageIndex - 1) } label: { Image(systemName: "chevron.left") }
-                    .disabled(pageIndex <= 0)
+                Button { changePage(to: pageIndex - 1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 36, height: 44)
+                }
+                .disabled(pageIndex <= 0)
+                .accessibilityLabel("上一页材料")
                 Text("\(min(pageIndex + 1, leftPageCount))/\(leftPageCount) 页")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
-                Button { changePage(to: pageIndex + 1) } label: { Image(systemName: "chevron.right") }
-                    .disabled(pageIndex + 1 >= leftPageCount)
+                Button { changePage(to: pageIndex + 1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 36, height: 44)
+                }
+                .disabled(pageIndex + 1 >= leftPageCount)
+                .accessibilityLabel("下一页材料")
             }
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .semibold))
+            Spacer(minLength: 0)
+            if currentMaterial?.kind == .text, showsOriginalTextPaper || !drawingPreviews.isEmpty {
+                Button(showsOriginalTextPaper ? "清晰阅读" : "看批注") {
+                    if showsOriginalTextPaper {
+                        commitDrawingBeforeTransition {
+                            self.showsOriginalTextPaper = false
+                            self.showsZoomMenu = false
+                        }
+                    } else {
+                        showsOriginalTextPaper = true
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("shenlun-toggle-original-text-paper")
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
         .background(Color.white)
     }
 
     private var rightPane: some View {
         VStack(spacing: 0) {
-            rightHeader
-            Divider()
+            if questions.count > 1, let index = currentQuestionIndex {
+                questionNavigationBar(index: index)
+                Divider()
+            }
             if let currentQuestion {
                 if showsHistoryFromAnswer {
                     ScrollView {
@@ -640,17 +687,13 @@ struct ShenlunPracticeDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var rightHeader: some View {
+    private func questionNavigationBar(index: Int) -> some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(showsHistoryFromAnswer ? "作答历史" : "第 \(currentAttemptNumber) 次作答")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("已完成 \(completedCount) 次")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
+            Text("题目")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
             Spacer(minLength: 6)
-            if questions.count > 1, let index = currentQuestionIndex {
+            HStack(spacing: 0) {
                 Button {
                     if index > 0 { selectQuestion(questions[index - 1].id) }
                 } label: {
@@ -670,12 +713,12 @@ struct ShenlunPracticeDetailView: View {
                     }
                 } label: {
                     Text("\(index + 1)/\(questions.count)")
-                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                    .frame(minWidth: 56, minHeight: 44)
-                    .contentShape(Rectangle())
-                    .background(Color.primary.opacity(0.055), in: Capsule())
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .frame(minWidth: 52, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("选择题目序号")
+                .accessibilityValue("第 \(index + 1) 题，共 \(questions.count) 题")
                 Button {
                     if index + 1 < questions.count { selectQuestion(questions[index + 1].id) }
                 } label: {
@@ -687,9 +730,11 @@ struct ShenlunPracticeDetailView: View {
                 .accessibilityLabel("下一题")
             }
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 14)
-        .frame(height: 50)
+        .frame(minHeight: 44)
         .background(Color.white)
+        .accessibilityIdentifier("shenlun-question-navigation")
     }
 
     private func answerInput(for question: ShenlunWorkspaceQuestion) -> some View {
@@ -1011,28 +1056,13 @@ struct ShenlunPracticeDetailView: View {
 
     private func completedReview(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                if let date = answer.completedAt {
-                    Text(date.formatted(date: .abbreviated, time: .omitted))
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button(hasAnswerDraft ? "继续第 \(currentHistory?.nextNumber ?? 1) 次作答" : "再做一次", action: resumeAnswer)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("shenlun-retry-answer")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-            .background(Color.white)
-
             HStack(spacing: 5) {
                 ForEach(ShenlunReviewSection.allCases) { section in
                     Button(section.title) {
                         if section != .answer && isEditingReferenceAnswer {
                             guard saveReferenceAnswer() else { return }
                         }
+                        if section != .answer { isEditingScore = false }
                         selectedReviewSection = section
                     }
                     .font(.system(size: 13, weight: selectedReviewSection == section ? .semibold : .regular))
@@ -1140,9 +1170,6 @@ struct ShenlunPracticeDetailView: View {
                 if reviewDraft.doubts.isEmpty {
                     Text("还没有记录疑惑").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
-                if answer.reviewState == .pendingVerification {
-                    Text("此题曾标记为待核验").font(.system(size: 12)).foregroundStyle(.secondary)
-                }
                 ForEach(Array(reviewDraft.doubts.enumerated()), id: \.element.id) { index, doubt in
                     let draft = reviewDoubtBinding(for: doubt)
                     VStack(alignment: .leading, spacing: 8) {
@@ -1154,11 +1181,6 @@ struct ShenlunPracticeDetailView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 14))
                         .lineLimit(1...5)
-                        Toggle("已核验", isOn: Binding(
-                            get: { draft.wrappedValue.isVerified == true },
-                            set: { draft.wrappedValue.isVerified = $0 }
-                        ))
-                        .font(.system(size: 12))
                     }
                     .padding(10)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
@@ -1199,7 +1221,80 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func scoreSection(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
-        reviewCard("本次得分") {
+        VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    scoreSummary(for: question, answer: answer)
+                    Spacer(minLength: 0)
+                    retryAnswerButton
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    scoreSummary(for: question, answer: answer)
+                    retryAnswerButton.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            if isEditingScore {
+                Divider()
+                scoreEditor(for: question, answer: answer)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+            }
+            if let analysis = answer.confirmedAnalysis, !analysis.isEmpty {
+                DisclosureGroup("评分分析") {
+                    Text(analysis).textSelection(.enabled)
+                }
+                .font(.system(size: 13))
+                .padding(.bottom, 8)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func scoreSummary(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
+        let saved = answer.savedReview
+        let hasDraft = saved.scoreText != reviewDraft.scoreText || saved.scoreSource != reviewDraft.scoreSource
+        let needsReview = answer.reviewState == .needsReview
+        return Button {
+            if isEditingScore { finishKeyboardInput() }
+            isEditingScore.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text("得分").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(scoreDescription(answer, question: question))
+                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                if needsReview || hasDraft {
+                    Text(needsReview ? "待复核" : "有草稿")
+                        .font(.system(size: 11)).foregroundStyle(AppTheme.warning)
+                } else if answer.confirmedScore != nil, let source = answer.scoreSource {
+                    Text(source.rawValue).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Image(systemName: isEditingScore ? "chevron.up" : "pencil")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(AppTheme.accent)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityHint(isEditingScore ? "收起评分编辑" : "编辑成绩")
+        .accessibilityIdentifier("shenlun-score-summary")
+    }
+
+    private var retryAnswerButton: some View {
+        Button(hasAnswerDraft ? "继续作答" : "再做一次", action: resumeAnswer)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AppTheme.accent)
+            .buttonStyle(.plain)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("shenlun-retry-answer")
+    }
+
+    private func scoreEditor(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             if answer.reviewState == .needsReview {
                 Label("题目或参考内容已修改，原评分需复核。", systemImage: "exclamationmark.triangle")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(AppTheme.warning)
@@ -1208,29 +1303,28 @@ struct ShenlunPracticeDetailView: View {
                 HStack(spacing: 8) {
                     scoreField(for: question, answer: answer)
                     scoreSourcePicker
+                    Spacer(minLength: 0)
+                    saveScoreButton(answer: answer)
                 }
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
                     scoreField(for: question, answer: answer)
-                    scoreSourcePicker
+                    HStack {
+                        scoreSourcePicker
+                        Spacer(minLength: 0)
+                        saveScoreButton(answer: answer)
+                    }
                 }
-            }
-            HStack {
-                if scoreSaved,
-                   answer.savedReview.scoreText == reviewDraft.scoreText,
-                   answer.savedReview.scoreSource == reviewDraft.scoreSource {
-                    Label("已保存", systemImage: "checkmark.circle")
-                        .font(.system(size: 12)).foregroundStyle(AppTheme.success)
-                }
-                Spacer()
-                Button(answer.reviewState == .needsReview ? "确认本次评分" : "保存成绩") { saveScore() }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(minHeight: 44)
-            }
-            if let analysis = answer.confirmedAnalysis, !analysis.isEmpty {
-                Text(analysis).font(.system(size: 13)).textSelection(.enabled)
             }
         }
+    }
+
+    private func saveScoreButton(answer: ShenlunWorkspaceAnswer) -> some View {
+        Button(answer.reviewState == .needsReview ? "确认评分" : "保存成绩", action: saveScore)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AppTheme.accent)
+            .buttonStyle(.plain)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func scoreField(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
@@ -1238,7 +1332,7 @@ struct ShenlunPracticeDetailView: View {
             TextField("未评分", text: $reviewDraft.scoreText)
                 .textFieldStyle(.roundedBorder)
                 .keyboardType(.decimalPad)
-                .frame(width: 90)
+                .frame(width: 76)
                 .accessibilityLabel("本次得分")
                 .accessibilityIdentifier("shenlun-review-score")
             if let maximum = answer.fullScore(for: question) {
@@ -1250,6 +1344,7 @@ struct ShenlunPracticeDetailView: View {
             }
         }
         .font(.system(size: 14))
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var scoreSourcePicker: some View {
@@ -1641,11 +1736,8 @@ struct ShenlunPracticeDetailView: View {
                     pageID: drawingPageID,
                     in: modelContext
                 )
-                let rect = CGRect(origin: .zero, size: paperSize)
                 for drawing in drawings {
-                    if let decoded = try? PKDrawing(data: drawing.drawingData), !decoded.strokes.isEmpty {
-                        drawingPreviews[drawing.layerID] = decoded.image(from: rect, scale: 1)
-                    }
+                    drawingPreviews[drawing.layerID] = drawingPreview(from: drawing.drawingData)
                 }
                 let activeID = currentMaterial.activeLayerID ?? layers.first?.id
                 drawingData = drawings.first(where: { $0.layerID == activeID })?.drawingData.base64EncodedString() ?? ""
@@ -1656,6 +1748,11 @@ struct ShenlunPracticeDetailView: View {
             drawingData = ""
             drawingPreviews = [:]
         }
+    }
+
+    private func drawingPreview(from data: Data) -> UIImage? {
+        guard let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty else { return nil }
+        return drawing.image(from: CGRect(origin: .zero, size: paperSize), scale: 1)
     }
 
     private func loadCurrentAssetPage() {
@@ -1719,7 +1816,7 @@ struct ShenlunPracticeDetailView: View {
             reviewAttemptID = nil
             reviewDraft = .init()
             reviewSaved = false
-            scoreSaved = false
+            isEditingScore = false
             selectedReviewSection = .answer
         }
     }
@@ -1731,7 +1828,7 @@ struct ShenlunPracticeDetailView: View {
         reviewAttemptID = answer.id
         reviewDraft = answer.reviewDraft ?? answer.savedReview
         reviewSaved = false
-        scoreSaved = false
+        isEditingScore = false
         showsHistoryFromAnswer = false
         selectedReviewSection = .answer
     }
@@ -1756,7 +1853,7 @@ struct ShenlunPracticeDetailView: View {
         reviewAttemptID = nil
         reviewDraft = .init()
         reviewSaved = false
-        scoreSaved = false
+        isEditingScore = false
         answerText = currentHistory?.draft?.answerText ?? ""
         answerFocusRequest = nil
         showsAnswerPaper = false
@@ -1867,7 +1964,7 @@ struct ShenlunPracticeDetailView: View {
         updated.reviewDraft = draft == updated.savedReview ? nil : draft
         guard writeAttempt(updated, replacing: answer, failure: "成绩保存失败") else { return }
         reviewDraft = draft
-        scoreSaved = true
+        isEditingScore = false
         onPracticeChanged()
     }
 
@@ -1921,7 +2018,6 @@ struct ShenlunPracticeDetailView: View {
             isEditingReferenceAnswer = false
             histories = try ShenlunWorkspaceRepository.attemptHistories(practiceID: practice.id, in: modelContext)
             reviewSaved = false
-            scoreSaved = false
             onPracticeChanged()
             return true
         } catch {
@@ -2038,6 +2134,7 @@ struct ShenlunPracticeDetailView: View {
         guard !isDoodling, !isClosingDoodle,
               activeLayer?.isVisible == true, currentMaterial?.showAllLayers == true else { return }
         pencilController.prepareForPresentation(preservingLoadedDrawing: true)
+        if currentMaterial?.kind == .text { showsOriginalTextPaper = true }
         isDoodling = true
     }
 
@@ -2046,7 +2143,7 @@ struct ShenlunPracticeDetailView: View {
         isClosingDoodle = true
         pencilController.commit {
             isClosingDoodle = false
-            guard isDoodling, persistDrawingNow() else { return }
+            guard isDoodling, persistDrawingNow(updatesPreview: true) else { return }
             isDoodling = false
             pencilController.showSettings = false
         }
@@ -2055,7 +2152,7 @@ struct ShenlunPracticeDetailView: View {
     private func commitDrawingBeforeTransition(onFailure: (() -> Void)? = nil, _ transition: @escaping () -> Void) {
         guard isDoodling else { transition(); return }
         pencilController.commit {
-            guard self.persistDrawingNow() else {
+            guard self.persistDrawingNow(updatesPreview: true) else {
                 onFailure?()
                 return
             }
@@ -2065,7 +2162,7 @@ struct ShenlunPracticeDetailView: View {
     }
 
     @discardableResult
-    private func persistDrawingNow() -> Bool {
+    private func persistDrawingNow(updatesPreview: Bool = false) -> Bool {
         guard let currentMaterial, let activeLayer else { return false }
         let id = ShenlunWorkspaceRepository.drawingRecordID(
             practiceID: practice.id,
@@ -2075,7 +2172,8 @@ struct ShenlunPracticeDetailView: View {
             layerID: activeLayer.id
         )
         do {
-            if let data = Data(base64Encoded: drawingData), !data.isEmpty {
+            let data = Data(base64Encoded: drawingData).flatMap { $0.isEmpty ? nil : $0 }
+            if let data {
                 try ShenlunWorkspaceRepository.save(ShenlunWorkspaceDrawing(
                     id: id,
                     practiceID: practice.id,
@@ -2088,6 +2186,9 @@ struct ShenlunPracticeDetailView: View {
                 ), in: modelContext)
             } else {
                 try ShenlunWorkspaceRepository.deleteDrawing(id: id, in: modelContext)
+            }
+            if updatesPreview {
+                drawingPreviews[activeLayer.id] = data.flatMap { drawingPreview(from: $0) }
             }
             return true
         } catch {

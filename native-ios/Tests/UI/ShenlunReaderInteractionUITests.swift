@@ -9,6 +9,13 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(practice.waitForExistence(timeout: 15))
         practice.tap()
 
+        let textReader = element(app, identifier: "shenlun-readable-material")
+        XCTAssertTrue(textReader.waitForExistence(timeout: 15))
+        XCTAssertFalse(element(app, identifier: "shenlun-reader-zoom").exists)
+        let openDoodle = app.buttons["shenlun-doodle-open"].firstMatch
+        XCTAssertTrue(openDoodle.waitForExistence(timeout: 5))
+        openDoodle.tap()
+
         let reader = element(app, identifier: "shenlun-material-reader")
         XCTAssertTrue(reader.waitForExistence(timeout: 15))
         let paper = element(app, identifier: "shenlun-material-paper")
@@ -28,10 +35,6 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
             object: paper
         )
         XCTAssertEqual(XCTWaiter.wait(for: [paperReachedSelectedZoom], timeout: 5), .completed)
-
-        let openDoodle = app.buttons["shenlun-doodle-open"].firstMatch
-        XCTAssertTrue(openDoodle.waitForExistence(timeout: 5))
-        openDoodle.tap()
 
         let canvasID = "shenlun-page-drawing-ui-test-\(sessionID)-material-ui-test-\(sessionID)-layer"
         let canvas = element(app, identifier: canvasID)
@@ -94,9 +97,12 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         let reviewTab = app.buttons["shenlun-review-section-review"].firstMatch
         XCTAssertTrue(answerTab.waitForExistence(timeout: 10))
         XCTAssertTrue(reviewTab.exists)
-        XCTAssertTrue(element(app, identifier: "shenlun-review-score").exists, "The score should be on the default answer tab")
+        let scoreSummary = app.buttons["shenlun-score-summary"].firstMatch
+        let score = element(app, identifier: "shenlun-review-score")
+        XCTAssertTrue(scoreSummary.exists, "The score should be on the default answer tab")
+        XCTAssertFalse(score.exists, "The score field should open only when requested")
         XCTAssertLessThan(
-            element(app, identifier: "shenlun-review-score").frame.minY,
+            scoreSummary.frame.minY,
             app.staticTexts["我的作答"].firstMatch.frame.minY,
             "The score card should precede the answer content"
         )
@@ -108,17 +114,20 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         app.buttons["保存本次复盘"].tap()
 
         answerTab.tap()
-        let score = element(app, identifier: "shenlun-review-score")
+        scoreSummary.tap()
         XCTAssertTrue(score.waitForExistence(timeout: 5))
         score.tap()
         score.typeText("18")
         app.buttons["保存成绩"].tap()
+        XCTAssertFalse(score.exists, "Saving should return to the compact score")
 
         reviewTab.tap()
         XCTAssertEqual(note.value as? String, "Independent review note")
         app.buttons["保存本次复盘"].tap()
         answerTab.tap()
-        XCTAssertEqual(element(app, identifier: "shenlun-review-score").value as? String, "18")
+        scoreSummary.tap()
+        XCTAssertTrue(score.waitForExistence(timeout: 5))
+        XCTAssertEqual(score.value as? String, "18")
     }
 
     @MainActor
