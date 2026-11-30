@@ -24,6 +24,7 @@ struct ShenlunWorkspaceEditorView: View {
     @State private var compactPaperSection: ShenlunPaperPasteKind = .materials
     @State private var batchPasteKind: ShenlunPaperPasteKind?
     @State private var materials: [ShenlunWorkspaceMaterial] = []
+    @State private var selectedMaterialID: String?
     @State private var materialFormatting: [String: MaterialFormattingState] = [:]
     @State private var newAssets: [ShenlunWorkspaceAsset] = []
     @State private var deletingAssetIDs = Set<String>()
@@ -84,39 +85,13 @@ struct ShenlunWorkspaceEditorView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            ScrollView {
-                Group {
-                    if isCreatingPaper {
-                        paperEditor(twoColumns: proxy.size.width >= 900)
-                    } else if proxy.size.width >= 900 {
-                        HStack(alignment: .top, spacing: 16) {
-                            VStack(spacing: 14) {
-                                questionContentSection
-                                referenceAnswerSection
-                            }
-                            VStack(spacing: 14) {
-                                questionInformationSection
-                                materialsSection
-                            }
-                        }
-                    } else {
-                        VStack(spacing: 14) {
-                            questionInformationSection
-                            questionContentSection
-                            materialsSection
-                            referenceAnswerSection
-                        }
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-                .padding(.bottom, 28)
-                .frame(maxWidth: 1320)
-                .frame(maxWidth: .infinity)
+            if isCreatingPaper {
+                paperEditor(availableWidth: proxy.size.width)
+            } else {
+                singleQuestionEditor(twoColumns: proxy.size.width >= 900)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(AppTheme.groupedBackground)
         }
+        .background(AppTheme.groupedBackground)
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -149,18 +124,50 @@ struct ShenlunWorkspaceEditorView: View {
         }
     }
 
-    private func paperEditor(twoColumns: Bool) -> some View {
-        VStack(spacing: 14) {
-            editorCard("套卷信息", icon: "doc.on.doc") {
-                TextField("套卷名称（必填）", text: $draftPracticeName)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 15))
-                    .accessibilityIdentifier("shenlun-paper-name")
+    private func singleQuestionEditor(twoColumns: Bool) -> some View {
+        ScrollView {
+            Group {
+                if twoColumns {
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(spacing: 14) {
+                            questionContentSection
+                            referenceAnswerSection
+                        }
+                        VStack(spacing: 14) {
+                            questionInformationSection
+                            materialsSection
+                        }
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        questionInformationSection
+                        questionContentSection
+                        materialsSection
+                        referenceAnswerSection
+                    }
+                }
             }
-            if twoColumns {
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 1320)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func paperEditor(availableWidth: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            TextField("套卷名称（必填）", text: $draftPracticeName)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 15))
+                .frame(minHeight: 36)
+                .accessibilityIdentifier("shenlun-paper-name")
+            if availableWidth >= 900 {
+                let columnWidth = (min(availableWidth, 1320) - 36 - 16) * 0.57
                 HStack(alignment: .top, spacing: 16) {
-                    materialsSection
-                    paperQuestions
+                    paperMaterials.frame(width: columnWidth)
+                    paperQuestionScroll
                 }
             } else {
                 Picker("套卷内容", selection: $compactPaperSection) {
@@ -169,10 +176,157 @@ struct ShenlunWorkspaceEditorView: View {
                 }
                 .pickerStyle(.segmented)
                 if compactPaperSection == .materials {
-                    materialsSection
+                    paperMaterials
                 } else {
-                    paperQuestions
+                    paperQuestionScroll
                 }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 1320)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var paperQuestionScroll: some View {
+        ScrollView {
+            paperQuestions.padding(.bottom, 14)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var paperMaterials: some View {
+        let selectedIndex = materials.firstIndex { $0.id == selectedMaterialID } ?? materials.startIndex
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if materials.isEmpty {
+                    Text("给定材料")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer(minLength: 0)
+                } else {
+                    paperMaterialPicker(selectedID: materials[selectedIndex].id)
+                }
+                Menu {
+                    Button { appendTextMaterial() } label: {
+                        Label("新增文字材料", systemImage: "text.alignleft")
+                    }
+                    Button { batchPasteKind = .materials } label: {
+                        Label("批量粘贴材料", systemImage: "doc.on.clipboard")
+                    }
+                    Button { isImportingFiles = true } label: {
+                        Label("导入 PDF / 图片", systemImage: "paperclip")
+                    }
+                } label: {
+                    Label("添加材料", systemImage: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .foregroundStyle(AppTheme.accent)
+                        .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("shenlun-paper-add-material")
+            }
+            if materials.indices.contains(selectedIndex) {
+                paperMaterialEditor(at: selectedIndex)
+                    .id(materials[selectedIndex].id)
+            } else {
+                Text("添加材料后，可在录入题目时选择需要关联的材料。")
+                    .font(AppTheme.auxiliaryFont)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func paperMaterialPicker(selectedID: String) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(materials.enumerated()), id: \.element.id) { index, material in
+                        let selected = material.id == selectedID
+                        Button("材料 \(index + 1)") { selectPaperMaterial(material.id) }
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .background(selected ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
+                                        in: RoundedRectangle(cornerRadius: 9))
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("shenlun-paper-material-\(index)")
+                            .id(material.id)
+                    }
+                }
+            }
+            .frame(height: 44)
+            .onAppear { proxy.scrollTo(selectedID, anchor: .center) }
+            .onChange(of: selectedID) { _, id in proxy.scrollTo(id, anchor: .center) }
+            .onChange(of: materials.map(\.id)) { _, _ in proxy.scrollTo(selectedID, anchor: .center) }
+        }
+    }
+
+    private func paperMaterialEditor(at index: Int) -> some View {
+        let material = materials[index]
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                TextField("材料名称", text: materialTitleBinding(id: material.id))
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("shenlun-paper-material-title")
+                if material.kind == .text {
+                    materialFormattingButton(for: material)
+                        .font(.system(size: 13, weight: .medium))
+                        .tint(AppTheme.accent)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Menu {
+                    if index > 0 {
+                        Button { moveMaterial(index, by: -1) } label: { Label("上移", systemImage: "arrow.up") }
+                    }
+                    if index + 1 < materials.count {
+                        Button { moveMaterial(index, by: 1) } label: { Label("下移", systemImage: "arrow.down") }
+                    }
+                    Button(role: .destructive) { removeMaterial(id: material.id) } label: {
+                        Label("删除材料", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("材料操作")
+            }
+            .padding(.leading, 4)
+            if material.kind == .text {
+                if case .unchanged? = materialFormatting[material.id] {
+                    Text("排版无需整理")
+                        .font(AppTheme.auxiliaryFont)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                }
+                GeometryReader { proxy in
+                    materialTextEditor(at: index, height: max(1, proxy.size.height))
+                        .overlay(alignment: .topLeading) {
+                            if material.text.isEmpty {
+                                Text("输入或粘贴材料正文")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(Color(uiColor: .placeholderText))
+                                    .padding(9)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+            } else {
+                ScrollView {
+                    editorCard {
+                        materialAttachmentFields(for: material)
+                    }
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
     }
@@ -234,6 +388,7 @@ struct ShenlunWorkspaceEditorView: View {
             text: text
         )
         materials.append(material)
+        selectPaperMaterial(material.id)
         attachNewMaterialIfEditingOneQuestion(material.id)
         if !text.isEmpty { formatMaterial(id: material.id, reportsUnchanged: false) }
     }
@@ -244,9 +399,19 @@ struct ShenlunWorkspaceEditorView: View {
         setQuestionMaterials(draft.wrappedValue.materialIDs + [id], for: draft)
     }
 
+    private func selectPaperMaterial(_ id: String) {
+        guard isCreatingPaper else { return }
+        selectedMaterialID = id
+        compactPaperSection = .materials
+    }
+
     private func appendPasted(_ entries: [ShenlunPaperPasteEntry], kind: ShenlunPaperPasteKind) {
         if kind == .materials {
+            let firstAddedIndex = materials.count
             for entry in entries { appendTextMaterial(title: entry.heading, text: entry.text) }
+            if materials.indices.contains(firstAddedIndex) {
+                selectPaperMaterial(materials[firstAddedIndex].id)
+            }
             return
         }
         let current = question
@@ -363,21 +528,14 @@ struct ShenlunWorkspaceEditorView: View {
     private var materialsSection: some View {
         editorCard("给定材料", icon: "doc.text") {
             if materials.isEmpty {
-                Text(isCreatingPaper
-                     ? "整卷共享材料库。每道题可在「关联材料」里选择所需材料。"
-                     : "可以粘贴材料文字、导入 PDF 页或添加图片。")
+                Text("可以粘贴材料文字、导入 PDF 页或添加图片。")
                     .font(AppTheme.auxiliaryFont)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             NativeTagFlow(spacing: 10) {
                 Button { appendTextMaterial() } label: {
-                    Label(isCreatingPaper ? "新增文字材料" : "粘贴文字", systemImage: "text.alignleft")
-                }
-                if isCreatingPaper {
-                    Button { batchPasteKind = .materials } label: {
-                        Label("批量粘贴材料", systemImage: "doc.on.clipboard")
-                    }
+                    Label("粘贴文字", systemImage: "text.alignleft")
                 }
                 Button { isImportingFiles = true } label: {
                     Label("导入 PDF / 图片", systemImage: "paperclip")
@@ -386,7 +544,7 @@ struct ShenlunWorkspaceEditorView: View {
             ForEach(Array(materials.enumerated()), id: \.element.id) { index, _ in
                 materialEditorRow(at: index)
             }
-            if !isCreatingPaper, !materials.isEmpty {
+            if !materials.isEmpty {
                 let draft = questionBinding
                 Button("本题无需材料") { setQuestionMaterials([], for: draft) }
                     .font(.system(size: 13, weight: .medium))
@@ -421,53 +579,70 @@ struct ShenlunWorkspaceEditorView: View {
                 .accessibilityLabel("删除材料")
             }
             if material.kind == .text {
-                ShenlunAdaptiveTextEditor(
-                    text: materialTextBinding(id: material.id),
-                    minimumHeight: 148,
-                    growsWithContent: false,
-                    fontSize: 15,
-                    accessibilityIdentifier: "shenlun-material-text-\(index)",
-                    onFormattedMaterialPaste: { edit in
-                        applyMaterialFormatting(id: material.id, formatted: edit.formattedText, restore: edit.restoredText)
-                    }
-                )
+                materialTextEditor(at: index, height: 148)
                 materialFormattingControls(for: material)
-            } else if material.kind == .pdf {
-                Text("PDF：\(material.sourceName ?? "已选择文件") · \(pageCounts[material.id].map(String.init) ?? "? 页")")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                TextField("所选页码，例如 1-3,5（必填）", text: pageRangeBinding(id: material.id))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 14))
-                Text("只导入明确选择的原页，不会把整卷默认并入材料。")
-                    .font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
             } else {
-                Text("图片：\(material.sourceName ?? "已选择图片")")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                materialAttachmentFields(for: material)
             }
         }
         .padding(10)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11))
     }
 
+    private func materialTextEditor(at index: Int, height: CGFloat) -> some View {
+        let id = materials[index].id
+        return ShenlunAdaptiveTextEditor(
+            text: materialTextBinding(id: id),
+            minimumHeight: height,
+            growsWithContent: false,
+            fontSize: 15,
+            accessibilityIdentifier: "shenlun-material-text-\(index)",
+            onFormattedMaterialPaste: { edit in
+                applyMaterialFormatting(id: id, formatted: edit.formattedText, restore: edit.restoredText)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func materialAttachmentFields(for material: ShenlunWorkspaceMaterial) -> some View {
+        if material.kind == .pdf {
+            Text("PDF：\(material.sourceName ?? "已选择文件") · \(pageCounts[material.id].map(String.init) ?? "? 页")")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            TextField("所选页码，例如 1-3,5（必填）", text: pageRangeBinding(id: material.id))
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14))
+            Text("只导入明确选择的原页，不会把整卷默认并入材料。")
+                .font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
+        } else {
+            Text("图片：\(material.sourceName ?? "已选择图片")")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+    }
+
     private func materialFormattingControls(for material: ShenlunWorkspaceMaterial) -> some View {
         HStack(spacing: 10) {
-            if case .undo? = materialFormatting[material.id] {
-                Button { undoMaterialFormatting(id: material.id) } label: {
-                    Text("撤销整理").frame(minHeight: 44).contentShape(Rectangle())
-                }
-            } else {
-                Button { formatMaterial(id: material.id) } label: {
-                    Text("整理排版").frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .disabled(material.text.allSatisfy(\.isWhitespace))
-                if case .unchanged? = materialFormatting[material.id] {
-                    Text("排版无需整理")
-                        .foregroundStyle(.secondary)
-                }
+            materialFormattingButton(for: material)
+            if case .unchanged? = materialFormatting[material.id] {
+                Text("排版无需整理")
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.system(size: 13, weight: .medium))
         .tint(AppTheme.accent)
+    }
+
+    @ViewBuilder
+    private func materialFormattingButton(for material: ShenlunWorkspaceMaterial) -> some View {
+        if case .undo? = materialFormatting[material.id] {
+            Button { undoMaterialFormatting(id: material.id) } label: {
+                Text("撤销整理").frame(minHeight: 44).contentShape(Rectangle())
+            }
+        } else {
+            Button { formatMaterial(id: material.id) } label: {
+                Text("整理排版").frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(material.text.allSatisfy(\.isWhitespace))
+        }
     }
 
     private var referenceAnswerSection: some View {
@@ -637,7 +812,8 @@ struct ShenlunWorkspaceEditorView: View {
     }
 
     private func removeMaterial(id: String) {
-        guard let removed = materials.first(where: { $0.id == id }) else { return }
+        guard let removedIndex = materials.firstIndex(where: { $0.id == id }) else { return }
+        let removed = materials[removedIndex]
         if let practiceID {
             do {
                 let storedQuestions = try ShenlunWorkspaceRepository.questions(practiceID: practiceID, in: modelContext)
@@ -658,7 +834,10 @@ struct ShenlunWorkspaceEditorView: View {
                 deletingAssetIDs.insert(assetID)
             }
         }
-        materials.removeAll { $0.id == id }
+        materials.remove(at: removedIndex)
+        if selectedMaterialID == id {
+            selectedMaterialID = materials.isEmpty ? nil : materials[min(removedIndex, materials.count - 1)].id
+        }
         materialFormatting.removeValue(forKey: id)
         for index in questionDrafts.indices {
             questionDrafts[index].materialIDs.removeAll { $0 == id }
@@ -718,8 +897,12 @@ struct ShenlunWorkspaceEditorView: View {
 
     @MainActor
     private func importFiles(_ urls: [URL]) async {
+        var firstImportedID: String?
         isSaving = true
-        defer { isSaving = false }
+        defer {
+            if let firstImportedID { selectPaperMaterial(firstImportedID) }
+            isSaving = false
+        }
         for url in urls {
             let hasScope = url.startAccessingSecurityScopedResource()
             defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
@@ -727,12 +910,14 @@ struct ShenlunWorkspaceEditorView: View {
                 let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
                 let extensionName = url.pathExtension.lowercased()
                 let isPDF = extensionName == "pdf"
+                let asset: ShenlunWorkspaceAsset
+                let material: ShenlunWorkspaceMaterial
                 if isPDF {
                     guard let document = PDFDocument(data: data), document.pageCount > 0 else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    let asset = ShenlunWorkspaceAsset(id: UUID().uuidString, practiceID: draftPracticeID, fileName: url.lastPathComponent, mimeType: "application/pdf", data: data)
-                    let material = ShenlunWorkspaceMaterial(
+                    asset = ShenlunWorkspaceAsset(id: UUID().uuidString, practiceID: draftPracticeID, fileName: url.lastPathComponent, mimeType: "application/pdf", data: data)
+                    material = ShenlunWorkspaceMaterial(
                         practiceID: asset.practiceID,
                         title: url.deletingPathExtension().lastPathComponent,
                         order: materials.count,
@@ -740,14 +925,11 @@ struct ShenlunWorkspaceEditorView: View {
                         assetID: asset.id,
                         sourceName: url.lastPathComponent
                     )
-                    newAssets.append(asset)
-                    materials.append(material)
-                    attachNewMaterialIfEditingOneQuestion(material.id)
                     pageCounts[material.id] = document.pageCount
                 } else {
                     guard UIImage(data: data) != nil else { throw CocoaError(.fileReadCorruptFile) }
-                    let asset = ShenlunWorkspaceAsset(id: UUID().uuidString, practiceID: draftPracticeID, fileName: url.lastPathComponent, mimeType: "image/\(extensionName.isEmpty ? "jpeg" : extensionName)", data: data)
-                    let material = ShenlunWorkspaceMaterial(
+                    asset = ShenlunWorkspaceAsset(id: UUID().uuidString, practiceID: draftPracticeID, fileName: url.lastPathComponent, mimeType: "image/\(extensionName.isEmpty ? "jpeg" : extensionName)", data: data)
+                    material = ShenlunWorkspaceMaterial(
                         practiceID: asset.practiceID,
                         title: url.deletingPathExtension().lastPathComponent,
                         order: materials.count,
@@ -755,10 +937,11 @@ struct ShenlunWorkspaceEditorView: View {
                         assetID: asset.id,
                         sourceName: url.lastPathComponent
                     )
-                    newAssets.append(asset)
-                    materials.append(material)
-                    attachNewMaterialIfEditingOneQuestion(material.id)
                 }
+                newAssets.append(asset)
+                materials.append(material)
+                attachNewMaterialIfEditingOneQuestion(material.id)
+                if firstImportedID == nil { firstImportedID = material.id }
             } catch {
                 errorMessage = "无法读取 \(url.lastPathComponent)：\(error.localizedDescription)"
                 return
@@ -790,14 +973,14 @@ struct ShenlunWorkspaceEditorView: View {
         for index in savedMaterials.indices {
             let material = savedMaterials[index]
             if isCreatingPaper, material.kind == .text, material.text.allSatisfy(\.isWhitespace) {
-                compactPaperSection = .materials
+                selectPaperMaterial(material.id)
                 errorMessage = "\(material.title)的正文为空，请补录或移除这份材料。"
                 return
             }
             if material.kind == .pdf {
                 guard let pageCount = pageCounts[material.id],
                       let selected = ShenlunPDFPageSelectionPolicy.parse(pageRangeText[material.id] ?? "", pageCount: pageCount) else {
-                    compactPaperSection = .materials
+                    selectPaperMaterial(material.id)
                     errorMessage = "请为「\(material.title)」选择有效的 PDF 页码范围，例如 1-3,5。"
                     return
                 }

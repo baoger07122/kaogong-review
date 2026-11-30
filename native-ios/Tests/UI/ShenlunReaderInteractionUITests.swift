@@ -109,6 +109,43 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testNewPaperMaterialEditorUsesAvailableHeightAndKeepsDraftsWhenSwitching() {
+        let app = launchShenlunFixture(sessionID: UUID().uuidString)
+        let paperTab = app.buttons["shenlun-entry-paper"]
+        XCTAssertTrue(paperTab.waitForExistence(timeout: 10))
+        paperTab.tap()
+        app.buttons["shenlun-add-practice"].tap()
+
+        let addMaterial = app.buttons["shenlun-paper-add-material"]
+        let newText = app.buttons["新增文字材料"].firstMatch
+        XCTAssertTrue(addMaterial.waitForExistence(timeout: 5))
+        addMaterial.tap()
+        XCTAssertTrue(newText.waitForExistence(timeout: 5))
+        newText.tap()
+
+        let first = app.textViews["shenlun-material-text-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(first.frame.height, 240)
+        first.tap()
+        first.typeText("First material")
+
+        addMaterial.tap()
+        XCTAssertTrue(newText.waitForExistence(timeout: 5))
+        newText.tap()
+        let second = app.textViews["shenlun-material-text-1"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+        second.typeText("Second material")
+
+        app.buttons["shenlun-paper-material-0"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "First material")
+        app.buttons["shenlun-paper-material-1"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(second.value as? String, "Second material")
+    }
+
+    @MainActor
     private func launchShenlunFixture(sessionID: String, openZoomMenu: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [ShenlunReaderUITestLaunchArgument.enabled,
