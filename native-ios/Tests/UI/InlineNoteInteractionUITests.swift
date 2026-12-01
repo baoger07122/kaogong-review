@@ -4,8 +4,8 @@ final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
     func testErrorDetailBackCancelsWhenDraggedOffAndReturnsOnTap() {
         continueAfterFailure = false
-        let app = openQuestionWithEmptyNote()
-        let back = app.buttons["library-error-detail-back"]
+        let app = openNewQuestion()
+        let back = app.buttons["library-error-detail-back"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -13,7 +13,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(back.exists)
 
         back.tap()
-        XCTAssertTrue(app.buttons["新增错题"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["library-add-record"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(back.exists)
     }
 
@@ -21,7 +21,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testOneCharacterDoneAndTopAlignedEditor() throws {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
-        let placeholder = app.staticTexts["点击添加错题笔记"]
+        let placeholder = emptyNoteButton(in: app)
         let firstLineY = placeholder.frame.minY
         placeholder.tap()
 
@@ -50,7 +50,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testTableArrowsKeepInputAndPlaceCaretAtEnd() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
-        app.staticTexts["点击添加错题笔记"].tap()
+        emptyNoteButton(in: app).tap()
 
         let insert = app.buttons["插入"].firstMatch
         XCTAssertTrue(insert.waitForExistence(timeout: 5))
@@ -83,7 +83,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testBackspaceExitsEmptyListWithoutRemovingPreviousParagraph() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
-        app.staticTexts["点击添加错题笔记"].tap()
+        emptyNoteButton(in: app).tap()
         let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.typeText("甲\n")
@@ -114,7 +114,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testFirstTextInNewNumberedListAndFollowingItemComesAfterMarker() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
-        app.staticTexts["点击添加错题笔记"].tap()
+        emptyNoteButton(in: app).tap()
         let note = app.textViews.firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.typeText("甲\n")
@@ -132,7 +132,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testSingleTapMovesNoteCaret() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
-        app.staticTexts["点击添加错题笔记"].tap()
+        emptyNoteButton(in: app).tap()
         let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.typeText("乙")
@@ -148,6 +148,24 @@ final class InlineNoteInteractionUITests: XCTestCase {
 
     @MainActor
     private func openQuestionWithEmptyNote() -> XCUIApplication {
+        let app = openNewQuestion()
+        let note = emptyNoteButton(in: app)
+        let scroll = app.scrollViews["library-record-detail-scroll"].firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 15), "错题详情的阅读区域未就绪")
+        for _ in 0..<3 {
+            if note.exists, note.isHittable { break }
+            scroll.swipeUp()
+        }
+        XCTAssertTrue(note.exists && note.isHittable, "已进入错题详情，但空笔记入口不可点")
+        return app
+    }
+
+    private func emptyNoteButton(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["library-inline-note-add"].firstMatch
+    }
+
+    @MainActor
+    private func openNewQuestion() -> XCUIApplication {
         let app = XCUIApplication()
         addTeardownBlock { app.terminate() }
         app.launch()
@@ -180,11 +198,15 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(question.waitForExistence(timeout: 30), "错题编辑题干未加载")
         question.tap()
         question.typeText("模拟排查题干")
-        let save = app.buttons["保存"]
+        let save = app.buttons["library-record-save"].firstMatch
         XCTAssertTrue(save.isEnabled)
         save.tap()
 
-        XCTAssertTrue(app.staticTexts["点击添加错题笔记"].waitForExistence(timeout: 10))
+        let detailBack = app.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 20), "保存后未进入错题详情")
+        let stem = app.descendants(matching: .any)
+            .matching(identifier: "library-record-detail-stem").firstMatch
+        XCTAssertTrue(stem.waitForExistence(timeout: 15), "保存后详情未加载题干")
         return app
     }
 

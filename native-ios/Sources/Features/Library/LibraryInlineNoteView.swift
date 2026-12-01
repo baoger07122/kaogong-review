@@ -1005,19 +1005,22 @@ struct LibraryInlineNoteView: View {
 
     @ViewBuilder private var noteDisplay: some View {
         if storedNote.isEmpty {
-            Text("点击添加错题笔记")
-                .font(AppTheme.noteBodyFont)
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, minHeight: noteCanvasMinimumHeight, alignment: .topLeading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    beginEditing(
-                        html: "",
-                        snapshot: NSAttributedString(string: "", attributes: [.font: UIFont.systemFont(ofSize: 16)]),
-                        selectionOffset: 0,
-                        sourceWidth: nil
-                    )
-                }
+            Button {
+                beginEditing(
+                    html: "",
+                    snapshot: NSAttributedString(string: "", attributes: [.font: UIFont.systemFont(ofSize: 16)]),
+                    selectionOffset: 0,
+                    sourceWidth: nil
+                )
+            } label: {
+                Text("点击添加错题笔记")
+                    .font(AppTheme.noteBodyFont)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: noteCanvasMinimumHeight, alignment: .topLeading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("library-inline-note-add")
         } else {
             if let currentPreparedNote {
                 NativeRichTextDisplay(

@@ -6,7 +6,9 @@ import XCTest
 @MainActor
 final class ExamReviewNoteTests: XCTestCase {
     func testLegacyNoteAndIndependentSavePreserveOtherPayloadFields() throws {
-        let (context, record) = try savedExam()
+        let (container, record) = try savedExam()
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
         let original = ExamReviewNote(in: try XCTUnwrap(record.jsonObject))
         XCTAssertEqual(original.summary, "保留原来的富文本")
         XCTAssertEqual(original.nextAction, "")
@@ -23,7 +25,9 @@ final class ExamReviewNoteTests: XCTestCase {
     }
 
     func testStaleDraftCannotReplaceNewerNotesAndScoreEditRetainsThem() throws {
-        let (context, record) = try savedExam()
+        let (container, record) = try savedExam()
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
         let scoreDraft = ExamDraft(record: record)
         let original = ExamReviewNote(in: try XCTUnwrap(record.jsonObject))
         let latest = ExamReviewNote(html: "<p>新备注</p>", nextAction: "重新安排限时")
@@ -39,7 +43,7 @@ final class ExamReviewNoteTests: XCTestCase {
         XCTAssertEqual(object["score"] as? Int, 70)
     }
 
-    private func savedExam() throws -> (ModelContext, StoredRecord) {
+    private func savedExam() throws -> (ModelContainer, StoredRecord) {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
         let context = container.mainContext
@@ -55,6 +59,6 @@ final class ExamReviewNoteTests: XCTestCase {
         let record = StoredRecord(collection: "exams", recordID: "exam-1", payload: payload)
         context.insert(record)
         try context.save()
-        return (context, record)
+        return (container, record)
     }
 }
