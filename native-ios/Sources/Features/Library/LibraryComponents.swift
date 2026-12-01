@@ -375,25 +375,14 @@ struct LibraryRecordCard: View {
     }
 }
 
-private struct LibraryErrorCardWidthPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
-    }
-}
-
 private struct LibraryErrorRecordCard: View {
+    static let contentPadding: CGFloat = 14
+
     let snapshot: LibraryRecordSnapshot
     let size: LibraryCardSize
+    let cardWidth: CGFloat
     let hidesQuantityTypeLabel: Bool
     let usesMemoryCardPresentation: Bool
-    @State private var cardWidth: CGFloat = 0
-
-    private var measuresImageWidth: Bool {
-        !usesMemoryCardPresentation && !snapshot.imageValues.isEmpty && snapshot.usesSingleCardImagePreview
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -412,24 +401,13 @@ private struct LibraryErrorRecordCard: View {
                 }
             }
         }
-        .padding(14)
+        .padding(Self.contentPadding)
         .frame(
-            maxWidth: .infinity,
+            minWidth: cardWidth,
+            maxWidth: cardWidth,
             minHeight: usesMemoryCardPresentation || !isDataAnalysisComposite ? 110 : 0,
             alignment: .leading
         )
-        .background {
-            if measuresImageWidth {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: LibraryErrorCardWidthPreferenceKey.self, value: proxy.size.width)
-                }
-            }
-        }
-        .onPreferenceChange(LibraryErrorCardWidthPreferenceKey.self) { width in
-            guard measuresImageWidth else { return }
-            guard width > 0, abs(width - cardWidth) > 0.5 else { return }
-            cardWidth = width
-        }
         .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -555,8 +533,7 @@ private struct LibraryErrorRecordCard: View {
                             cacheKey: snapshot.imageIdentities.indices.contains(index)
                                 ? snapshot.imageIdentities[index] : "\(snapshot.id)-legacy-\(index)",
                             maximumHeight: isGraphReasoning ? nil : size.imageMaximumHeight,
-                            availableWidth: usesSinglePreview && cardWidth > 0
-                                ? max(1, cardWidth - 28) : nil,
+                            availableWidth: usesSinglePreview ? max(1, cardWidth - 2 * Self.contentPadding) : nil,
                             widthFraction: usesSinglePreview && snapshot.imageWidthFractions.indices.contains(index)
                                 ? snapshot.imageWidthFractions[index] : 1
                         )
@@ -1219,6 +1196,7 @@ struct LibraryMasonryGrid: View {
     let records: [LibraryRecordSnapshot]
     let kind: LibraryContentKind
     let cardSize: LibraryCardSize
+    let availableWidth: CGFloat
     let partitionKey: String
     let onOpen: (LibraryRecordSnapshot) -> Void
     let onDelete: (LibraryRecordSnapshot) -> Void
@@ -1230,32 +1208,28 @@ struct LibraryMasonryGrid: View {
     @State private var lastColumnCount: Int?
     @State private var lastPartitionKey: String?
     @State private var lastReconciledRecordIDs: [String]?
-    @State private var availableWidth: CGFloat = 0
     @State private var lastAvailableWidth: CGFloat?
 
+    private let spacing: CGFloat = 12
+    private var columnCount: Int { max(1, cardSize.columnCount) }
+    private var columnWidth: CGFloat {
+        max(1, (availableWidth - CGFloat(columnCount - 1) * spacing) / CGFloat(columnCount))
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            ForEach(0..<max(1, cardSize.columnCount), id: \.self) { columnIndex in
-                LazyVStack(spacing: 12) {
+        HStack(alignment: .top, spacing: spacing) {
+            ForEach(0..<columnCount, id: \.self) { columnIndex in
+                LazyVStack(spacing: spacing) {
                     ForEach(columns[columnIndex]) { record in
                         cardLink(record)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(width: columnWidth, alignment: .top)
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: LibraryMasonryGridWidthPreferenceKey.self, value: proxy.size.width)
-            }
-        }
-        .onPreferenceChange(LibraryMasonryGridWidthPreferenceKey.self) { width in
-            guard width.isFinite, width > 0, abs(width - availableWidth) > 1 else { return }
-            availableWidth = width
-            reconcileColumns()
-        }
         .onAppear(perform: reconcileColumns)
+        .onChange(of: availableWidth) { _, _ in reconcileColumns() }
         .onChange(of: recordIDs) { _, _ in reconcileColumns() }
         .onChange(of: cardSize.columnCount) { _, _ in reconcileColumns() }
         .onChange(of: partitionKey) { _, _ in reconcileColumns() }
@@ -1279,6 +1253,7 @@ struct LibraryMasonryGrid: View {
                 LibraryErrorRecordCard(
                     snapshot: record,
                     size: cardSize,
+                    cardWidth: columnWidth,
                     hidesQuantityTypeLabel: hidesQuantityTypeLabel,
                     usesMemoryCardPresentation: usesMemoryCardPresentation
                 )
@@ -1294,7 +1269,7 @@ struct LibraryMasonryGrid: View {
     }
 
     private var columns: [[LibraryRecordSnapshot]] {
-        let count = max(1, cardSize.columnCount)
+        let count = columnCount
         var result = Array(repeating: [LibraryRecordSnapshot](), count: count)
         for record in records {
             let index = columnAssignments[record.id].flatMap { (0..<count).contains($0) ? $0 : nil } ?? 0
@@ -1306,7 +1281,7 @@ struct LibraryMasonryGrid: View {
     private var recordIDs: [String] { records.map(\.id) }
 
     private func reconcileColumns() {
-        let count = max(1, cardSize.columnCount)
+        let count = columnCount
         let currentIDs = recordIDs
         let widthChanged: Bool
         if let lastAvailableWidth {
@@ -1325,17 +1300,16 @@ struct LibraryMasonryGrid: View {
            currentIDs.starts(with: lastReconciledRecordIDs) {
             var heights = Array(repeating: CGFloat.zero, count: count)
             var columnCardCounts = Array(repeating: 0, count: count)
-            let columnWidth = max(1, (availableWidth - CGFloat(count - 1) * 12) / CGFloat(count))
             for record in records.prefix(lastReconciledRecordIDs.count) {
                 guard let column = columnAssignments[record.id], heights.indices.contains(column) else { continue }
-                if columnCardCounts[column] > 0 { heights[column] += 12 }
+                if columnCardCounts[column] > 0 { heights[column] += spacing }
                 heights[column] += estimatedHeight(of: record, availableWidth: columnWidth)
                 columnCardCounts[column] += 1
             }
             for record in records.dropFirst(lastReconciledRecordIDs.count) {
                 let shortestColumn = heights.indices.min { heights[$0] < heights[$1] } ?? 0
                 columnAssignments[record.id] = shortestColumn
-                if columnCardCounts[shortestColumn] > 0 { heights[shortestColumn] += 12 }
+                if columnCardCounts[shortestColumn] > 0 { heights[shortestColumn] += spacing }
                 heights[shortestColumn] += estimatedHeight(of: record, availableWidth: columnWidth)
                 columnCardCounts[shortestColumn] += 1
             }
@@ -1351,11 +1325,10 @@ struct LibraryMasonryGrid: View {
         if kind == .errors, count > 1, availableWidth > 0 {
             var heights = Array(repeating: CGFloat.zero, count: count)
             var columnCardCounts = Array(repeating: 0, count: count)
-            let columnWidth = max(1, (availableWidth - CGFloat(count - 1) * 12) / CGFloat(count))
             for record in records {
                 let shortestColumn = heights.indices.min { heights[$0] < heights[$1] } ?? 0
                 columnAssignments[record.id] = shortestColumn
-                if columnCardCounts[shortestColumn] > 0 { heights[shortestColumn] += 12 }
+                if columnCardCounts[shortestColumn] > 0 { heights[shortestColumn] += spacing }
                 heights[shortestColumn] += estimatedHeight(of: record, availableWidth: columnWidth)
                 columnCardCounts[shortestColumn] += 1
             }
@@ -1379,7 +1352,7 @@ struct LibraryMasonryGrid: View {
         let isLogicFill = SubjectModuleTitle.normalized(record.subject) == "言语理解"
             && SubjectModuleTitle.normalized(record.module) == "逻辑填空"
         let isAnalogyReasoning = record.record.subject == "判断推理" && record.record.module == "类比推理"
-        let contentWidth = max(1, availableWidth - 28)
+        let contentWidth = max(1, availableWidth - 2 * LibraryErrorRecordCard.contentPadding)
         let displayedTitle = isLogicFill ? LibraryLogicComparisonLayout.preview(record.title) : record.title
         let titleLineLimit = isLogicFill ? 4 : (isDataAnalysisComposite ? 2 : cardSize.questionLineLimit)
         let titleLines = estimatedLineCount(displayedTitle, width: contentWidth, fontSize: 14, limit: titleLineLimit)
@@ -1450,11 +1423,11 @@ struct LibraryMasonryGrid: View {
         }
 
         let contentHeight = sections.reduce(0, +) + CGFloat(max(0, sections.count - 1)) * 8
-        return max(110, contentHeight + 28) // content plus vertical card padding
+        return max(110, contentHeight + 2 * LibraryErrorRecordCard.contentPadding)
     }
 
     private func estimatedMemoryCardHeight(of record: LibraryRecordSnapshot, availableWidth: CGFloat) -> CGFloat {
-        let contentWidth = max(1, availableWidth - 28)
+        let contentWidth = max(1, availableWidth - 2 * LibraryErrorRecordCard.contentPadding)
         let imageCount = min(3, record.imageValues.count)
         var sections: [CGFloat] = []
         if imageCount > 0 {
@@ -1475,7 +1448,7 @@ struct LibraryMasonryGrid: View {
             sections.append(19)
         }
         let contentHeight = sections.reduce(0, +) + CGFloat(max(0, sections.count - 1)) * 8
-        return max(110, contentHeight + 28)
+        return max(110, contentHeight + 2 * LibraryErrorRecordCard.contentPadding)
     }
 
     private func estimatedLogicComparisonHeight(_ groups: [LogicComparisonDraft], width: CGFloat) -> CGFloat {
@@ -1602,11 +1575,6 @@ struct LibraryMasonryGrid: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
-}
-
-private struct LibraryMasonryGridWidthPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private struct LibraryCardPressStyle: ButtonStyle {

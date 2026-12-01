@@ -53,6 +53,8 @@ struct LibraryView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let navigationWidth = sidebarWidth(in: proxy.size.width)
+            let contentWidth = max(0, proxy.size.width - navigationWidth)
             HStack(spacing: 0) {
                 LibrarySidebar(
                     records: records,
@@ -61,8 +63,9 @@ struct LibraryView: View {
                     compact: usesCompactSidebar(in: proxy.size.width),
                     onScopeChanged: resetContextFilters
                 )
-                .frame(width: sidebarWidth(in: proxy.size.width))
-                content(availableWindowWidth: proxy.size.width)
+                .frame(width: navigationWidth)
+                content(availableWindowWidth: proxy.size.width, contentWidth: contentWidth)
+                    .frame(width: contentWidth)
             }
         }
         .background(AppTheme.groupedBackground)
@@ -429,7 +432,8 @@ struct LibraryView: View {
         }
     }
 
-    private func content(availableWindowWidth: CGFloat) -> some View {
+    private func content(availableWindowWidth: CGFloat, contentWidth: CGFloat) -> some View {
+        let listHorizontalPadding: CGFloat = 14
         let scopedRecords = sortedScopedRecords
         let tagFilteredRecords: [StoredRecord]
         if kind == .words {
@@ -519,6 +523,7 @@ struct LibraryView: View {
                             records: visibleRecords,
                             kind: kind,
                             cardSize: cardSize,
+                            availableWidth: max(0, contentWidth - 2 * listHorizontalPadding),
                             partitionKey: "\(kind.collection)|\(scope.subject ?? "")|\(scope.module ?? "")|\(scope.reviewSource.rawValue)|\(includesMasteredErrors)|\(selectedTag)|\(knowledgePointFilterCacheKey)|\(mistakeTagFilterCacheKey)|\(selectedQuantityType)|\(selectedErrorType)|\(searchText)|tag-display-\(tagDisplayPreferences.revision)|graph-mode-\(isGraphReasoningContext ? selectedGraphDisplayMode : "none")",
                             onOpen: { open($0) },
                             onDelete: { deleteTarget = LibraryDeleteTarget(kind: kind, recordID: $0.record.recordID) },
@@ -543,7 +548,7 @@ struct LibraryView: View {
                         .buttonStyle(NativeSecondaryButtonStyle())
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, listHorizontalPadding)
                 .padding(.top, typeFilterStartsImmediately ? 2 : 14)
                 .padding(.bottom, 14)
             }
