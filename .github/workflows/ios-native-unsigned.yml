@@ -613,7 +613,10 @@ jobs:
         timeout-minutes: 12
         shell: bash
         run: |
-          xcrun simctl boot "$SIMULATOR_ID" || true
+          # Reset the ephemeral simulator after prior test groups. The previous
+          # Shenlun UI run failed before test setup while waiting for AX loaded.
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+          xcrun simctl boot "$SIMULATOR_ID"
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
           RESULT_PATH=build/ShenlunReaderInteraction.xcresult
           if ! xcodebuild test-without-building \
@@ -625,6 +628,8 @@ jobs:
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testPinchZoomKeepsAnnotationCanvasAlignedWithPaper \
             -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testAnswerAndReviewTabsSaveTheirOwnFields \
+            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testRequirementsDrawingRestoresAfterLeavingPractice \
+            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testDraftDoubtCanBeEditedAndDeletionRenumbersRemainingDoubt \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1
