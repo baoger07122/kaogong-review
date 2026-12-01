@@ -908,7 +908,7 @@ struct LibraryDoodleOverlay: View {
     }
 
     private var toolbar: some View {
-        NativePencilDrawingToolbar(
+        NativePencilDrawingToolbar<EmptyView>(
             controller: controller,
             toolsEnabled: session.isCanvasActivationReady,
             isClosing: session.isDismissing,
