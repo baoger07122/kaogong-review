@@ -171,7 +171,7 @@ struct KnowledgePointManagerView: View {
     private func modules(for subject: SubjectDefinition) -> [String] {
         guard subject.name == "数量关系" else { return subject.modules }
         let types = QuantityQuestionTypeRepository.types(records: records)
-        return kind == .errorCause ? [TagLibraryRepository.sharedQuantityCauseModule] + types : types
+        return kind == .errorCause ? [TagLibraryRepository.sharedQuantityCauseModule] + types : types + [""]
     }
 
     private var tagDisplayScope: LibraryTagDisplayScope? {
@@ -589,7 +589,8 @@ struct KnowledgePointManagerView: View {
     }
 
     private func moduleDisplayName(_ module: String) -> String {
-        module == TagLibraryRepository.sharedQuantityCauseModule
+        if subject.name == "数量关系", module.isEmpty { return "未分类" }
+        return module == TagLibraryRepository.sharedQuantityCauseModule
             ? "通用" : SubjectDefinition.moduleTitle(module, subject: subject.name)
     }
 

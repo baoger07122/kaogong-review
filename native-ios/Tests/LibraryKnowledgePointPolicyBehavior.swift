@@ -3,6 +3,14 @@ import Foundation
 @main
 enum LibraryKnowledgePointPolicyBehavior {
     static func main() {
+        let searchableTags = ["甲123", "1234", "12345", "比例", "123", "ABC"]
+        precondition(LibraryTagPickerSearch.matches(" 123 ", in: searchableTags) == ["123", "1234", "12345", "甲123"])
+        precondition(LibraryTagPickerSearch.matches("123", in: ["1234"]).first == "1234")
+        precondition(LibraryTagPickerSearch.exactMatch("123", in: ["1234"]) == nil)
+        precondition(LibraryTagPickerSearch.exactMatch(" abc ", in: searchableTags) == "ABC")
+        precondition(LibraryTagPickerSearch.matches("全新标签", in: searchableTags).isEmpty)
+        precondition(LibraryTagPickerSearch.matches(" ", in: searchableTags).isEmpty)
+
         let groupA = LibraryKnowledgePointGroup(id: "a", name: "排列", memberNames: ["相邻捆绑", "环形排列"])
         let groupB = LibraryKnowledgePointGroup(id: "b", name: "组合", memberNames: ["隔板法"])
         let groups = [groupA, groupB]

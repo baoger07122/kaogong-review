@@ -1,5 +1,31 @@
 import Foundation
 
+enum LibraryTagPickerSearch {
+    static func exactMatch(_ query: String, in names: [String]) -> String? {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        return names.first { $0.compare(query, options: .caseInsensitive) == .orderedSame }
+    }
+
+    static func matches(_ query: String, in names: [String]) -> [String] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        var exact: [String] = []
+        var prefixes: [String] = []
+        var other: [String] = []
+        for name in names {
+            if name.compare(query, options: .caseInsensitive) == .orderedSame {
+                exact.append(name)
+            } else if name.range(of: query, options: [.anchored, .caseInsensitive]) != nil {
+                prefixes.append(name)
+            } else if name.localizedCaseInsensitiveContains(query) {
+                other.append(name)
+            }
+        }
+        return exact + prefixes + other
+    }
+}
+
 struct LibraryKnowledgePointGroup: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var name: String

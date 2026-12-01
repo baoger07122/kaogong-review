@@ -798,6 +798,13 @@ struct QuantityKnowledgePointSelectionDialog: View {
         LibraryKnowledgePointGroupRepository.groups(subject: "数量关系", module: activeType, records: records)
     }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searchableNames: [String] {
+        selected.reduce(into: names) { values, reference in
+            if (reference.module ?? currentType) == activeType, !values.contains(reference.name) {
+                values.append(reference.name)
+            }
+        }
+    }
 
     var body: some View {
         NativeEditorDialog(
@@ -816,7 +823,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(showsCrossType ? "跨题型 · \(activeType)" : "当前题型 · \(currentType)")
+                    Text(showsCrossType ? "跨题型 · \(typeTitle(activeType))" : "当前题型 · \(typeTitle(currentType))")
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
                     Button(showsCrossType ? "返回当前题型" : "＋ 跨题型选择") {
@@ -852,9 +859,9 @@ struct QuantityKnowledgePointSelectionDialog: View {
                         placeholder: "搜索或新增考点",
                         onRemove: { reference in selected.removeAll { $0 == reference } },
                         accessibilityTitle: { reference in
-                            "题型 \(reference.module ?? "旧题型") · 考点 \(reference.name)"
+                            "题型 \(typeTitle(reference.module ?? currentType)) · 考点 \(reference.name)"
                         },
-                        onSubmit: beginAddTag,
+                        onSubmit: submitSearch,
                         canManage: { reference in
                             TagLibraryRepository.tags(kind: .knowledgePoint, module: reference.module ?? currentType, records: records)
                                 .contains(reference.name)
@@ -862,9 +869,13 @@ struct QuantityKnowledgePointSelectionDialog: View {
                         onRename: beginRename,
                         onDelete: beginDelete
                     )
-                    Button("新增", action: beginAddTag)
-                        .font(.system(size: 12, weight: .semibold))
-                        .disabled(query.isEmpty || activeType.isEmpty || names.contains(query))
+                    let exactMatch = LibraryTagPickerSearch.exactMatch(query, in: searchableNames)
+                    Button(exactMatch == nil ? "新增" : "选中") {
+                        if let exactMatch { selectSearchResult(exactMatch) }
+                        else { beginAddTag() }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .disabled(query.isEmpty)
                 }
 
                 LibraryKnowledgePointGroupBar(groups: groups, selectedID: selectedGroupID, includesGeneral: true) {
@@ -888,7 +899,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
         .onAppear {
             selected = selectionReferences?.wrappedValue
                 ?? (selectionValues?.wrappedValue ?? parseSelection(selection)).map {
-                    LibraryKnowledgePointReference(module: currentType, name: $0)
+                    LibraryKnowledgePointReference(module: currentType.isEmpty ? nil : currentType, name: $0)
                 }
             browsingType = currentType
             selectedGroupID = nil
@@ -957,26 +968,37 @@ struct QuantityKnowledgePointSelectionDialog: View {
         else { selected.append(reference) }
     }
 
+    private func typeTitle(_ type: String) -> String {
+        type.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : type
+    }
+
+    private func tagReference(for name: String) -> LibraryKnowledgePointReference {
+        selected.first { ($0.module ?? currentType) == activeType && $0.name == name }
+            ?? LibraryKnowledgePointReference(module: activeType.isEmpty ? nil : activeType, name: name)
+    }
+
     @ViewBuilder
     private var groupedTagContents: some View {
-        let visibleNames = LibraryKnowledgePointGroupRepository.names(
-            in: selectedGroupID, allNames: names, subject: "数量关系", module: activeType,
-            records: records, matching: query
-        )
+        let visibleNames = query.isEmpty
+            ? LibraryKnowledgePointGroupRepository.names(
+                in: selectedGroupID, allNames: names, subject: "数量关系", module: activeType, records: records
+            )
+            : LibraryTagPickerSearch.matches(query, in: searchableNames)
         if visibleNames.isEmpty {
             knowledgePointEmptyState(query: query, names: names)
         } else {
-            tagCollection(visibleNames, groupID: selectedGroupID)
+            tagCollection(visibleNames, groupID: query.isEmpty ? selectedGroupID : nil)
         }
     }
 
     private func tagCollection(_ values: [String], groupID: String?) -> some View {
         let items = values.map { name in
-            let reference = LibraryKnowledgePointReference(module: activeType, name: name)
+            let reference = tagReference(for: name)
             return LibraryKnowledgePointTagItem(
                 reference: reference,
                 title: name,
-                isSelected: selected.contains(reference)
+                isSelected: selected.contains(reference),
+                allowsManagement: names.contains(name)
             )
         }
         return LibraryKnowledgePointTagCollection(
@@ -1037,9 +1059,24 @@ struct QuantityKnowledgePointSelectionDialog: View {
         return current + selected.filter { $0.module != activeType || !currentNames.contains($0.name) }
     }
 
+    private func submitSearch() {
+        if let match = LibraryTagPickerSearch.matches(query, in: searchableNames).first {
+            selectSearchResult(match)
+        } else {
+            beginAddTag()
+        }
+    }
+
+    private func selectSearchResult(_ name: String) {
+        let reference = tagReference(for: name)
+        if !selected.contains(reference) { selected.append(reference) }
+        search = ""
+        message = nil
+    }
+
     private func beginAddTag() {
         let value = query
-        guard !value.isEmpty, !activeType.isEmpty, !names.contains(value) else { return }
+        guard !value.isEmpty, LibraryTagPickerSearch.exactMatch(value, in: searchableNames) == nil else { return }
         guard selectedGroupID == nil || groups.contains(where: { $0.id == selectedGroupID }) else {
             message = "目标分组已变化，请重新选择。"
             return
@@ -1049,10 +1086,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
                 value, kind: .knowledgePoint, module: activeType, records: records,
                 context: modelContext, knowledgePointGroupID: selectedGroupID, subject: "数量关系"
             )
-            let reference = LibraryKnowledgePointReference(module: activeType, name: value)
-            if !selected.contains(reference) { selected.append(reference) }
-            search = ""
-            message = nil
+            selectSearchResult(value)
         } catch {
             message = "考点保存失败，请重试。"
         }
@@ -1091,7 +1125,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
     private func updateReferences(module: String, oldName: String, newName: String?) {
         let bound = selectionReferences?.wrappedValue
             ?? (selectionValues?.wrappedValue ?? parseSelection(selection)).map {
-                LibraryKnowledgePointReference(module: currentType, name: $0)
+                LibraryKnowledgePointReference(module: currentType.isEmpty ? nil : currentType, name: $0)
             }
         func updating(_ references: [LibraryKnowledgePointReference]) -> [LibraryKnowledgePointReference] {
             updateManagedTagReferences(
@@ -1141,14 +1175,21 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         tagKind.groupCategory ?? .knowledgePoint
     }
     private var isQuantityScope: Bool { subject == "数量关系" }
+    private var currentCatalogModule: String {
+        let module = currentModule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard module.isEmpty, !isQuantityScope else { return module }
+        return SubjectDefinition.all.first(where: { $0.name == subject })?.modules.first ?? subject
+    }
+
     private var activeModule: String {
-        if isQuantityScope { return activeTypeID ?? currentModule }
+        if isQuantityScope { return activeTypeID ?? currentCatalogModule }
         if subject == SubjectDefinition.dataAnalysisSubject, let activeTypeID,
-           let catalogModule = types.first(where: { $0.id == activeTypeID })?.module {
+           let catalogModule = types.first(where: { $0.id == activeTypeID })?.module, !catalogModule.isEmpty {
             return catalogModule
         }
-        return currentModule
+        return currentCatalogModule
     }
+    private var canAddInScope: Bool { isQuantityScope || !activeModule.isEmpty }
     private var activeCatalogTypeID: String? { isQuantityScope ? nil : activeTypeID }
     private var isLegacyScope: Bool { !isQuantityScope && activeTypeID == nil }
     private var deletedTypeLabel: String { "\(typeLabel)已删除" }
@@ -1162,7 +1203,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         }
         guard let typeSubject = LibraryErrorTypeSubject(rawValue: subject) else { return [] }
         let entries = LibraryErrorTypeRepository.types(for: typeSubject, records: records)
-        return typeSubject == .dataAnalysis ? entries : entries.filter { $0.isAvailable(in: currentModule) }
+        return typeSubject == .dataAnalysis ? entries : entries.filter { $0.isAvailable(in: currentCatalogModule) }
     }
     private var activeTypeID: String? {
         guard !browsingTypeSelection.isEmpty, browsingTypeSelection != Self.legacyTypeSelection else { return nil }
@@ -1173,7 +1214,10 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         return types.first(where: { $0.id == activeTypeID })?.name ?? deletedTypeLabel
     }
     private var currentTypeTitle: String {
-        if isQuantityScope { return "当前题型 · \(currentModule)" }
+        if isQuantityScope {
+            let title = currentModule.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : currentModule
+            return "当前题型 · \(title)"
+        }
         guard let currentTypeID else {
             return tagKind == .mistakeTag ? "当前\(typeLabel) · 未分类" : "\(typeLabel)未设置"
         }
@@ -1201,27 +1245,11 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         )
     }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var filteredNames: [String] {
-        guard !isLegacyScope else { return [] }
-        var values = names
-        for reference in selected where reference.module == activeModule
-            && reference.typeID == activeCatalogTypeID && !values.contains(reference.name) {
-            values.append(reference.name)
-        }
-        return values.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
-    }
-    private var legacyNames: [String] {
-        guard isLegacyScope else { return [] }
-        let selectedNames = selected.compactMap { reference -> String? in
-            guard (reference.module ?? currentModule) == activeModule, reference.typeID == nil else { return nil }
-            return reference.name
-        }
-        let available = activeTypeID == nil
-            ? names
-            : selectedNames
-        return available.reduce(into: []) { values, name in
-            if !values.contains(name), query.isEmpty || name.localizedCaseInsensitiveContains(query) {
-                values.append(name)
+    private var searchableNames: [String] {
+        selected.reduce(into: names) { values, reference in
+            if (reference.module ?? currentCatalogModule) == activeModule,
+               reference.typeID == activeCatalogTypeID, !values.contains(reference.name) {
+                values.append(reference.name)
             }
         }
     }
@@ -1232,9 +1260,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         )
     }
     private var browsableTypes: [LibraryErrorType] {
-        let currentScopeID = isQuantityScope ? currentModule : currentTypeID
         return types.filter { showsCrossType ? $0.id != currentScopeID : $0.id == currentScopeID }
     }
+    private var currentScopeID: String? { isQuantityScope ? currentModule : currentTypeID }
 
     var body: some View {
         NativeEditorDialog(
@@ -1253,7 +1281,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                          : currentTypeTitle)
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    if showsCrossType || currentTypeID == nil || types.contains(where: { $0.id != currentTypeID }) {
+                    if showsCrossType || types.contains(where: { $0.id != currentScopeID }) {
                         Button(showsCrossType
                                ? (currentTypeID == nil
                                   ? (isQuantityScope ? "返回当前题型" : (tagKind == .mistakeTag ? "返回未分类" : "返回旧考点"))
@@ -1263,10 +1291,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                                   : "＋ 跨\(typeLabel)选择")) {
                         if showsCrossType {
                             showsCrossType = false
-                            browsingTypeSelection = currentTypeID ?? (isQuantityScope ? currentModule : Self.legacyTypeSelection)
+                            browsingTypeSelection = currentScopeID ?? Self.legacyTypeSelection
                         } else {
                             showsCrossType = true
-                            let currentScopeID = isQuantityScope ? currentModule : currentTypeID
                             browsingTypeSelection = types.first(where: { $0.id != currentScopeID })?.id
                                 ?? types.first?.id
                                 ?? Self.legacyTypeSelection
@@ -1297,42 +1324,12 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                         }
                     }
                     if types.isEmpty {
-                        Text("暂无\(typeLabel)，请先前往设置 → \(LibraryErrorTypeSubject(rawValue: subject)?.managementTitle ?? subject + typeLabel + "管理")中创建。")
+                        Text("暂无可切换的\(typeLabel)。")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
 
-                HStack(spacing: 8) {
-                    LibrarySelectedTagSearchInput(
-                        text: $search,
-                        references: selected,
-                        placeholder: "搜索或新增\(tagKind.rawValue)",
-                        onRemove: { reference in selected.removeAll { $0 == reference } },
-                        accessibilityTitle: selectedAccessibilityTitle,
-                        onSubmit: beginAddTag,
-                        canManage: { reference in
-                            catalogNames(module: reference.module ?? currentModule, typeID: reference.typeID).contains(reference.name)
-                        },
-                        onRename: beginRename,
-                        onDelete: beginDelete
-                    )
-                    Button("新增", action: beginAddTag)
-                        .font(.system(size: 12, weight: .semibold))
-                        .disabled(query.isEmpty || names.contains(query) || activeModule.isEmpty)
-                        .popover(item: $addDestinationTarget, arrowEdge: .top) { target in
-                            LibraryKnowledgePointAddDestinationPopover(
-                                target: target,
-                                groups: LibraryKnowledgePointGroupRepository.groups(
-                                    subject: target.subject, module: target.module,
-                                    typeID: target.typeID,
-                                    category: target.kind.groupCategory ?? .knowledgePoint, records: records
-                                ),
-                                onCreate: { groupID in createKnowledgePoint(target, groupID: groupID) },
-                                onCancel: { addDestinationTarget = nil }
-                            )
-                            .presentationCompactAdaptation(.popover)
-                        }
-                }
+                searchBar
 
                 if tagKind == .knowledgePoint || !groups.isEmpty {
                     LibraryKnowledgePointGroupBar(
@@ -1343,7 +1340,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                     }
                 }
                 ScrollView {
-                    if tagKind == .knowledgePoint {
+                    if !query.isEmpty {
+                        searchResults
+                    } else if tagKind == .knowledgePoint {
                         knowledgePointTagContents
                     } else {
                         mistakeTagContents
@@ -1363,13 +1362,13 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             .frame(maxHeight: .infinity)
         }
         .onAppear {
-            let available = Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: currentModule, records: records))
+            let available = Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: currentCatalogModule, records: records))
             selected = LibraryKnowledgePointReferencePolicy.resolvingLocalReferences(
                 selection,
-                currentModule: currentModule,
+                currentModule: currentCatalogModule,
                 availableNames: available
             )
-            browsingTypeSelection = currentTypeID ?? (isQuantityScope ? currentModule : Self.legacyTypeSelection)
+            browsingTypeSelection = currentScopeID ?? Self.legacyTypeSelection
             selectedGroupID = tagKind == .knowledgePoint ? nil : groups.first?.id
         }
         .onChange(of: browsingTypeSelection) { _, _ in selectedGroupID = tagKind == .knowledgePoint ? nil : groups.first?.id }
@@ -1395,12 +1394,60 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         } message: { Text("将从\(tagKind.rawValue)库移除此标签，并解除错题上的关联。") }
     }
 
+    private var searchBar: some View {
+        let exactMatch = LibraryTagPickerSearch.exactMatch(query, in: searchableNames)
+        return HStack(spacing: 8) {
+            LibrarySelectedTagSearchInput(
+                text: $search,
+                references: selected,
+                placeholder: "搜索或新增\(tagKind.rawValue)",
+                onRemove: { reference in selected.removeAll { $0 == reference } },
+                accessibilityTitle: selectedAccessibilityTitle,
+                onSubmit: submitSearch,
+                canManage: { reference in
+                    catalogNames(module: reference.module ?? currentCatalogModule, typeID: reference.typeID).contains(reference.name)
+                },
+                onRename: beginRename,
+                onDelete: beginDelete
+            )
+            Button(exactMatch == nil ? "新增" : "选中") {
+                if let exactMatch { selectSearchResult(exactMatch) }
+                else { beginAddTag(asksForDestination: true) }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .disabled(query.isEmpty || (exactMatch == nil && !canAddInScope))
+            .popover(item: $addDestinationTarget, arrowEdge: .top) { target in
+                LibraryKnowledgePointAddDestinationPopover(
+                    target: target,
+                    groups: LibraryKnowledgePointGroupRepository.groups(
+                        subject: target.subject, module: target.module, typeID: target.typeID,
+                        category: target.kind.groupCategory ?? .knowledgePoint, records: records
+                    ),
+                    onCreate: { groupID in createKnowledgePoint(target, groupID: groupID) },
+                    onCancel: { addDestinationTarget = nil }
+                )
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        let matches = LibraryTagPickerSearch.matches(query, in: searchableNames)
+        if matches.isEmpty {
+            Text("没有匹配的\(tagKind.rawValue)").font(.system(size: 12)).foregroundStyle(.secondary)
+        } else {
+            tagCollection(matches, groupID: nil, typeID: activeCatalogTypeID)
+        }
+    }
+
     private func selectedAccessibilityTitle(for reference: LibraryKnowledgePointReference) -> String {
         if isQuantityScope {
-            return "题型 \(reference.module ?? currentModule) · \(tagKind.rawValue) \(reference.name)"
+            let module = reference.module ?? currentModule
+            let title = module.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : module
+            return "题型 \(title) · \(tagKind.rawValue) \(reference.name)"
         }
         if subject != SubjectDefinition.dataAnalysisSubject,
-           let sourceModule = reference.module, sourceModule != currentModule {
+           let sourceModule = reference.module, sourceModule != currentCatalogModule {
             let origin: String
             if let typeID = reference.typeID {
                 let sourceTypes = LibraryErrorTypeSubject(rawValue: subject).map {
@@ -1423,9 +1470,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     private func tagCollection(_ values: [String], groupID: String?, typeID: String?) -> some View {
         let libraryNames = catalogNames(module: activeModule, typeID: typeID)
         let items = values.map { name in
-            let reference = selected.first(where: {
-                $0.name == name && $0.typeID == typeID && ($0.module ?? currentModule) == activeModule
-            }) ?? LibraryKnowledgePointReference(module: activeModule, typeID: typeID, name: name)
+            let reference = tagReference(for: name, typeID: typeID)
             return LibraryKnowledgePointTagItem(
                 reference: reference,
                 title: name,
@@ -1495,7 +1540,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         let scopeNames = names
         let visibleNames = LibraryKnowledgePointGroupRepository.names(
             in: selectedGroupID, allNames: scopeNames, subject: subject,
-            module: activeModule, typeID: activeCatalogTypeID, records: records, matching: query
+            module: activeModule, typeID: activeCatalogTypeID, records: records
         )
         if visibleNames.isEmpty {
             knowledgePointEmptyState(query: query, names: scopeNames)
@@ -1504,10 +1549,12 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         }
     }
 
-    private var mistakeTagContents: some View {
+    @ViewBuilder private var mistakeTagContents: some View {
+        let filteredNames = isLegacyScope ? [] : searchableNames
+        let legacyNames = isLegacyScope ? searchableNames : []
         VStack(alignment: .leading, spacing: 10) {
             if !filteredNames.isEmpty {
-                if !query.isEmpty || groups.isEmpty {
+                if groups.isEmpty {
                     tagCollection(filteredNames, groupID: selectedGroupID, typeID: activeCatalogTypeID)
                 } else {
                     let groupNames = LibraryKnowledgePointGroupRepository.names(
@@ -1541,16 +1588,16 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                 Text(tagKind == .mistakeTag ? "未分类" : "旧考点")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                legacyTagContents
+                legacyTagContents(legacyNames)
             }
         }
     }
 
     @ViewBuilder
-    private var legacyTagContents: some View {
+    private func legacyTagContents(_ legacyNames: [String]) -> some View {
         if activeTypeID == nil, !groups.isEmpty {
             let groupedNames = LibraryKnowledgePointGroupRepository.names(
-                in: selectedGroupID, allNames: legacyNames, subject: subject, module: currentModule,
+                in: selectedGroupID, allNames: legacyNames, subject: subject, module: activeModule,
                 category: groupCategory, records: records
             )
             if groupedNames.isEmpty {
@@ -1559,7 +1606,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                 tagCollection(groupedNames, groupID: selectedGroupID, typeID: nil)
             }
             let ungrouped = LibraryKnowledgePointGroupRepository.names(
-                in: nil, allNames: legacyNames, subject: subject, module: currentModule,
+                in: nil, allNames: legacyNames, subject: subject, module: activeModule,
                 category: groupCategory, records: records
             )
             if !ungrouped.isEmpty {
@@ -1568,7 +1615,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             }
         } else {
             tagCollection(legacyNames, groupID: nil, typeID: nil)
-                .id("verbal-legacy-picker|\(currentModule)")
+                .id("verbal-legacy-picker|\(activeModule)")
         }
     }
 
@@ -1605,17 +1652,40 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         onClose()
     }
 
-    private func beginAddTag() {
-        guard !query.isEmpty, !activeModule.isEmpty, !names.contains(query) else { return }
+    private func tagReference(for name: String, typeID: String?) -> LibraryKnowledgePointReference {
+        selected.first {
+            $0.name == name && $0.typeID == typeID && ($0.module ?? currentCatalogModule) == activeModule
+        } ?? LibraryKnowledgePointReference(module: activeModule.isEmpty ? nil : activeModule, typeID: typeID, name: name)
+    }
+
+    private func submitSearch() {
+        if let match = LibraryTagPickerSearch.matches(query, in: searchableNames).first {
+            selectSearchResult(match)
+        } else {
+            beginAddTag(asksForDestination: false)
+        }
+    }
+
+    private func selectSearchResult(_ name: String) {
+        let reference = tagReference(for: name, typeID: activeCatalogTypeID)
+        if !selected.contains(reference) { selected.append(reference) }
+        search = ""
+        message = nil
+    }
+
+    private func beginAddTag(asksForDestination: Bool) {
+        guard !query.isEmpty, LibraryTagPickerSearch.exactMatch(query, in: searchableNames) == nil else { return }
+        guard canAddInScope else {
+            message = "请先选择科目。"
+            return
+        }
         let target = LibraryKnowledgePointAddTarget(
             name: query, subject: subject, module: activeModule, typeID: activeCatalogTypeID, kind: tagKind
         )
-        if tagKind == .knowledgePoint {
-            message = createKnowledgePoint(target, groupID: selectedGroupID)
-        } else if groups.isEmpty {
-            if let error = createKnowledgePoint(target, groupID: nil) { message = error }
-        } else {
+        if tagKind == .mistakeTag, asksForDestination, !groups.isEmpty {
             addDestinationTarget = target
+        } else {
+            message = createKnowledgePoint(target, groupID: selectedGroupID)
         }
     }
 
@@ -1639,7 +1709,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         } else {
             targetNames = TagLibraryRepository.tags(kind: .knowledgePoint, module: target.module, records: records)
         }
-        guard !target.name.isEmpty, !targetNames.contains(target.name) else { return "该来源中已有同名\(target.kind.rawValue)。" }
+        guard !target.name.isEmpty, LibraryTagPickerSearch.exactMatch(target.name, in: targetNames) == nil else {
+            return "该来源中已有同名\(target.kind.rawValue)。"
+        }
         do {
             if target.kind == .mistakeTag {
                 try LibraryMistakeTagRepository.add(
@@ -1657,9 +1729,12 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                     context: modelContext, knowledgePointGroupID: groupID, subject: target.subject
                 )
             }
-            let reference = LibraryKnowledgePointReference(module: target.module, typeID: target.typeID, name: target.name)
+            let reference = LibraryKnowledgePointReference(
+                module: target.module.isEmpty ? nil : target.module, typeID: target.typeID, name: target.name
+            )
             if !selected.contains(reference) { selected.append(reference) }
             search = ""
+            message = nil
             return nil
         } catch {
             return "\(target.kind.rawValue)保存失败，请重试。"
@@ -1670,7 +1745,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         guard let old = renaming else { return }
         let target = managingReference ?? LibraryKnowledgePointReference(module: activeModule, typeID: activeCatalogTypeID, name: old)
         let value = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetModule = target.module ?? currentModule
+        let targetModule = target.module ?? currentCatalogModule
         let targetNames = catalogNames(module: targetModule, typeID: target.typeID)
         guard !value.isEmpty, value != old, !targetNames.contains(value) else {
             message = "名称不能为空或与同来源的\(tagKind.rawValue)重复"
@@ -1703,21 +1778,22 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     private func deleteTag() {
         guard let name = deleting else { return }
         let target = managingReference ?? LibraryKnowledgePointReference(module: activeModule, typeID: activeCatalogTypeID, name: name)
+        let targetModule = target.module ?? currentCatalogModule
         do {
             let result: LibraryTagMutationResult
             if tagKind == .mistakeTag {
                 result = try LibraryMistakeTagRepository.delete(
-                    name, subject: subject, module: target.module ?? currentModule,
+                    name, subject: subject, module: targetModule,
                     typeID: target.typeID, records: records, context: modelContext
                 )
             } else if let typeID = target.typeID {
                 result = try VerbalReasoningKnowledgePointRepository.delete(
-                    name, module: target.module ?? currentModule, typeID: typeID, records: records, context: modelContext,
+                    name, module: targetModule, typeID: typeID, records: records, context: modelContext,
                     subject: subject
                 )
             } else {
                 result = try TagLibraryRepository.delete(
-                    name, kind: .knowledgePoint, module: target.module ?? currentModule, subject: subject, records: records, context: modelContext
+                    name, kind: .knowledgePoint, module: targetModule, subject: subject, records: records, context: modelContext
                 )
             }
             onTagMutation?(result)
@@ -1730,7 +1806,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     private func updateReferences(for target: LibraryKnowledgePointReference, newName: String?) {
         func updating(_ references: [LibraryKnowledgePointReference]) -> [LibraryKnowledgePointReference] {
             updateManagedTagReferences(
-                references, currentModule: currentModule, module: target.module ?? currentModule,
+                references, currentModule: currentCatalogModule, module: target.module ?? currentCatalogModule,
                 typeID: target.typeID, oldName: target.name, newName: newName
             )
         }
@@ -1753,7 +1829,7 @@ private func updateManagedTagReferences(
     LibraryKnowledgePointReferencePolicy.uniqueReferences(references.compactMap { reference in
         guard (reference.module ?? currentModule) == module,
               reference.typeID == typeID, reference.name == oldName else { return reference }
-        return newName.map { LibraryKnowledgePointReference(module: module, typeID: typeID, name: $0) }
+        return newName.map { LibraryKnowledgePointReference(module: module.isEmpty ? nil : module, typeID: typeID, name: $0) }
     })
 }
 

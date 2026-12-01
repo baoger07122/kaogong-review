@@ -371,16 +371,19 @@ enum TagLibraryRepository {
                 && record.collection == "errors"
                 && objectSubject == "言语理解"
                 && subject == "言语理解"
+            let recordModule = record.module ?? (record.indexObject?["module"] as? String) ?? ""
             let matchesModule = record.module == module
+                || (kind == .knowledgePoint && recordModule == module)
                 || (kind == .errorCause && module == sharedQuantityCauseModule && objectSubject == "数量关系")
-            let hasSourceReference = isVerbalErrorKnowledgePoint
+            let hasSourceReference = kind == .knowledgePoint
+                && record.collection == "errors"
+                && (isVerbalErrorKnowledgePoint || recordModule.isEmpty)
                 && (record.jsonObject?["knowledgePointRefs"] as? [[String: Any]] ?? []).contains {
-                    ($0["module"] as? String) == module
+                    ($0["module"] as? String ?? "") == module
                         && ($0["typeID"] as? String) == typeID
                         && ($0["name"] as? String) == oldName
                 }
-            guard matchesSubject,
-                  isVerbalErrorKnowledgePoint ? (matchesModule || hasSourceReference) : matchesModule else { continue }
+            guard matchesSubject, matchesModule || hasSourceReference else { continue }
             guard var object = record.jsonObject else { continue }
             var changed = false
             if kind == .knowledgePoint {
@@ -416,11 +419,11 @@ enum TagLibraryRepository {
                 } else {
                     let references = LibraryKnowledgePointReferencePolicy.references(from: object, knownNames: knownNames)
                     let legacyDisplayValue = object["knowledgePoint"] as? String
-                    let updatedLegacyDisplayValue = legacyDisplayValue.flatMap {
+                    let updatedLegacyDisplayValue = (matchesModule ? legacyDisplayValue : nil).flatMap {
                         replacing(oldName, with: newName, in: $0, separator: "、")
                     }
                     let scopedReferences = references.map { reference in
-                        reference.module == nil && reference.typeID == nil && reference.name == oldName
+                        matchesModule && reference.module == nil && reference.typeID == nil && reference.name == oldName
                             ? LibraryKnowledgePointReference(module: module, name: reference.name)
                             : reference
                     }
@@ -434,9 +437,9 @@ enum TagLibraryRepository {
                         let names = LibraryKnowledgePointReferencePolicy.displayNames(from: unique)
                         object["knowledgePointRefs"] = unique.map(\.jsonValue)
                         object["knowledgePoints"] = names
-                        object["knowledgePoint"] = updatedLegacyDisplayValue
-                            ?? legacyDisplayValue
-                            ?? names.joined(separator: "、")
+                        object["knowledgePoint"] = matchesModule
+                            ? updatedLegacyDisplayValue ?? legacyDisplayValue ?? names.joined(separator: "、")
+                            : names.joined(separator: "、")
                         changed = true
                     }
                     if let updatedLegacyDisplayValue {

@@ -187,8 +187,8 @@ enum LibraryMistakeTagRepository {
         }
         guard !current.contains(newName) else { throw LibraryMistakeTagRepositoryError.duplicateName }
         values[scope] = current.map { $0 == oldName ? newName : $0 }
-        let source = LibraryKnowledgePointReference(module: module, typeID: typeID, name: oldName)
-        let destination = LibraryKnowledgePointReference(module: module, typeID: typeID, name: newName)
+        let source = LibraryKnowledgePointReference(module: nonEmpty(module), typeID: typeID, name: oldName)
+        let destination = LibraryKnowledgePointReference(module: nonEmpty(module), typeID: typeID, name: newName)
         let changes = try prepareRecordChanges(
             subject: subject, source: source, destination: destination, records: records
         )
@@ -219,7 +219,7 @@ enum LibraryMistakeTagRepository {
             return result(subject: subject, module: module, typeID: typeID, oldName: name, newName: nil, changes: [])
         }
         values[scope] = current.filter { $0 != name }
-        let source = LibraryKnowledgePointReference(module: module, typeID: typeID, name: name)
+        let source = LibraryKnowledgePointReference(module: nonEmpty(module), typeID: typeID, name: name)
         let changes = try prepareRecordChanges(subject: subject, source: source, destination: nil, records: records)
         try commit(
             values, changes: changes, records: records, context: context
@@ -329,10 +329,11 @@ enum LibraryMistakeTagRepository {
             let recordSubject = nonEmpty(object["subject"] as? String)
                 ?? nonEmpty(record.subject)
                 ?? nonEmpty(record.indexObject?["subject"] as? String)
-            let recordModule = nonEmpty(object["module"] as? String)
-                ?? nonEmpty(record.module)
-                ?? nonEmpty(record.indexObject?["module"] as? String)
-            guard recordSubject == subject, recordModule == source.module else { continue }
+            guard recordSubject == subject else { continue }
+            if source.module == nil,
+               nonEmpty(object["module"] as? String) != nil || nonEmpty(record.module) != nil {
+                continue
+            }
             let references = LibraryMistakeTagPolicy.references(from: object)
             guard references.contains(source) else { continue }
             let updated = LibraryMistakeTagPolicy.replacing(references, from: source, to: destination)

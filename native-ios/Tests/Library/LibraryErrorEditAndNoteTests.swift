@@ -155,6 +155,53 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertTrue(scope.contains(created))
     }
 
+    func testModulelessErrorTagReferencesFollowCatalogEdits() throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
+        let context = container.mainContext
+        for (subject, catalogModule) in [("资料分析", "单题"), ("数量关系", "")] {
+            let reference = LibraryKnowledgePointReference(module: catalogModule.isEmpty ? nil : catalogModule, name: "图表读数")
+            let payload = try JSONSerialization.data(withJSONObject: [
+                "subject": subject, "title": "未设模块错题",
+                "knowledgePointRefs": [reference.jsonValue], "knowledgePoints": [reference.name],
+                "knowledgePoint": reference.name, "mistakeTagRefs": [reference.jsonValue]
+            ])
+            let record = StoredRecord(collection: "errors", recordID: subject, payload: payload, subject: subject)
+            context.insert(record)
+            try context.save()
+
+            func records() throws -> [StoredRecord] { try context.fetch(FetchDescriptor<StoredRecord>()) }
+            try TagLibraryRepository.add(
+                reference.name, kind: .knowledgePoint, module: catalogModule, records: records(), context: context, subject: subject
+            )
+            try LibraryMistakeTagRepository.add(
+                reference.name, subject: subject, module: catalogModule, typeID: nil, records: records(), context: context
+            )
+            _ = try TagLibraryRepository.rename(
+                reference.name, to: "读数考点", kind: .knowledgePoint, module: catalogModule,
+                subject: subject, records: records(), context: context
+            )
+            _ = try LibraryMistakeTagRepository.rename(
+                reference.name, to: "读数错因", subject: subject, module: catalogModule, typeID: nil, records: records(), context: context
+            )
+            let renamed = try XCTUnwrap(record.jsonObject)
+            XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: renamed).map(\.name), ["读数考点"])
+            XCTAssertEqual(LibraryMistakeTagPolicy.references(from: renamed).map(\.name), ["读数错因"])
+
+            _ = try TagLibraryRepository.delete(
+                "读数考点", kind: .knowledgePoint, module: catalogModule, subject: subject, records: records(), context: context
+            )
+            _ = try LibraryMistakeTagRepository.delete(
+                "读数错因", subject: subject, module: catalogModule, typeID: nil, records: records(), context: context
+            )
+            let deleted = try XCTUnwrap(record.jsonObject)
+            XCTAssertTrue(LibraryKnowledgePointReferencePolicy.references(from: deleted).isEmpty)
+            XCTAssertTrue(LibraryMistakeTagPolicy.references(from: deleted).isEmpty)
+            XCTAssertNil(record.module)
+            XCTAssertNil(deleted["module"])
+        }
+    }
+
     func testQuoteRemovesGrayFillAndPreservesColoredHighlight() {
         let text = NSMutableAttributedString(string: "引用高亮")
         text.addAttribute(.backgroundColor, value: UIColor.lightGray, range: NSRange(location: 0, length: 2))
