@@ -616,7 +616,11 @@ jobs:
 
       - name: Test Shenlun reader interactions
         if: steps.simulator_scope.outputs.shenlun == 'true'
-        timeout-minutes: 12
+        # The first three serial cases measured 212 s + 163 s + 91 s on the
+        # prior run before the fourth case could start. Keep a bounded 20 min
+        # budget so the full affected batch can finish without allowing an AX
+        # hang to run indefinitely.
+        timeout-minutes: 20
         shell: bash
         run: |
           # Reset the ephemeral simulator after prior test groups. The previous
