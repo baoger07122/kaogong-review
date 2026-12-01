@@ -13,7 +13,7 @@
 
 ## Integration fix
 
-The first 12.1.2 CI run (`46592884707`) reached native compilation but failed with Swift's `type of expression is ambiguous without a type annotation` at `LibraryDoodleSession.swift:911` while inferring the `NativePencilDrawingToolbar` context view. The release integration explicitly specializes that call as `NativePencilDrawingToolbar<EmptyView>`; this is a compile-only disambiguation and does not alter toolbar behavior.
+The 12.1.2 CI run (`46592884707`) reached native compilation but failed with Swift's `type of expression is ambiguous without a type annotation` at `LibraryDoodleSession.swift:911` while inferring the `NativePencilDrawingToolbar` call. The first 12.1.3 integration tried the generic specialization alone, but CI run `46594271648` reproduced the same error. The release integration now also gives the conditional undo/clear closures explicit `(() -> Void)?` types before passing them to `NativePencilDrawingToolbar<EmptyView>`; this is a compile-only disambiguation and does not alter toolbar behavior.
 
 ## Verification
 

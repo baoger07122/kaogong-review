@@ -908,14 +908,16 @@ struct LibraryDoodleOverlay: View {
     }
 
     private var toolbar: some View {
-        NativePencilDrawingToolbar<EmptyView>(
+        let undoAction: (() -> Void)? = session.isSplitDrawingSession ? { session.undoDrawing() } : nil
+        let clearAction: (() -> Void)? = session.isSplitDrawingSession ? { session.clearDrawing() } : nil
+        return NativePencilDrawingToolbar<EmptyView>(
             controller: controller,
             toolsEnabled: session.isCanvasActivationReady,
             isClosing: session.isDismissing,
             closeIdentifier: "library-doodle-close",
             waitsForCloseFeedback: session.waitsForCloseFeedback,
-            onUndo: session.isSplitDrawingSession ? session.undoDrawing : nil,
-            onClear: session.isSplitDrawingSession ? session.clearDrawing : nil,
+            onUndo: undoAction,
+            onClear: clearAction,
             onClose: { session.dismiss() }
         ) {
             EmptyView()
