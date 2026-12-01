@@ -2,22 +2,6 @@ import XCTest
 
 final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
-    func testErrorDetailBackCancelsWhenDraggedOffAndReturnsOnTap() {
-        continueAfterFailure = false
-        let app = openNewQuestion()
-        let back = app.buttons["library-error-detail-back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.15, thenDragTo: outside)
-        XCTAssertTrue(back.exists)
-
-        back.tap()
-        XCTAssertTrue(app.buttons["library-add-record"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(back.exists)
-    }
-
-    @MainActor
     func testOneCharacterDoneAndTopAlignedEditor() throws {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
@@ -44,6 +28,19 @@ final class InlineNoteInteractionUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(detailTitle.waitForExistence(timeout: 5),
                       "Detail must survive saving a nonempty inline note")
+
+        let back = app.navigationBars.firstMatch.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable, "导航栏返回键不可点")
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.15, thenDragTo: outside)
+        XCTAssertTrue(back.exists, "手指移出返回键后应保留错题详情")
+
+        back.tap()
+        let listAdd = app.buttons["library-add-record"].firstMatch
+        XCTAssertTrue(listAdd.waitForExistence(timeout: 10), "点按返回后未回到错题列表")
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: back)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
     }
 
     @MainActor
@@ -150,7 +147,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     private func openQuestionWithEmptyNote() -> XCUIApplication {
         let app = openNewQuestion()
         let note = emptyNoteButton(in: app)
-        let scroll = app.scrollViews["library-record-detail-scroll"].firstMatch
+        let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "错题详情的阅读区域未就绪")
         for _ in 0..<3 {
             if note.exists, note.isHittable { break }
@@ -202,11 +199,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
         save.tap()
 
-        let detailBack = app.buttons["library-error-detail-back"].firstMatch
-        XCTAssertTrue(detailBack.waitForExistence(timeout: 20), "保存后未进入错题详情")
-        let stem = app.descendants(matching: .any)
-            .matching(identifier: "library-record-detail-stem").firstMatch
+        let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 15), "保存后未出现错题详情阅读区")
+        let stem = scroll.textViews["library-record-detail-stem"].firstMatch
         XCTAssertTrue(stem.waitForExistence(timeout: 15), "保存后详情未加载题干")
+        XCTAssertEqual(stem.value as? String, "模拟排查题干", "保存后应打开刚录入的错题")
         return app
     }
 

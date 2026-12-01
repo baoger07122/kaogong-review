@@ -492,7 +492,6 @@ jobs:
               -only-testing:SpeedAnimationTests/LibraryTagDisplayPreferencesTests
               -only-testing:SpeedAnimationTests/ExamReviewNoteTests
               -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor
-              -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testErrorDetailBackCancelsWhenDraggedOffAndReturnsOnTap
             )
           elif [ "$RUN_QUESTION_BANK" = "true" ]; then
             TEST_SCHEME=QuestionBankImport
