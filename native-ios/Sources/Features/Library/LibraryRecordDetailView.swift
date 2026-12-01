@@ -762,7 +762,8 @@ struct LibraryRecordDetailView: View {
                     LibraryDoodleContentLayer(
                         session: doodleSession,
                         targetRecordID: activeRecordID,
-                        canvasHostID: "library-record-detail|\(activeRecordID)"
+                        canvasHostID: "library-record-detail|\(activeRecordID)",
+                        batchesStrokePublications: kind == .errors
                     )
                 }
             }
@@ -2814,7 +2815,7 @@ struct LibraryRecordDetailView: View {
               doodleSession.hasUnsavedDrawingChanges || doodleSession.hasPendingDrawingPublish else { return }
         let targetID = activeRecordID
         let saveKey = "\(targetID)|\(doodleSession.presentationGeneration)|\(doodleSession.userDrawingRevision)|\(doodleSession.hasPendingSplitDrawingChanges)"
-        guard lastBackgroundDoodleSaveKey != saveKey,
+        guard doodleSession.hasPendingDrawingPublish || lastBackgroundDoodleSaveKey != saveKey,
               backgroundDoodleSaveRequestID == nil,
               backgroundDoodleSaveTask == nil else { return }
 

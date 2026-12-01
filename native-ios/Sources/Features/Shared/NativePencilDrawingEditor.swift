@@ -55,12 +55,28 @@ private enum PencilToolMemory {
     }
 }
 
+struct PencilDrawingToolSettings: Equatable {
+    var color: UIColor
+    var width: CGFloat
+    var eraserWidth: CGFloat
+    var eraser: Bool
+    var fingerDrawingEnabled = false
+}
+
 final class PencilDrawingController: ObservableObject {
-    @Published var color: UIColor
-    @Published var width: CGFloat
-    @Published var eraserWidth: CGFloat
-    @Published var eraser: Bool
-    @Published var fingerDrawingEnabled = false
+    @Published private(set) var toolSettings: PencilDrawingToolSettings
+    var color: UIColor { toolSettings.color }
+    var width: CGFloat { toolSettings.width }
+    var eraserWidth: CGFloat { toolSettings.eraserWidth }
+    var eraser: Bool { toolSettings.eraser }
+    var fingerDrawingEnabled: Bool {
+        get { toolSettings.fingerDrawingEnabled }
+        set {
+            var settings = toolSettings
+            settings.fingerDrawingEnabled = newValue
+            applyToolSettings(settings)
+        }
+    }
     @Published var showSettings = false
     @Published var legacyPreviewCleared = false
     // This is a save barrier read by LibraryDoodleSession, not display state.
@@ -91,8 +107,6 @@ final class PencilDrawingController: ObservableObject {
     }
 
     private let defaults: UserDefaults
-    private var previousPenColor: UIColor
-    private var previousPenWidth: CGFloat
     private var restoreLegacyOnNextUndo = false
     private var pendingCommitCompletions: [() -> Void] = []
     private var decodedDrawingKey: String?
@@ -101,33 +115,37 @@ final class PencilDrawingController: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let saved = PencilToolMemory.settings(in: defaults)
-        color = saved.color
-        width = saved.width
-        eraserWidth = saved.eraserWidth
-        eraser = defaults.string(forKey: PencilToolMemory.activeTool) == "eraser"
-        previousPenColor = saved.color
-        previousPenWidth = saved.width
+        toolSettings = PencilDrawingToolSettings(
+            color: saved.color, width: saved.width, eraserWidth: saved.eraserWidth,
+            eraser: defaults.string(forKey: PencilToolMemory.activeTool) == "eraser"
+        )
+    }
+
+    func applyToolSettings(_ settings: PencilDrawingToolSettings, persistSelection: Bool = false) {
+        guard toolSettings != settings else { return }
+        toolSettings = settings
+        if persistSelection { persist() }
     }
 
     func selectPen(color value: UIColor) {
-        color = value
-        previousPenColor = value
-        previousPenWidth = width
-        eraser = false
-        persist()
+        var settings = toolSettings
+        settings.color = value
+        settings.eraser = false
+        applyToolSettings(settings, persistSelection: true)
     }
 
     func selectWidth(_ value: CGFloat) {
-        width = value
-        previousPenWidth = value
-        eraser = false
-        persist()
+        var settings = toolSettings
+        settings.width = value
+        settings.eraser = false
+        applyToolSettings(settings, persistSelection: true)
     }
 
     func selectEraserWidth(_ value: CGFloat) {
-        eraserWidth = value
-        eraser = true
-        persist()
+        var settings = toolSettings
+        settings.eraserWidth = value
+        settings.eraser = true
+        applyToolSettings(settings, persistSelection: true)
     }
 
     func toggleEraser() {
@@ -138,19 +156,16 @@ final class PencilDrawingController: ObservableObject {
         }
     }
 
-    func selectPenTool(persistSelection: Bool = true) {
-        color = previousPenColor
-        width = previousPenWidth
-        eraser = false
-        if persistSelection { persist() }
+    func selectPenTool() {
+        var settings = toolSettings
+        settings.eraser = false
+        applyToolSettings(settings, persistSelection: true)
     }
 
     func selectEraserTool() {
-        guard !eraser else { return }
-        previousPenColor = color
-        previousPenWidth = width
-        eraser = true
-        persist()
+        var settings = toolSettings
+        settings.eraser = true
+        applyToolSettings(settings, persistSelection: true)
     }
 
     func undo() {
@@ -201,12 +216,11 @@ final class PencilDrawingController: ObservableObject {
         cancelPendingActions()
         if !preservingLoadedDrawing { drawingLoadRevision += 1 }
         showSettings = false
-        fingerDrawingEnabled = false
         let saved = PencilToolMemory.settings(in: defaults)
-        previousPenColor = saved.color
-        previousPenWidth = saved.width
-        eraserWidth = saved.eraserWidth
-        selectPenTool(persistSelection: persistToolSelection)
+        applyToolSettings(PencilDrawingToolSettings(
+            color: saved.color, width: saved.width, eraserWidth: saved.eraserWidth, eraser: false
+        ))
+        if persistToolSelection { persist() }
         legacyPreviewCleared = false
         restoreLegacyOnNextUndo = false
         if !preservingLoadedDrawing {
@@ -245,10 +259,20 @@ final class PencilDrawingController: ObservableObject {
 
     private func persist() {
         let selectionStart = ProcessInfo.processInfo.systemUptime
-        defaults.set(PencilToolMemory.colorName(previousPenColor), forKey: PencilToolMemory.color)
-        defaults.set(Double(previousPenWidth), forKey: PencilToolMemory.width)
-        defaults.set(Double(eraserWidth), forKey: PencilToolMemory.eraserWidth)
-        defaults.set(eraser ? "eraser" : "pen", forKey: PencilToolMemory.activeTool)
+        let colorName = PencilToolMemory.colorName(color)
+        let activeTool = eraser ? "eraser" : "pen"
+        if defaults.string(forKey: PencilToolMemory.color) != colorName {
+            defaults.set(colorName, forKey: PencilToolMemory.color)
+        }
+        if defaults.double(forKey: PencilToolMemory.width) != Double(width) {
+            defaults.set(Double(width), forKey: PencilToolMemory.width)
+        }
+        if defaults.double(forKey: PencilToolMemory.eraserWidth) != Double(eraserWidth) {
+            defaults.set(Double(eraserWidth), forKey: PencilToolMemory.eraserWidth)
+        }
+        if defaults.string(forKey: PencilToolMemory.activeTool) != activeTool {
+            defaults.set(activeTool, forKey: PencilToolMemory.activeTool)
+        }
         LibraryPerformanceLog.mark("doodle.tool-selection", since: selectionStart)
     }
 }
@@ -262,6 +286,7 @@ struct NativePencilDrawingEditor: View {
     let minimumCanvasHeight: CGFloat
     let settingsPanelPresentedExternally: Bool
     let usesSharedDrawingToolbar: Bool
+    let batchesStrokePublications: Bool
     let onBeginDrawing: (() -> Void)?
     let onClose: (() -> Void)?
     @StateObject private var controller: PencilDrawingController
@@ -277,6 +302,7 @@ struct NativePencilDrawingEditor: View {
         settingsPanelPresentedExternally: Bool = false,
         controller: PencilDrawingController? = nil,
         usesSharedDrawingToolbar: Bool = false,
+        batchesStrokePublications: Bool = false,
         onBeginDrawing: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -288,6 +314,7 @@ struct NativePencilDrawingEditor: View {
         self.minimumCanvasHeight = minimumCanvasHeight
         self.settingsPanelPresentedExternally = settingsPanelPresentedExternally
         self.usesSharedDrawingToolbar = usesSharedDrawingToolbar
+        self.batchesStrokePublications = batchesStrokePublications
         self.onBeginDrawing = onBeginDrawing
         self.onClose = onClose
         _controller = StateObject(wrappedValue: controller ?? PencilDrawingController())
@@ -402,6 +429,7 @@ struct NativePencilDrawingEditor: View {
                 scrollEnabled: !transparentBackground,
                 isActive: isActive,
                 usesSharedDrawingToolbar: usesSharedDrawingToolbar,
+                batchesStrokePublications: batchesStrokePublications,
                 onBeginDrawing: onBeginDrawing,
                 action: $controller.action
             )
@@ -681,6 +709,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
     let scrollEnabled: Bool
     let isActive: Bool
     let usesSharedDrawingToolbar: Bool
+    let batchesStrokePublications: Bool
     let onBeginDrawing: (() -> Void)?
     @Binding var action: PencilAction?
 
@@ -716,25 +745,28 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ canvas: InteractivePencilCanvasView, context: Context) {
+        let previous = context.coordinator.parent
         context.coordinator.parent = self
         canvas.shouldBecomeFirstResponder = isActive
-        canvas.isUserInteractionEnabled = isActive && context.coordinator.canvasReady
+        let interactionEnabled = isActive && context.coordinator.canvasReady
+        if canvas.isUserInteractionEnabled != interactionEnabled { canvas.isUserInteractionEnabled = interactionEnabled }
         if !isActive {
             context.coordinator.removeCloseCapture()
-            canvas.resignFirstResponder()
+            if canvas.isFirstResponder { canvas.resignFirstResponder() }
             return
         }
         context.coordinator.installCloseCapture(on: canvas)
         context.coordinator.updateTool(canvas)
-        canvas.drawingPolicy = fingerDrawingEnabled ? .anyInput : .pencilOnly
-        if #available(iOS 18.0, *) { canvas.isDrawingEnabled = true }
-        canvas.isScrollEnabled = scrollEnabled
-        canvas.minimumZoomScale = scrollEnabled ? 0.5 : 1
-        canvas.maximumZoomScale = scrollEnabled ? 3 : 1
-        canvas.alwaysBounceHorizontal = scrollEnabled
-        canvas.alwaysBounceVertical = scrollEnabled
-        canvas.isMultipleTouchEnabled = true
-        if !usesSharedDrawingToolbar, canvas.window != nil, !canvas.isFirstResponder {
+        let drawingPolicy: PKCanvasViewDrawingPolicy = fingerDrawingEnabled ? .anyInput : .pencilOnly
+        if canvas.drawingPolicy != drawingPolicy { canvas.drawingPolicy = drawingPolicy }
+        if canvas.isScrollEnabled != scrollEnabled {
+            canvas.isScrollEnabled = scrollEnabled
+            canvas.minimumZoomScale = scrollEnabled ? 0.5 : 1
+            canvas.maximumZoomScale = scrollEnabled ? 3 : 1
+            canvas.alwaysBounceHorizontal = scrollEnabled
+            canvas.alwaysBounceVertical = scrollEnabled
+        }
+        if !usesSharedDrawingToolbar, !previous.isActive, canvas.window != nil, !canvas.isFirstResponder {
             DispatchQueue.main.async { canvas.becomeFirstResponder() }
         }
         if let action { context.coordinator.apply(action, to: canvas) }
@@ -761,6 +793,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
         var canvasReady = false
         private var activePublication: PencilDrawingPublishSnapshot?
         private var latestPendingPublication: PencilDrawingPublishSnapshot?
+        private var scheduledStrokePublication: DispatchWorkItem?
+        private var isUsingDrawingTool = false
         private let publishQueue = DispatchQueue(label: "QuestionBank.PencilDrawing.publish", qos: .userInitiated)
         private var configuredEraser: Bool?
         private var configuredColor: UIColor?
@@ -837,6 +871,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
 
         func loadDrawing(_ encoded: String, revision: Int, on canvas: InteractivePencilCanvasView) {
             guard requestedEncoded != encoded || requestedRevision != revision else { return }
+            cancelScheduledStrokePublication()
+            isUsingDrawingTool = false
             requestedEncoded = encoded
             requestedRevision = revision
             loadGeneration &+= 1
@@ -864,7 +900,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
                           self.controller.drawingLoadRevision == revision else { return }
                     let drawing = self.controller.cachedDrawing(for: encoded) ?? PKDrawing()
                     self.controller.remember(drawing, encoded: encoded)
-                    canvas.drawing = drawing
+                    if !canvas.drawing.strokes.isEmpty { canvas.drawing = drawing }
                     self.lastEncoded = ""
                     self.canvasReady = true
                     self.controller.canvasReady = true
@@ -939,6 +975,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
         }
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            isUsingDrawingTool = true
+            cancelScheduledStrokePublication()
             if parent.usesSharedDrawingToolbar, !canvasView.isFirstResponder {
                 canvasView.becomeFirstResponder()
             }
@@ -946,8 +984,24 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
         }
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+            isUsingDrawingTool = false
             guard drawingChanged else { return }
-            publish(canvasView)
+            guard parent.batchesStrokePublications else {
+                publish(canvasView)
+                return
+            }
+            cancelScheduledStrokePublication()
+            let work = DispatchWorkItem { [weak self, weak canvasView] in
+                guard let self, let canvasView, self.drawingChanged else { return }
+                self.publish(canvasView)
+            }
+            scheduledStrokePublication = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
+        }
+
+        private func cancelScheduledStrokePublication() {
+            scheduledStrokePublication?.cancel()
+            scheduledStrokePublication = nil
         }
 
         func publish(
@@ -955,6 +1009,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
             userInitiated: Bool = false,
             completion: (() -> Void)? = nil
         ) {
+            cancelScheduledStrokePublication()
             guard let interactiveCanvas = canvas as? InteractivePencilCanvasView,
                   interactiveCanvas.isDrawingReady,
                   canvasReady,
@@ -1017,6 +1072,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
         }
 
         func flushForDismantle(_ canvas: InteractivePencilCanvasView) {
+            isUsingDrawingTool = false
+            cancelScheduledStrokePublication()
             if let action = controller.action {
                 if action.kind == .commit {
                     if lastActionID != action.id {
@@ -1089,6 +1146,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
             }
 
             guard completed.drawingRevision == drawingRevision else {
+                if parent.batchesStrokePublications, completed.completions.isEmpty,
+                   isUsingDrawingTool || scheduledStrokePublication != nil { return }
                 if let canvas {
                     startLatestPublication(from: canvas, completions: completed.completions)
                 } else {

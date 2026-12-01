@@ -3,7 +3,7 @@ import SwiftData
 
 enum LibraryTagScopeMigration {
     static let dataAnalysisModule = SubjectDefinition.dataAnalysisSubject
-    private static let analysisReceipt = "library_analysis_tag_scope_v1"
+    private static let analysisReceipt = "library_analysis_tag_scope_v2"
     private static let separator: Character = "\u{1f}"
 
     private struct Scope: Hashable {
@@ -12,7 +12,7 @@ enum LibraryTagScopeMigration {
     }
 
     private enum Operation {
-        case flattenAnalysis
+        case flattenAnalysis(validTypeIDs: Set<String>)
         case deleteType(LibraryErrorType)
 
         var deletedType: LibraryErrorType? {
@@ -22,9 +22,10 @@ enum LibraryTagScopeMigration {
 
         func destination(for source: Scope, subject: String) -> Scope? {
             switch self {
-            case .flattenAnalysis:
-                guard source.module != LibraryTagScopeMigration.dataAnalysisModule else { return nil }
-                return Scope(module: LibraryTagScopeMigration.dataAnalysisModule, typeID: source.typeID)
+            case let .flattenAnalysis(validTypeIDs):
+                let typeID = source.typeID.flatMap { validTypeIDs.contains($0) ? $0 : nil }
+                let destination = Scope(module: LibraryTagScopeMigration.dataAnalysisModule, typeID: typeID)
+                return source == destination ? nil : destination
             case let .deleteType(type):
                 guard source.typeID == type.id else { return nil }
                 let module: String
@@ -40,6 +41,63 @@ enum LibraryTagScopeMigration {
         }
     }
 
+    private struct AnalysisRecovery {
+        let validTypeIDs: Set<String>
+        let unclassifiedNames: Set<String>
+        let typedNames: [String: Set<String>]
+        let knownNames: Set<String>
+
+        init(catalogs: Catalogs, validTypeIDs: Set<String>) {
+            self.validTypeIDs = validTypeIDs
+            unclassifiedNames = Set((LibraryErrorTypeSubject.dataAnalysis.modules + [dataAnalysisModule]).flatMap {
+                catalogs.legacy[$0] ?? []
+            })
+            var typedNames: [String: Set<String>] = [:]
+            for types in catalogs.typed.values {
+                for (id, names) in types {
+                    typedNames[id, default: []].formUnion(names)
+                }
+            }
+            self.typedNames = typedNames
+            knownNames = typedNames.values.reduce(unclassifiedNames) { $0.union($1) }
+        }
+
+        func repair(_ index: inout [String: Any], catalogs: inout Catalogs) -> (Bool, Bool) {
+            let currentTypeID = index["errorTypeID"] as? String
+            let fallback = (index["point"] as? String) ?? (index["topic"] as? String) ?? ""
+            let knowledge = LibraryKnowledgePointReferencePolicy.references(from: index, fallbackValue: fallback, knownNames: knownNames)
+            let mistakes = LibraryMistakeTagPolicy.references(from: index)
+            let recoveredKnowledge = normalizeAnalysisReferences(knowledge.map { reference in
+                guard reference.module == nil, reference.typeID == nil,
+                      let currentTypeID, !unclassifiedNames.contains(reference.name),
+                      typedNames[currentTypeID]?.contains(reference.name) == true else { return reference }
+                return LibraryKnowledgePointReference(module: nil, typeID: currentTypeID, name: reference.name)
+            }, validTypeIDs: validTypeIDs)
+            let recoveredMistakes = normalizeAnalysisReferences(mistakes, validTypeIDs: validTypeIDs)
+            for reference in recoveredKnowledge {
+                catalogs.addKnowledge([reference.name], to: Scope(module: dataAnalysisModule, typeID: reference.typeID))
+            }
+            for reference in recoveredMistakes {
+                catalogs.addMistakes(
+                    [reference.name], to: Scope(module: dataAnalysisModule, typeID: reference.typeID),
+                    subject: dataAnalysisModule
+                )
+            }
+            if recoveredKnowledge != knowledge { index["knowledgePointRefs"] = recoveredKnowledge.map(\.jsonValue) }
+            if recoveredMistakes != mistakes { index["mistakeTagRefs"] = recoveredMistakes.map(\.jsonValue) }
+            return (recoveredKnowledge != knowledge, recoveredMistakes != mistakes)
+        }
+    }
+
+    static func normalizeAnalysisReferences(
+        _ references: [LibraryKnowledgePointReference], validTypeIDs: Set<String>
+    ) -> [LibraryKnowledgePointReference] {
+        LibraryKnowledgePointReferencePolicy.uniqueReferences(references.map { reference in
+            let typeID = reference.typeID.flatMap { validTypeIDs.contains($0) ? $0 : nil }
+            return LibraryKnowledgePointReference(module: dataAnalysisModule, typeID: typeID, name: reference.name)
+        })
+    }
+
     private struct Catalogs {
         var legacy: [String: [String]]
         var typed: [String: [String: [String]]]
@@ -50,16 +108,21 @@ enum LibraryTagScopeMigration {
             guard !names.isEmpty else { return }
             if let typeID = scope.typeID {
                 let existing = typed[scope.module]?[typeID] ?? []
+                guard !names.allSatisfy(existing.contains) else { return }
                 typed[scope.module, default: [:]][typeID] = LibraryTagScopeMigration.unique(existing + names)
             } else {
-                legacy[scope.module] = LibraryTagScopeMigration.unique((legacy[scope.module] ?? []) + names)
+                let existing = legacy[scope.module] ?? []
+                guard !names.allSatisfy(existing.contains) else { return }
+                legacy[scope.module] = LibraryTagScopeMigration.unique(existing + names)
             }
         }
 
         mutating func addMistakes(_ names: [String], to scope: Scope, subject: String) {
             guard !names.isEmpty else { return }
             let key = LibraryMistakeTagPolicy.scopeKey(subject: subject, module: scope.module, typeID: scope.typeID)
-            mistakes[key] = LibraryTagScopeMigration.unique((mistakes[key] ?? []) + names)
+            let existing = mistakes[key] ?? []
+            guard !names.allSatisfy(existing.contains) else { return }
+            mistakes[key] = LibraryTagScopeMigration.unique(existing + names)
         }
     }
 
@@ -77,7 +140,12 @@ enum LibraryTagScopeMigration {
         })
         descriptor.fetchLimit = 1
         guard try context.fetch(descriptor).isEmpty else { return }
-        try apply(.flattenAnalysis, subject: .dataAnalysis, in: context)
+        let typeRecordID = LibraryErrorTypeSubject.dataAnalysis.recordID
+        let typeRecords = try context.fetch(FetchDescriptor<StoredRecord>(predicate: #Predicate {
+            $0.collection == "keyvalue" && $0.recordID == typeRecordID
+        }))
+        let validTypeIDs = Set(LibraryErrorTypeRepository.types(for: .dataAnalysis, records: typeRecords).map(\.id))
+        try apply(.flattenAnalysis(validTypeIDs: validTypeIDs), subject: .dataAnalysis, in: context)
     }
 
     static func delete(_ type: LibraryErrorType, subject: LibraryErrorTypeSubject, in context: ModelContext) throws {
@@ -108,6 +176,12 @@ enum LibraryTagScopeMigration {
             groups: value(groupID, from: byID)
         )
         let original = catalogs
+        let recovery: AnalysisRecovery?
+        if case let .flattenAnalysis(validTypeIDs) = operation {
+            recovery = AnalysisRecovery(catalogs: original, validTypeIDs: validTypeIDs)
+        } else {
+            recovery = nil
+        }
         moveCatalogs(&catalogs, operation: operation, subject: subject)
 
         let errors = try context.fetch(FetchDescriptor<StoredRecord>(predicate: #Predicate {
@@ -118,19 +192,27 @@ enum LibraryTagScopeMigration {
             guard var index = record.indexObject,
                   (record.subject ?? (index["subject"] as? String)) == subjectName else { continue }
             let module = record.module ?? (index["module"] as? String) ?? ""
-            let knowledgeChanged = moveReferences(
-                in: &index, key: "knowledgePointRefs", defaultModule: module, subject: subjectName,
-                operation: operation
-            ) { name, scope in catalogs.addKnowledge([name], to: scope) }
-            let mistakesChanged = moveReferences(
-                in: &index, key: "mistakeTagRefs", defaultModule: module, subject: subjectName,
-                operation: operation
-            ) { name, scope in catalogs.addMistakes([name], to: scope, subject: subjectName) }
-            let typeChanged = operation.deletedType.map { (index["errorTypeID"] as? String) == $0.id } ?? false
-            guard knowledgeChanged || mistakesChanged || typeChanged else { continue }
+            let tagChanges: (knowledge: Bool, mistakes: Bool)
+            let typeChanged: Bool
+            if let recovery {
+                tagChanges = recovery.repair(&index, catalogs: &catalogs)
+                typeChanged = (index["errorTypeID"] as? String).map { !recovery.validTypeIDs.contains($0) } ?? false
+            } else {
+                let knowledgeChanged = moveReferences(
+                    in: &index, key: "knowledgePointRefs", defaultModule: module, subject: subjectName,
+                    operation: operation
+                ) { name, scope in catalogs.addKnowledge([name], to: scope) }
+                let mistakesChanged = moveReferences(
+                    in: &index, key: "mistakeTagRefs", defaultModule: module, subject: subjectName,
+                    operation: operation
+                ) { name, scope in catalogs.addMistakes([name], to: scope, subject: subjectName) }
+                tagChanges = (knowledgeChanged, mistakesChanged)
+                typeChanged = operation.deletedType.map { (index["errorTypeID"] as? String) == $0.id } ?? false
+            }
+            guard tagChanges.knowledge || tagChanges.mistakes || typeChanged else { continue }
             guard var object = record.jsonObject else { throw CocoaError(.fileReadCorruptFile) }
-            if knowledgeChanged { object["knowledgePointRefs"] = index["knowledgePointRefs"] }
-            if mistakesChanged { object["mistakeTagRefs"] = index["mistakeTagRefs"] }
+            if tagChanges.knowledge { object["knowledgePointRefs"] = index["knowledgePointRefs"] }
+            if tagChanges.mistakes { object["mistakeTagRefs"] = index["mistakeTagRefs"] }
             if typeChanged { object.removeValue(forKey: "errorTypeID") }
             changes.append(try makeChange(record: record, id: record.recordID, object: object))
         }

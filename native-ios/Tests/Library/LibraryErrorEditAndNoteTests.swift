@@ -273,6 +273,91 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertEqual(record.module, "综合题")
     }
 
+    func testAnalysisRecoveryRepairsOrphanedTagsAfterAnEarlierMigration() throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        func records() throws -> [StoredRecord] { try context.fetch(FetchDescriptor<StoredRecord>()) }
+        let subject = LibraryErrorTypeSubject.dataAnalysis
+        let module = LibraryTagScopeMigration.dataAnalysisModule
+        let validType = LibraryErrorType(id: "current", name: "增速")
+        let deletedTypeID = "removed"
+        try LibraryErrorTypeRepository.save([validType], for: subject, module: nil, records: records(), context: context)
+        try VerbalReasoningKnowledgePointRepository.add(
+            "仅在旧目录的考点", module: module, typeID: deletedTypeID,
+            records: records(), context: context, subject: subject.rawValue
+        )
+        let group = try XCTUnwrap(LibraryKnowledgePointGroupRepository.addGroup(
+            "旧分类", subject: subject.rawValue, module: "综合题", typeID: deletedTypeID, category: .mistakeTag,
+            records: records(), context: context
+        ))
+        try LibraryMistakeTagRepository.add(
+            "仅在旧目录的错因", subject: subject.rawValue, module: "综合题", typeID: deletedTypeID,
+            groupID: group.id, records: records(), context: context
+        )
+        let receipt = "library_analysis_tag_scope_v1"
+        context.insert(StoredRecord(
+            collection: "keyvalue", recordID: receipt,
+            payload: try JSONSerialization.data(withJSONObject: ["key": receipt, "value": true])
+        ))
+
+        func insert(_ id: String, _ values: [String: Any]) throws -> StoredRecord {
+            var values = values
+            values["subject"] = subject.rawValue
+            let record = StoredRecord(
+                collection: "errors", recordID: id, payload: try JSONSerialization.data(withJSONObject: values),
+                subject: subject.rawValue, module: "单题"
+            )
+            context.insert(record)
+            return record
+        }
+        let old = try insert("orphaned", [
+            "errorTypeID": deletedTypeID,
+            "knowledgePointRefs": [LibraryKnowledgePointReference(module: module, typeID: deletedTypeID, name: "漏项").jsonValue],
+            "mistakeTagRefs": [LibraryKnowledgePointReference(module: "单题", typeID: deletedTypeID, name: "漏项").jsonValue]
+        ])
+        let typed = try insert("valid", [
+            "errorTypeID": validType.id,
+            "mistakeTagRefs": [LibraryKnowledgePointReference(module: module, typeID: validType.id, name: "分母错误").jsonValue]
+        ])
+        let legacy = try insert("legacy", ["knowledgePoints": ["只剩名称"]])
+        let cleared = try insert("cleared", ["knowledgePointRefs": [[String: String]](), "knowledgePoint": "过去的值"])
+        try context.save()
+
+        try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: context)
+        let unclassified = LibraryKnowledgePointReference(module: module, name: "漏项")
+        let recovered = try XCTUnwrap(old.jsonObject)
+        XCTAssertNil(recovered["errorTypeID"])
+        XCTAssertEqual(old.module, "单题")
+        XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: recovered), [unclassified])
+        XCTAssertEqual(LibraryMistakeTagPolicy.references(from: recovered), [unclassified])
+        XCTAssertEqual(
+            Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: module, records: try records())),
+            ["仅在旧目录的考点", "漏项", "只剩名称"]
+        )
+        XCTAssertEqual(
+            Set(LibraryMistakeTagRepository.tags(subject: subject.rawValue, module: module, typeID: nil, records: try records())),
+            ["仅在旧目录的错因", "漏项"]
+        )
+        XCTAssertEqual(LibraryKnowledgePointGroupRepository.groupID(
+            for: "仅在旧目录的错因", subject: subject.rawValue, module: module, category: .mistakeTag, records: try records()
+        ), group.id)
+        XCTAssertEqual(typed.jsonObject?["errorTypeID"] as? String, validType.id)
+        XCTAssertEqual(
+            LibraryMistakeTagRepository.tags(subject: subject.rawValue, module: module, typeID: validType.id, records: try records()),
+            ["分母错误"]
+        )
+        XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: try XCTUnwrap(legacy.jsonObject)), [
+            LibraryKnowledgePointReference(module: module, name: "只剩名称")
+        ])
+        XCTAssertTrue(LibraryKnowledgePointReferencePolicy.references(from: try XCTUnwrap(cleared.jsonObject)).isEmpty)
+
+        let payload = old.payload
+        try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: context)
+        XCTAssertEqual(old.payload, payload)
+    }
+
     func testQuantityTypeDeletionPreservesKnowledgePointsInUnclassifiedCatalog() throws {
         let container = try ModelContainer(
             for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)

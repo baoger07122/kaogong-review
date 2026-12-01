@@ -119,6 +119,7 @@ final class LibraryDoodleSession: ObservableObject {
     private var onFirstCanvasFrame: (() -> Void)?
     private var pendingCanvasActivation: (recordID: String, generation: Int, drawingData: String, legacyPreviewDataURL: String, hostID: String?, reuseLoadedCanvas: Bool)?
     private(set) var mountedCanvasHostID: String?
+    private var mountedSplitCanvasHostIDs: Set<String> = []
 
     var userDrawingRevision: Int {
         canvas.controller.userDrawingRevision + (isSplitDrawingSession ? splitQuestionController.userDrawingRevision : 0)
@@ -160,7 +161,7 @@ final class LibraryDoodleSession: ObservableObject {
         guard !isPresented, !isDismissing, !canRetryCloseSave else { return }
         let preparationStart = ProcessInfo.processInfo.systemUptime
         let interactionStart = interactionStartedAt ?? preparationStart
-        let canReuseLoadedCanvas = deferCanvasActivation
+        let canReuseOrdinaryCanvas = deferCanvasActivation
             && !isSplitDrawing
             && self.targetRecordID == targetRecordID
             && mountedCanvasHostID == canvasHostID
@@ -168,6 +169,14 @@ final class LibraryDoodleSession: ObservableObject {
             && !canvas.controller.hasPendingDrawingPublish
             && canvas.drawingData == drawingData
             && canvas.legacyPreviewDataURL == legacyPreviewDataURL
+        let canReuseSplitCanvas = deferCanvasActivation && isSplitDrawing
+            && splitDrawingRecordID == targetRecordID
+            && self.splitDrawingLayoutDirection == splitDrawingLayoutDirection
+            && self.splitDrawingValues == splitDrawingValues
+            && hasLoadedSplitCanvases(
+                recordID: targetRecordID, layout: splitDrawingLayoutDirection, namespace: splitCanvasHostNamespace
+            )
+        let canReuseLoadedCanvas = canReuseOrdinaryCanvas || canReuseSplitCanvas
         drawingLoadTask?.cancel()
         drawingLoadTask = nil
         presentationGeneration &+= 1
@@ -270,6 +279,32 @@ final class LibraryDoodleSession: ObservableObject {
         targetRecordID == recordID && (isCanvasActivationReady || mountedCanvasHostID == hostID)
     }
 
+    static func splitHostID(namespace: String, recordID: String, layout: LibraryDoodleLayoutDirection, pane: LibraryDoodlePane) -> String {
+        "\(namespace)|\(recordID)|split|\(layout.rawValue)|\(pane.rawValue)"
+    }
+
+    func noteSplitCanvasMounted(_ hostID: String) {
+        mountedSplitCanvasHostIDs.insert(hostID)
+    }
+
+    func noteSplitCanvasUnmounted(_ hostID: String) {
+        mountedSplitCanvasHostIDs.remove(hostID)
+    }
+
+    func retainsSplitCanvas(for recordID: String, layout: LibraryDoodleLayoutDirection, hostID: String) -> Bool {
+        targetRecordID == recordID && splitDrawingRecordID == recordID
+            && splitDrawingLayoutDirection == layout && mountedSplitCanvasHostIDs.contains(hostID)
+    }
+
+    private func hasLoadedSplitCanvases(recordID: String, layout: LibraryDoodleLayoutDirection, namespace: String?) -> Bool {
+        guard let namespace else { return false }
+        return LibraryDoodlePane.allCases.allSatisfy { pane in
+            let host = Self.splitHostID(namespace: namespace, recordID: recordID, layout: layout, pane: pane)
+            let controller = drawingController(for: pane)
+            return mountedSplitCanvasHostIDs.contains(host) && controller.canvasReady && !controller.needsCloseCapture
+        }
+    }
+
     func isCurrentCanvasFrameOwner(_ owner: LibraryDoodleCanvasFrameOwner) -> Bool {
         guard isPresented,
               targetRecordID == owner.targetRecordID,
@@ -279,7 +314,9 @@ final class LibraryDoodleSession: ObservableObject {
             guard isSplitDrawingSession, let namespace = splitCanvasHostNamespace,
                   splitDrawingRecordID == owner.targetRecordID,
                   splitDrawingLayoutDirection == owner.layoutDirection else { return false }
-            let hostID = "\(namespace)|\(owner.targetRecordID)|split|\(splitDrawingLayoutDirection.rawValue)|\(pane.rawValue)"
+            let hostID = Self.splitHostID(
+                namespace: namespace, recordID: owner.targetRecordID, layout: splitDrawingLayoutDirection, pane: pane
+            )
             return owner.canvasHostID == hostID
                 && drawingController(for: pane).drawingLoadRevision == owner.drawingLoadRevision
         }
@@ -333,10 +370,10 @@ final class LibraryDoodleSession: ObservableObject {
               targetRecordID == recordID,
               presentationGeneration == generation else { return }
         let activationStart = ProcessInfo.processInfo.systemUptime
-        let canReuse = pending.reuseLoadedCanvas
-            && mountedCanvasHostID == pending.hostID
-            && canvas.controller.canvasReady
-            && !canvas.controller.hasPendingDrawingPublish
+        let hostsReady = isSplitDrawingSession
+            ? hasLoadedSplitCanvases(recordID: recordID, layout: splitDrawingLayoutDirection, namespace: splitCanvasHostNamespace)
+            : (mountedCanvasHostID == pending.hostID && canvas.controller.canvasReady && !canvas.controller.needsCloseCapture)
+        let canReuse = pending.reuseLoadedCanvas && hostsReady
         canvas.controller.prepareForPresentation(
             preservingLoadedDrawing: canReuse,
             persistToolSelection: false
@@ -345,7 +382,7 @@ final class LibraryDoodleSession: ObservableObject {
             canvas.drawingData = pending.drawingData
             canvas.legacyPreviewDataURL = pending.legacyPreviewDataURL
         }
-        prepareSplitQuestionCanvas()
+        prepareSplitQuestionCanvas(preservingLoadedDrawing: canReuse)
         drawingRevisionAtPresentation = canvas.controller.userDrawingRevision
         pendingCanvasActivation = nil
         isCanvasActivationReady = true
@@ -360,20 +397,17 @@ final class LibraryDoodleSession: ObservableObject {
         pane == .material ? canvas.controller : splitQuestionController
     }
 
-    private func prepareSplitQuestionCanvas() {
+    private func prepareSplitQuestionCanvas(preservingLoadedDrawing: Bool = false) {
         guard isSplitDrawingSession else { return }
-        splitQuestionController.prepareForPresentation(persistToolSelection: false)
+        splitQuestionController.prepareForPresentation(
+            preservingLoadedDrawing: preservingLoadedDrawing, persistToolSelection: false
+        )
         synchronizeSplitTools()
     }
 
     func synchronizeSplitTools() {
         guard isSplitDrawingSession else { return }
-        let tools = canvas.controller
-        splitQuestionController.color = tools.color
-        splitQuestionController.width = tools.width
-        splitQuestionController.eraser = tools.eraser
-        splitQuestionController.eraserWidth = tools.eraserWidth
-        splitQuestionController.fingerDrawingEnabled = tools.fingerDrawingEnabled
+        splitQuestionController.applyToolSettings(canvas.controller.toolSettings)
     }
 
     func noteSplitPaneUsed(_ pane: LibraryDoodlePane) {
@@ -826,11 +860,7 @@ struct LibraryDoodleOverlay: View {
         }
         .onChange(of: controller.canvasReady) { _, _ in session.noteCanvasInteractive() }
         .onChange(of: questionController.canvasReady) { _, _ in session.noteCanvasInteractive() }
-        .onChange(of: controller.color) { _, _ in session.synchronizeSplitTools() }
-        .onChange(of: controller.width) { _, _ in session.synchronizeSplitTools() }
-        .onChange(of: controller.eraser) { _, _ in session.synchronizeSplitTools() }
-        .onChange(of: controller.eraserWidth) { _, _ in session.synchronizeSplitTools() }
-        .onChange(of: controller.fingerDrawingEnabled) { _, _ in session.synchronizeSplitTools() }
+        .onChange(of: controller.toolSettings) { _, _ in session.synchronizeSplitTools() }
         .onAppear { session.noteToolbarMounted() }
     }
 
@@ -925,6 +955,7 @@ struct LibraryDoodleContentLayer: View {
     @ObservedObject var session: LibraryDoodleSession
     let targetRecordID: String
     private let hostIdentifier: String?
+    private let batchesStrokePublications: Bool
     var minimumCanvasHeight: CGFloat = 260
     @ObservedObject private var canvas: LibraryDoodleCanvasState
     @ObservedObject private var controller: PencilDrawingController
@@ -944,12 +975,14 @@ struct LibraryDoodleContentLayer: View {
         session: LibraryDoodleSession,
         targetRecordID: String,
         canvasHostID: String? = nil,
-        minimumCanvasHeight: CGFloat = 260
+        minimumCanvasHeight: CGFloat = 260,
+        batchesStrokePublications: Bool = false
     ) {
         self.session = session
         self.targetRecordID = targetRecordID
         hostIdentifier = canvasHostID
         self.minimumCanvasHeight = minimumCanvasHeight
+        self.batchesStrokePublications = batchesStrokePublications
         _canvas = ObservedObject(wrappedValue: session.canvas)
         _controller = ObservedObject(wrappedValue: session.canvas.controller)
     }
@@ -969,6 +1002,7 @@ struct LibraryDoodleContentLayer: View {
                         minimumCanvasHeight: minimumCanvasHeight,
                         settingsPanelPresentedExternally: true,
                         controller: controller,
+                        batchesStrokePublications: batchesStrokePublications,
                         onClose: session.dismiss
                     )
                     .onAppear { session.noteCanvasHostMounted(canvasHostID) }
@@ -1027,7 +1061,9 @@ struct LibraryDoodleSplitContentLayer: View {
     }
 
     private var canvasHostID: String {
-        "\(hostNamespace)|\(targetRecordID)|split|\(layoutDirection.rawValue)|\(pane.rawValue)"
+        LibraryDoodleSession.splitHostID(
+            namespace: hostNamespace, recordID: targetRecordID, layout: layoutDirection, pane: pane
+        )
     }
 
     private var isActiveTarget: Bool {
@@ -1059,15 +1095,17 @@ struct LibraryDoodleSplitContentLayer: View {
 
     var body: some View {
         Group {
-            if isActiveTarget {
+            if isActiveTarget || session.retainsSplitCanvas(for: targetRecordID, layout: layoutDirection, hostID: canvasHostID) {
                 GeometryReader { proxy in
                     NativePencilDrawingEditor(
                         encodedData: $drawingData,
                         transparentBackground: true,
+                        isActive: isActiveTarget,
                         minimumCanvasHeight: minimumCanvasHeight,
                         settingsPanelPresentedExternally: true,
                         controller: controller,
                         usesSharedDrawingToolbar: true,
+                        batchesStrokePublications: true,
                         onBeginDrawing: { session.noteSplitPaneUsed(pane) }
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
@@ -1079,9 +1117,13 @@ struct LibraryDoodleSplitContentLayer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .frame(minHeight: minimumCanvasHeight)
                 .contentShape(Rectangle())
+                .opacity(isActiveTarget ? 1 : 0)
                 .allowsHitTesting(isActiveTarget)
+                .accessibilityHidden(!isActiveTarget)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("library-doodle-split-layer-\(pane.rawValue)-\(targetRecordID)")
+                .onAppear { session.noteSplitCanvasMounted(canvasHostID) }
+                .onDisappear { session.noteSplitCanvasUnmounted(canvasHostID) }
             } else {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

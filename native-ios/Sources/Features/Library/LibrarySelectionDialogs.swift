@@ -1175,8 +1175,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         tagKind.groupCategory ?? .knowledgePoint
     }
     private var isQuantityScope: Bool { subject == "数量关系" }
+    private var isAnalysisScope: Bool { subject == SubjectDefinition.dataAnalysisSubject }
     private var currentCatalogModule: String {
-        if subject == SubjectDefinition.dataAnalysisSubject { return LibraryTagScopeMigration.dataAnalysisModule }
+        if isAnalysisScope { return LibraryTagScopeMigration.dataAnalysisModule }
         let module = currentModule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard module.isEmpty, !isQuantityScope else { return module }
         return SubjectDefinition.all.first(where: { $0.name == subject })?.modules.first ?? subject
@@ -1204,6 +1205,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     }
     private var activeTypeID: String? {
         guard !browsingTypeSelection.isEmpty, browsingTypeSelection != Self.legacyTypeSelection else { return nil }
+        if isAnalysisScope, !types.contains(where: { $0.id == browsingTypeSelection }) { return nil }
         return browsingTypeSelection
     }
     private var activeTypeName: String {
@@ -1215,10 +1217,11 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             let title = currentModule.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : currentModule
             return "当前题型 · \(title)"
         }
-        guard let currentTypeID else {
+        guard let currentScopeID else {
+            if isAnalysisScope { return "当前\(typeLabel) · 未分类" }
             return tagKind == .mistakeTag ? "当前\(typeLabel) · 未分类" : "\(typeLabel)未设置"
         }
-        let name = types.first(where: { $0.id == currentTypeID })?.name ?? deletedTypeLabel
+        let name = types.first(where: { $0.id == currentScopeID })?.name ?? deletedTypeLabel
         return "当前\(typeLabel) · \(name)"
     }
     private var names: [String] {
@@ -1257,9 +1260,18 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         )
     }
     private var browsableTypes: [LibraryErrorType] {
-        return types.filter { showsCrossType ? $0.id != currentScopeID : $0.id == currentScopeID }
+        var options = types.filter { $0.id != currentScopeID }
+        if isAnalysisScope, currentScopeID != nil,
+           !catalogNames(module: currentCatalogModule, typeID: nil).isEmpty {
+            options.append(LibraryErrorType(id: Self.legacyTypeSelection, name: "未分类"))
+        }
+        return options
     }
-    private var currentScopeID: String? { isQuantityScope ? currentModule : currentTypeID }
+    private var currentScopeID: String? {
+        if isQuantityScope { return currentModule }
+        if isAnalysisScope, !types.contains(where: { $0.id == currentTypeID }) { return nil }
+        return currentTypeID
+    }
 
     var body: some View {
         NativeEditorDialog(
@@ -1278,12 +1290,12 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                          : currentTypeTitle)
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    if showsCrossType || types.contains(where: { $0.id != currentScopeID }) {
+                    if showsCrossType || !browsableTypes.isEmpty {
                         Button(showsCrossType
-                               ? (currentTypeID == nil
+                               ? (currentScopeID == nil
                                   ? (isQuantityScope ? "返回当前题型" : "返回未分类")
                                   : "返回当前\(typeLabel)")
-                               : (currentTypeID == nil
+                               : (currentScopeID == nil
                                   ? (isQuantityScope ? "＋ 跨题型选择" : "选择\(typeLabel)")
                                   : "＋ 跨\(typeLabel)选择")) {
                         if showsCrossType {
@@ -1291,9 +1303,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                             browsingTypeSelection = currentScopeID ?? Self.legacyTypeSelection
                         } else {
                             showsCrossType = true
-                            browsingTypeSelection = types.first(where: { $0.id != currentScopeID })?.id
-                                ?? types.first?.id
-                                ?? Self.legacyTypeSelection
+                            browsingTypeSelection = browsableTypes.first?.id ?? Self.legacyTypeSelection
                         }
                         search = ""
                     }
@@ -1310,17 +1320,17 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                             } label: {
                                 Text(type.name)
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(activeTypeID == type.id ? AppTheme.accent : Color.primary)
+                                    .foregroundStyle(browsingTypeSelection == type.id ? AppTheme.accent : Color.primary)
                                     .padding(.horizontal, 9).frame(height: 28)
                                     .background(
-                                        activeTypeID == type.id ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
+                                        browsingTypeSelection == type.id ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
                                         in: Capsule()
                                     )
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    if types.isEmpty {
+                    if browsableTypes.isEmpty {
                         Text("暂无可切换的\(typeLabel)。")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
@@ -1359,12 +1369,11 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             .frame(maxHeight: .infinity)
         }
         .onAppear {
-            let available = Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: currentCatalogModule, records: records))
-            selected = LibraryKnowledgePointReferencePolicy.resolvingLocalReferences(
-                selection,
-                currentModule: currentCatalogModule,
-                availableNames: available
-            )
+            if isAnalysisScope {
+                selected = LibraryTagScopeMigration.normalizeAnalysisReferences(selection, validTypeIDs: Set(types.map(\.id)))
+            } else {
+                selected = LibraryKnowledgePointReferencePolicy.uniqueReferences(selection)
+            }
             browsingTypeSelection = currentScopeID ?? Self.legacyTypeSelection
             selectedGroupID = tagKind == .knowledgePoint ? nil : groups.first?.id
         }

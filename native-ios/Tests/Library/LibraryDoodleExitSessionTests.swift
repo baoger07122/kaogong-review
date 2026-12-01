@@ -1,9 +1,54 @@
 import Foundation
+import Combine
 import XCTest
 @testable import KaogongReviewNative
 
 @MainActor
 final class LibraryDoodleExitSessionTests: XCTestCase {
+    func testSplitToolSwitchPublishesOneChangePerCanvasAndSkipsRepeatedSelection() throws {
+        let suite = "test.doodle-tools.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let material = PencilDrawingController(defaults: defaults)
+        let question = PencilDrawingController(defaults: defaults)
+        var materialChanges = 0
+        var questionChanges = 0
+        let materialObserver = material.$toolSettings.dropFirst().sink { settings in
+            materialChanges += 1
+            question.applyToolSettings(settings)
+        }
+        let questionObserver = question.$toolSettings.dropFirst().sink { _ in questionChanges += 1 }
+        withExtendedLifetime((materialObserver, questionObserver)) {
+            material.selectEraserTool()
+            material.selectEraserTool()
+            material.selectPenTool()
+            material.selectPenTool()
+            XCTAssertEqual(materialChanges, 2)
+            XCTAssertEqual(questionChanges, 2)
+            XCTAssertEqual(material.toolSettings, question.toolSettings)
+            XCTAssertFalse(question.eraser)
+        }
+    }
+
+    func testSplitCanvasesStayMountedOnlyForTheirRecordAndLayout() {
+        let session = LibraryDoodleSession()
+        let recordID = "errors:split"
+        let namespace = "split-test"
+        session.present(
+            targetRecordID: recordID, drawingData: "", legacyPreviewDataURL: "", source: "test",
+            isSplitDrawing: true, splitCanvasHostNamespace: namespace, exitsBeforeEncoding: true
+        ) { _, _, _, _ in nil }
+        let host = LibraryDoodleSession.splitHostID(namespace: namespace, recordID: recordID, layout: .vertical, pane: .material)
+        session.noteSplitCanvasMounted(host)
+        session.dismiss()
+
+        XCTAssertTrue(session.retainsSplitCanvas(for: recordID, layout: .vertical, hostID: host))
+        XCTAssertFalse(session.retainsSplitCanvas(for: recordID, layout: .horizontal, hostID: host))
+        XCTAssertFalse(session.retainsSplitCanvas(for: "errors:somewhere-else", layout: .vertical, hostID: host))
+        session.noteSplitCanvasUnmounted(host)
+        XCTAssertFalse(session.retainsSplitCanvas(for: recordID, layout: .vertical, hostID: host))
+    }
+
     func testSplitCloseWaitsForBothDrawings() async throws {
         let session = LibraryDoodleSession()
         let recordID = "errors:split"
