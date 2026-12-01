@@ -79,6 +79,7 @@ struct KnowledgePointManagerView: View {
     @State private var showsTagDisplaySettings = false
 
     private var selectedTypeID: String? { isTypedCatalogTag ? selectedVerbalTypeID : nil }
+    private var isDataAnalysis: Bool { subject.name == SubjectDefinition.dataAnalysisSubject }
     private var errorTypeLabel: String { subject.name == "资料分析" ? "错误类型" : "题型" }
     private var isTypedCatalogTag: Bool {
         kind.groupCategory != nil && LibraryErrorTypeSubject(rawValue: subject.name) != nil
@@ -101,8 +102,9 @@ struct KnowledgePointManagerView: View {
     private var isVerbalKnowledgePoint: Bool { LibraryErrorTypeSubject(rawValue: subject.name) != nil && kind == .knowledgePoint }
     private var verbalTypes: [LibraryErrorType] {
         guard let typeSubject = LibraryErrorTypeSubject(rawValue: subject.name) else { return [] }
-        return LibraryErrorTypeRepository.types(for: typeSubject, records: records)
-            .filter { typeSubject == .verbalReasoning ? $0.module == module : $0.isAvailable(in: module) }
+        let types = LibraryErrorTypeRepository.types(for: typeSubject, records: records)
+        if typeSubject == .dataAnalysis { return types }
+        return types.filter { typeSubject == .verbalReasoning ? $0.module == module : $0.isAvailable(in: module) }
     }
 
     private var legacyKnowledgePoints: [String] {
@@ -117,11 +119,11 @@ struct KnowledgePointManagerView: View {
     private var legacyTypeOptionTitle: String? {
         guard isTypedCatalogTag else { return nil }
         if kind == .mistakeTag { return "未分类" }
-        if hasLegacyKnowledgePoints { return "旧考点" }
+        if hasLegacyKnowledgePoints { return "未分类" }
         let legacyGroups = LibraryKnowledgePointGroupRepository.groups(
             subject: subject.name, module: module, category: .knowledgePoint, records: records
         )
-        return legacyGroups.isEmpty ? nil : "通用考点"
+        return legacyGroups.isEmpty ? nil : "未分类"
     }
 
     private var selectedVerbalType: LibraryErrorType? {
@@ -140,7 +142,7 @@ struct KnowledgePointManagerView: View {
     }
 
     private var saveScopeTitle: String {
-        [subject.name, moduleDisplayName(module), selectedVerbalTypeName]
+        [subject.name, isDataAnalysis ? nil : moduleDisplayName(module), selectedVerbalTypeName]
             .compactMap { $0 }
             .joined(separator: " → ")
     }
@@ -169,6 +171,7 @@ struct KnowledgePointManagerView: View {
     }
 
     private func modules(for subject: SubjectDefinition) -> [String] {
+        if subject.name == SubjectDefinition.dataAnalysisSubject { return [LibraryTagScopeMigration.dataAnalysisModule] }
         guard subject.name == "数量关系" else { return subject.modules }
         let types = QuantityQuestionTypeRepository.types(records: records)
         return kind == .errorCause ? [TagLibraryRepository.sharedQuantityCauseModule] + types : types + [""]
@@ -196,7 +199,7 @@ struct KnowledgePointManagerView: View {
                         .foregroundStyle(AppTheme.success)
                 }
 
-                if subject.isFlat {
+                if subject.isFlat || isDataAnalysis {
                     subjectSelector
                 } else {
                     ViewThatFits(in: .horizontal) {
@@ -542,6 +545,15 @@ struct KnowledgePointManagerView: View {
             )
         }
         .onAppear { selectDefaultGroupIfNeeded() }
+        .task(id: subject.name) {
+            guard isDataAnalysis else { return }
+            do {
+                try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: modelContext)
+                selectDefaultGroupIfNeeded()
+            } catch {
+                errorMessage = "资料分析标签归并失败：\(error.localizedDescription)"
+            }
+        }
         .onChange(of: subject.name) { _, _ in moveTypeChangedScope(); selectDefaultGroupIfNeeded() }
         .onChange(of: module) { _, _ in moveTypeChangedScope(); selectDefaultGroupIfNeeded() }
         .onChange(of: selectedVerbalTypeID) { _, _ in moveTypeChangedScope(); selectDefaultGroupIfNeeded() }
@@ -556,8 +568,8 @@ struct KnowledgePointManagerView: View {
                   !ids.contains(verbalTypeSelection) else { return }
             self.verbalTypeSelection = nil
         }
-        .onChange(of: hasLegacyKnowledgePoints) { _, hasPoints in
-            if isVerbalKnowledgePoint, !hasPoints, verbalTypeSelection == Self.legacyVerbalType {
+        .onChange(of: legacyTypeOptionTitle) { _, title in
+            if title == nil, verbalTypeSelection == Self.legacyVerbalType {
                 verbalTypeSelection = nil
             }
         }

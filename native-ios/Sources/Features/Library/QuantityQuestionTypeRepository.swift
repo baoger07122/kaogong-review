@@ -108,7 +108,7 @@ enum QuantityQuestionTypeRepository {
     }
 
     private static func updateRecordModules(from oldName: String, to newName: String?, records: [StoredRecord]) throws {
-        for record in records where record.collection == "errors" {
+        for record in records where record.collection == "errors" || record.collection == "notes" {
             guard var object = record.jsonObject else { continue }
             let subject = nonEmpty(object["subject"] as? String)
                 ?? nonEmpty(record.subject)
@@ -116,10 +116,27 @@ enum QuantityQuestionTypeRepository {
             let module = nonEmpty(object["module"] as? String)
                 ?? nonEmpty(record.module)
                 ?? nonEmpty(record.indexObject?["module"] as? String)
-            guard subject == "数量关系", module == oldName else { continue }
-            object["module"] = newName ?? ""
+            guard subject == "数量关系" else { continue }
+            let movesRecordType = module == oldName
+            let original = object["knowledgePointRefs"] as? [[String: String]] ?? []
+            let updated = original.map { reference in
+                guard reference["module"] == oldName, reference["typeID"] == nil else { return reference }
+                var reference = reference
+                reference["module"] = newName ?? ""
+                return reference
+            }
+            guard movesRecordType || original != updated else { continue }
+            if movesRecordType { object["module"] = newName ?? "" }
+            if original != updated {
+                var seen: [[String: String]] = []
+                object["knowledgePointRefs"] = updated.filter { reference in
+                    guard !seen.contains(reference) else { return false }
+                    seen.append(reference)
+                    return true
+                }
+            }
             record.replacePayload(try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
-            record.module = newName
+            if movesRecordType { record.module = newName }
             record.updatedAt = .now
         }
     }
@@ -133,10 +150,10 @@ enum QuantityQuestionTypeRepository {
                 var library = object["value"] as? [String: Any],
                 let values = library.removeValue(forKey: oldName)
             else { continue }
-            if let newName {
+            if let destination = newName ?? (kind == .knowledgePoint ? "" : nil) {
                 let oldValues = values as? [String] ?? []
-                let existingValues = library[newName] as? [String] ?? []
-                library[newName] = orderedUnique(existingValues + oldValues)
+                let existingValues = library[destination] as? [String] ?? []
+                library[destination] = orderedUnique(existingValues + oldValues)
             }
             object["value"] = library
             record.replacePayload(try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
@@ -189,7 +206,7 @@ enum QuantityQuestionTypeRepository {
             let shouldCapture: Bool
             if record.collection == "keyvalue" {
                 shouldCapture = keyValueIDs.contains(record.recordID)
-            } else if record.collection == "errors" {
+            } else if record.collection == "errors" || record.collection == "notes" {
                 let object = record.jsonObject ?? [:]
                 let subject = nonEmpty(object["subject"] as? String)
                     ?? nonEmpty(record.subject)
@@ -197,7 +214,10 @@ enum QuantityQuestionTypeRepository {
                 let module = nonEmpty(object["module"] as? String)
                     ?? nonEmpty(record.module)
                     ?? nonEmpty(record.indexObject?["module"] as? String)
-                shouldCapture = subject == "数量关系" && module == sourceModule
+                let references = (object["knowledgePointRefs"] as? [[String: String]] ?? [])
+                    + (object["mistakeTagRefs"] as? [[String: String]] ?? [])
+                shouldCapture = subject == "数量关系"
+                    && (module == sourceModule || references.contains { $0["module"] == sourceModule })
             } else {
                 shouldCapture = false
             }

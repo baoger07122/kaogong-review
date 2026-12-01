@@ -364,20 +364,17 @@ enum LibraryMistakeTagRepository {
             let recordSubject = nonEmpty(object["subject"] as? String)
                 ?? nonEmpty(record.subject)
                 ?? nonEmpty(record.indexObject?["subject"] as? String)
-            let recordModule = nonEmpty(object["module"] as? String)
-                ?? nonEmpty(record.module)
-                ?? nonEmpty(record.indexObject?["module"] as? String)
-            guard recordSubject == "数量关系", recordModule == sourceModule else { continue }
+            guard recordSubject == "数量关系" else { continue }
 
             let references = LibraryMistakeTagPolicy.references(from: object)
-            let updated = references.map { reference in
+            let updated = LibraryKnowledgePointReferencePolicy.uniqueReferences(references.map { reference in
                 guard reference.module == sourceModule, reference.typeID == nil else { return reference }
                 return LibraryKnowledgePointReference(
                     module: destinationModule.isEmpty ? nil : destinationModule,
                     typeID: nil,
                     name: reference.name
                 )
-            }
+            })
             guard updated != references else { continue }
             object["mistakeTagRefs"] = updated.map(\.jsonValue)
             guard let payload = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { continue }

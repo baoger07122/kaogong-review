@@ -108,7 +108,6 @@ private struct LibraryDetailPageVersion: Equatable {
     let didFail: Bool
     let showsMaterial: Bool
     let splitDirection: LibraryDoodleLayoutDirection
-    let drawingPane: LibraryDoodlePane?
     let isShowingSplitDoodle: Bool
     let redoEnabled: Bool
     let redoAttempt: LibraryRedoAttempt
@@ -338,18 +337,6 @@ struct LibraryRecordDetailView: View {
                 case .reopen: openDoodle()
                 }
             }
-            .onChange(of: doodleSession.activeSplitDrawingPane) { oldPane, newPane in
-                guard doodleSession.isPresented,
-                      let oldPane,
-                      let newPane,
-                      oldPane != newPane else { return }
-                doodleSession.canvas.controller.beginDrawingReload()
-                doodleSession.canvas.drawingData = doodleSession.splitDrawingData(
-                    for: newPane,
-                    layout: splitDoodleLayoutDirection
-                )
-                doodleSession.canvas.legacyPreviewDataURL = ""
-            }
     }
 
     private var detailNavigationDestination: some View {
@@ -499,7 +486,6 @@ struct LibraryRecordDetailView: View {
             didFail: payloadDecodeFailed,
             showsMaterial: showsDetachedDataAnalysisMaterial,
             splitDirection: splitDoodleLayoutDirection,
-            drawingPane: doodleSession.activeSplitDrawingPane,
             isShowingSplitDoodle: showsDetachedDataAnalysisMaterial && doodleSession.isPresented,
             redoEnabled: isRedoPractice,
             redoAttempt: redoAttempt,
@@ -842,10 +828,11 @@ struct LibraryRecordDetailView: View {
     private func splitDoodleBinding(for pane: LibraryDoodlePane) -> Binding<String> {
         let layout = splitDoodleLayoutDirection
         let session = doodleSession
+        let recordID = activeRecordID
         return Binding(
             get: { session.splitDrawingData(for: pane, layout: layout) },
             set: { value in
-                session.updateSplitDrawingData(value, for: pane, layout: layout)
+                session.updateSplitDrawingData(value, for: pane, layout: layout, recordID: recordID)
             }
         )
     }
@@ -2774,7 +2761,6 @@ struct LibraryRecordDetailView: View {
         let initialSplitBaseline = hasPendingValuesForTarget
             ? doodleSession.splitDrawingBaselineValues()
             : storedSplitValues
-        let initialPane: LibraryDoodlePane? = opensSplitDoodle ? .material : nil
         let initialDrawing = opensSplitDoodle
             ? initialSplitValues[splitDoodleStorageKey(pane: .material, layout: splitDoodleLayoutDirection)] ?? ""
             : drawingData
@@ -2784,7 +2770,7 @@ struct LibraryRecordDetailView: View {
             legacyPreviewDataURL: opensSplitDoodle ? "" : (drawingData.isEmpty
                 ? (firstText(["drawingPreview", "doodle", "drawingDataURL"]) ?? "") : ""),
             source: "library-record-detail",
-            splitDrawingPane: initialPane,
+            isSplitDrawing: opensSplitDoodle,
             splitDrawingValues: initialSplitValues,
             splitDrawingBaseline: initialSplitBaseline,
             splitDrawingLayoutDirection: splitDoodleLayoutDirection,
@@ -2825,7 +2811,7 @@ struct LibraryRecordDetailView: View {
               !doodleSession.isLoadingDrawing,
               doodleSession.targetRecordID == activeRecordID,
               let targetRecord = record,
-              doodleSession.hasUnsavedDrawingChanges || doodleSession.canvas.controller.hasPendingDrawingPublish else { return }
+              doodleSession.hasUnsavedDrawingChanges || doodleSession.hasPendingDrawingPublish else { return }
         let targetID = activeRecordID
         let saveKey = "\(targetID)|\(doodleSession.presentationGeneration)|\(doodleSession.userDrawingRevision)|\(doodleSession.hasPendingSplitDrawingChanges)"
         guard lastBackgroundDoodleSaveKey != saveKey,
@@ -2874,11 +2860,7 @@ struct LibraryRecordDetailView: View {
                 }
             }
         }
-        if targetSession.canvas.controller.hasPendingDrawingPublish {
-            targetSession.commitCurrentDrawing(saveSnapshot)
-        } else {
-            saveSnapshot()
-        }
+        targetSession.commitCurrentDrawing(saveSnapshot)
     }
 
     private func saveOrdinaryDoodle(
@@ -3254,11 +3236,12 @@ struct LibraryRecordDetailView: View {
     }
 
     private var typedKnowledgePointNames: Set<String> {
-        var names = Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: activeModule, records: records))
+        let catalogModule = isDataAnalysis ? LibraryTagScopeMigration.dataAnalysisModule : activeModule
+        var names = Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: catalogModule, records: records))
         guard let typeSubject = LibraryErrorTypeSubject(rawValue: activeSubject) else { return names }
-        for type in LibraryErrorTypeRepository.types(for: typeSubject, records: records).filter({ $0.isAvailable(in: activeModule) }) {
+        for type in LibraryErrorTypeRepository.types(for: typeSubject, records: records) where typeSubject.accepts(type, in: activeModule) {
             names.formUnion(VerbalReasoningKnowledgePointRepository.tags(
-                module: activeModule, typeID: type.id, records: records, subject: activeSubject
+                module: catalogModule, typeID: type.id, records: records, subject: activeSubject
             ))
         }
         return names

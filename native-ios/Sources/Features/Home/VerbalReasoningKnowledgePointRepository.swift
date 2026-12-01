@@ -95,7 +95,8 @@ enum VerbalReasoningKnowledgePointRepository {
         }
         guard let typeSubject = LibraryErrorTypeSubject(rawValue: subject) else { return names }
         for type in LibraryErrorTypeRepository.types(for: typeSubject, records: records) {
-            guard let module = type.module else { continue }
+            let catalogModule = typeSubject == .dataAnalysis ? LibraryTagScopeMigration.dataAnalysisModule : type.module
+            guard let module = catalogModule else { continue }
             names.formUnion(tags(module: module, typeID: type.id, records: records, subject: subject))
         }
         return names
@@ -430,7 +431,8 @@ enum VerbalReasoningKnowledgePointRepository {
             return LibraryKnowledgePointReferencePolicy.uniqueReferences(candidates + [source])
         }
         for type in LibraryErrorTypeRepository.types(for: errorTypeSubject, records: records) {
-            guard let module = type.module else { continue }
+            let catalogModule: String? = errorTypeSubject == .dataAnalysis ? LibraryTagScopeMigration.dataAnalysisModule : type.module
+            guard let module = catalogModule else { continue }
             if tags(module: module, typeID: type.id, records: records, subject: subject).contains(name) {
                 candidates.append(LibraryKnowledgePointReference(module: module, typeID: type.id, name: name))
             }
@@ -446,9 +448,9 @@ enum VerbalReasoningKnowledgePointRepository {
     ) -> String {
         let module = SubjectDefinition.moduleTitle(reference.module ?? subject, subject: subject)
         guard let typeID = reference.typeID else {
-            return "\(module) · 旧考点"
+            return "\(module) · 未分类"
         }
-        let typeName = types.first(where: { $0.id == typeID && $0.module == reference.module })?.name ?? "题型已删除"
+        let typeName = types.first(where: { $0.id == typeID })?.name ?? "题型已删除"
         return "\(module) · \(typeName)"
     }
 

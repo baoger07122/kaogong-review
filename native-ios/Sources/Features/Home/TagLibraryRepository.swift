@@ -372,12 +372,16 @@ enum TagLibraryRepository {
                 && objectSubject == "言语理解"
                 && subject == "言语理解"
             let recordModule = record.module ?? (record.indexObject?["module"] as? String) ?? ""
+            let isAnalysisKnowledgePoint = kind == .knowledgePoint
+                && objectSubject == SubjectDefinition.dataAnalysisSubject
+                && module == LibraryTagScopeMigration.dataAnalysisModule
             let matchesModule = record.module == module
                 || (kind == .knowledgePoint && recordModule == module)
+                || isAnalysisKnowledgePoint
                 || (kind == .errorCause && module == sharedQuantityCauseModule && objectSubject == "数量关系")
             let hasSourceReference = kind == .knowledgePoint
                 && record.collection == "errors"
-                && (isVerbalErrorKnowledgePoint || recordModule.isEmpty)
+                && (isVerbalErrorKnowledgePoint || objectSubject == SubjectDefinition.dataAnalysisSubject || recordModule.isEmpty)
                 && (record.jsonObject?["knowledgePointRefs"] as? [[String: Any]] ?? []).contains {
                     ($0["module"] as? String ?? "") == module
                         && ($0["typeID"] as? String) == typeID

@@ -65,7 +65,7 @@ struct QuantityQuestionTypeManagerView: View {
             if let deletingName {
                 NativeDeleteDialog(
                     title: "删除数量题型",
-                    message: "确定删除“\(deletingName)”？已有题目将改为未分类；考点分类会移除，错因标签及分组会保留并归到未分类。",
+                    message: "删除“\(deletingName)”后，相关错题、考点和错因标签会归入未分类。",
                     onDelete: { remove(deletingName) },
                     onCancel: { self.deletingName = nil }
                 )

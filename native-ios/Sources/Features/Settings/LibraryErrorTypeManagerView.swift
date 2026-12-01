@@ -141,9 +141,14 @@ struct LibraryErrorTypeManagerView: View {
             } else if let deletingType {
                 NativeDeleteDialog(
                     title: "删除\(typeLabel)",
-                    message: "删除“\(deletingType.name)”后，相关错题会归入未分类。",
+                    message: "删除“\(deletingType.name)”后，相关错题、考点和错因标签会归入未分类。",
                     onDelete: {
-                        if save(types.filter { $0.id != deletingType.id }) { self.deletingType = nil }
+                        do {
+                            try LibraryTagScopeMigration.delete(deletingType, subject: subject, in: modelContext)
+                            self.deletingType = nil
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
                     },
                     onCancel: { self.deletingType = nil }
                 )

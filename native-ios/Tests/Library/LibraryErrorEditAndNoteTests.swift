@@ -202,6 +202,126 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         }
     }
 
+    func testAnalysisTagMigrationAndTypeDeletionPreserveBothKindsOfReferences() throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        func records() throws -> [StoredRecord] { try context.fetch(FetchDescriptor<StoredRecord>()) }
+
+        let subject = LibraryErrorTypeSubject.dataAnalysis
+        let type = LibraryErrorType(id: "chart", name: "图表研判", module: "综合题")
+        let another = LibraryErrorType(id: "compare", name: "比较", module: "单题")
+        let module = LibraryTagScopeMigration.dataAnalysisModule
+        try LibraryErrorTypeRepository.save([type, another], for: subject, module: nil, records: records(), context: context)
+        for oldModule in ["单题", "综合题"] {
+            try TagLibraryRepository.add(
+                "共同考点", kind: .knowledgePoint, module: oldModule,
+                records: records(), context: context, subject: subject.rawValue
+            )
+        }
+        let reference = LibraryKnowledgePointReference(module: "综合题", typeID: type.id, name: "读数")
+        let group = try XCTUnwrap(LibraryKnowledgePointGroupRepository.addGroup(
+            "读图", subject: subject.rawValue, module: "综合题", typeID: type.id, records: records(), context: context
+        ))
+        try VerbalReasoningKnowledgePointRepository.add(
+            reference.name, module: "综合题", typeID: type.id, records: records(), context: context,
+            groupID: group.id, subject: subject.rawValue
+        )
+        try LibraryMistakeTagRepository.add(
+            reference.name, subject: subject.rawValue, module: "综合题", typeID: type.id, records: records(), context: context
+        )
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "subject": subject.rawValue, "module": "综合题", "title": "原题",
+            "errorTypeID": type.id, "knowledgePointRefs": [reference.jsonValue],
+            "mistakeTagRefs": [reference.jsonValue]
+        ])
+        let record = StoredRecord(
+            collection: "errors", recordID: "tagged-analysis", payload: payload, subject: subject.rawValue, module: "综合题"
+        )
+        context.insert(record)
+        try context.save()
+
+        try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: context)
+        let flattenedPayload = record.payload
+        try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: context)
+        XCTAssertEqual(record.payload, flattenedPayload)
+        XCTAssertEqual(TagLibraryRepository.tags(kind: .knowledgePoint, module: module, records: try records()), ["共同考点"])
+        XCTAssertTrue(TagLibraryRepository.tags(kind: .knowledgePoint, module: "单题", records: try records()).isEmpty)
+        let typedRef = LibraryKnowledgePointReference(module: module, typeID: type.id, name: reference.name)
+        let flattened = try XCTUnwrap(record.jsonObject)
+        XCTAssertEqual(flattened["errorTypeID"] as? String, type.id)
+        XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: flattened), [typedRef])
+        XCTAssertEqual(LibraryMistakeTagPolicy.references(from: flattened), [typedRef])
+
+        try LibraryTagScopeMigration.delete(type, subject: subject, in: context)
+        let reassigned = try XCTUnwrap(record.jsonObject)
+        let unclassified = LibraryKnowledgePointReference(module: module, name: reference.name)
+        XCTAssertEqual(LibraryErrorTypeRepository.types(for: subject, records: try records()), [another])
+        XCTAssertEqual(Set(TagLibraryRepository.tags(kind: .knowledgePoint, module: module, records: try records())), ["共同考点", "读数"])
+        XCTAssertEqual(
+            LibraryMistakeTagRepository.tags(subject: subject.rawValue, module: module, typeID: nil, records: try records()),
+            ["读数"]
+        )
+        XCTAssertNil(reassigned["errorTypeID"])
+        XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: reassigned), [unclassified])
+        XCTAssertEqual(LibraryMistakeTagPolicy.references(from: reassigned), [unclassified])
+        XCTAssertEqual(LibraryKnowledgePointGroupRepository.groupID(
+            for: reference.name, subject: subject.rawValue, module: module, records: try records()
+        ), group.id)
+        XCTAssertEqual(reassigned["title"] as? String, "原题")
+        XCTAssertEqual(record.module, "综合题")
+    }
+
+    func testQuantityTypeDeletionPreservesKnowledgePointsInUnclassifiedCatalog() throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        func records() throws -> [StoredRecord] { try context.fetch(FetchDescriptor<StoredRecord>()) }
+        let type = "工程问题"
+        let subject = "数量关系"
+        try QuantityQuestionTypeRepository.add(type, records: records(), context: context)
+        try TagLibraryRepository.add(
+            "效率", kind: .knowledgePoint, module: type, records: records(), context: context, subject: subject
+        )
+        try TagLibraryRepository.add(
+            "效率", kind: .knowledgePoint, module: "", records: records(), context: context, subject: subject
+        )
+        try TagLibraryRepository.add(
+            "轮班", kind: .knowledgePoint, module: type, records: records(), context: context, subject: subject
+        )
+        try LibraryMistakeTagRepository.add(
+            "漏算", subject: subject, module: type, typeID: nil, records: records(), context: context
+        )
+        let record = StoredRecord(
+            collection: "errors", recordID: "quantity-example",
+            payload: try JSONSerialization.data(withJSONObject: [
+                "subject": subject, "module": type,
+                "knowledgePointRefs": [LibraryKnowledgePointReference(module: type, name: "效率").jsonValue],
+                "mistakeTagRefs": [LibraryKnowledgePointReference(module: type, name: "漏算").jsonValue]
+            ]),
+            subject: subject, module: type
+        )
+        context.insert(record)
+        try context.save()
+
+        try QuantityQuestionTypeRepository.delete(type, records: records(), context: context)
+
+        XCTAssertFalse(QuantityQuestionTypeRepository.types(records: try records()).contains(type))
+        XCTAssertEqual(TagLibraryRepository.tags(kind: .knowledgePoint, module: "", records: try records()), ["效率", "轮班"])
+        XCTAssertTrue(TagLibraryRepository.tags(kind: .knowledgePoint, module: type, records: try records()).isEmpty)
+        XCTAssertEqual(LibraryMistakeTagRepository.tags(subject: subject, module: "", typeID: nil, records: try records()), ["漏算"])
+        XCTAssertNil(record.module)
+        let saved = try XCTUnwrap(record.jsonObject)
+        XCTAssertEqual(LibraryKnowledgePointReferencePolicy.references(from: saved), [
+            LibraryKnowledgePointReference(module: nil, name: "效率")
+        ])
+        XCTAssertEqual(LibraryMistakeTagPolicy.references(from: saved), [
+            LibraryKnowledgePointReference(module: nil, name: "漏算")
+        ])
+    }
+
     func testQuoteRemovesGrayFillAndPreservesColoredHighlight() {
         let text = NSMutableAttributedString(string: "引用高亮")
         text.addAttribute(.backgroundColor, value: UIColor.lightGray, range: NSRange(location: 0, length: 2))

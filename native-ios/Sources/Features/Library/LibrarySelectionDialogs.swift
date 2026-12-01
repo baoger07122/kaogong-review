@@ -1176,6 +1176,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     }
     private var isQuantityScope: Bool { subject == "数量关系" }
     private var currentCatalogModule: String {
+        if subject == SubjectDefinition.dataAnalysisSubject { return LibraryTagScopeMigration.dataAnalysisModule }
         let module = currentModule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard module.isEmpty, !isQuantityScope else { return module }
         return SubjectDefinition.all.first(where: { $0.name == subject })?.modules.first ?? subject
@@ -1183,10 +1184,6 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
 
     private var activeModule: String {
         if isQuantityScope { return activeTypeID ?? currentCatalogModule }
-        if subject == SubjectDefinition.dataAnalysisSubject, let activeTypeID,
-           let catalogModule = types.first(where: { $0.id == activeTypeID })?.module, !catalogModule.isEmpty {
-            return catalogModule
-        }
         return currentCatalogModule
     }
     private var canAddInScope: Bool { isQuantityScope || !activeModule.isEmpty }
@@ -1210,7 +1207,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         return browsingTypeSelection
     }
     private var activeTypeName: String {
-        guard let activeTypeID else { return tagKind == .mistakeTag ? "未分类" : "旧考点" }
+        guard let activeTypeID else { return "未分类" }
         return types.first(where: { $0.id == activeTypeID })?.name ?? deletedTypeLabel
     }
     private var currentTypeTitle: String {
@@ -1284,7 +1281,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                     if showsCrossType || types.contains(where: { $0.id != currentScopeID }) {
                         Button(showsCrossType
                                ? (currentTypeID == nil
-                                  ? (isQuantityScope ? "返回当前题型" : (tagKind == .mistakeTag ? "返回未分类" : "返回旧考点"))
+                                  ? (isQuantityScope ? "返回当前题型" : "返回未分类")
                                   : "返回当前\(typeLabel)")
                                : (currentTypeID == nil
                                   ? (isQuantityScope ? "＋ 跨题型选择" : "选择\(typeLabel)")
@@ -1456,7 +1453,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                 origin = sourceTypes.first(where: { $0.module == sourceModule && $0.id == typeID })?.name
                     ?? deletedTypeLabel
             } else {
-                origin = tagKind == .mistakeTag ? "未分类" : "旧考点"
+                origin = "未分类"
             }
             return "\(sourceModule) · \(origin) · \(tagKind.rawValue) \(reference.name)"
         }

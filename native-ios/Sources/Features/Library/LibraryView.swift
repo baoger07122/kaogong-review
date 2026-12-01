@@ -77,8 +77,12 @@ struct LibraryView: View {
             snapshotCache.invalidate()
             recordListCache.invalidate()
             ReviewSourceMetadataCache.shared.removeAll()
+            flattenAnalysisTagScope()
         }
-        .task { await runLegacyIndexMigrationIfNeeded() }
+        .task {
+            flattenAnalysisTagScope()
+            await runLegacyIndexMigrationIfNeeded()
+        }
         .onChange(of: quantityQuestionTypes) { _, values in
             if !selectedQuantityType.isEmpty,
                selectedQuantityType != "未分类",
@@ -411,6 +415,15 @@ struct LibraryView: View {
     private func replaceCurrentRoute(with route: LibraryRoute) {
         guard !navigationPath.isEmpty else { return }
         navigationPath[navigationPath.count - 1] = route
+    }
+
+    @MainActor
+    private func flattenAnalysisTagScope() {
+        do {
+            try LibraryTagScopeMigration.flattenAnalysisIfNeeded(in: modelContext)
+        } catch {
+            NativePerformanceLog.event("library analysis tag scope migration failed: \(error.localizedDescription)")
+        }
     }
 
     @MainActor
@@ -1091,6 +1104,12 @@ struct LibraryView: View {
 
     private var knowledgePointFilterGroups: [LibraryKnowledgePointGroup] {
         if let subject = errorTypeSubject {
+            if subject == .dataAnalysis, selectedErrorType != .all {
+                return LibraryKnowledgePointGroupRepository.groups(
+                    subject: subject.rawValue, module: LibraryTagScopeMigration.dataAnalysisModule,
+                    typeID: selectedErrorType.selectedID, records: records
+                )
+            }
             if let selectedID = selectedErrorType.selectedID,
                let type = errorTypes.first(where: { $0.id == selectedID }),
                let module = type.module ?? scope.module {
@@ -1108,6 +1127,7 @@ struct LibraryView: View {
     }
 
     private var knowledgePointFilterModule: String? {
+        if errorTypeSubject == .dataAnalysis { return LibraryTagScopeMigration.dataAnalysisModule }
         if let module = scope.module { return module }
         if scope.subject == "言语理解",
            let selectedID = selectedErrorType.selectedID,
@@ -1146,6 +1166,9 @@ struct LibraryView: View {
     }
 
     private var mistakeTagFilterScope: (module: String, typeID: String?)? {
+        if errorTypeSubject == .dataAnalysis, selectedErrorType != .all {
+            return (LibraryTagScopeMigration.dataAnalysisModule, selectedErrorType.selectedID)
+        }
         if let selectedID = selectedErrorType.selectedID,
            let type = errorTypes.first(where: { $0.id == selectedID }) {
             let modules = type.module.map { [$0] }
@@ -1193,7 +1216,8 @@ struct LibraryView: View {
 
     private func buildMistakeTagFilterEntries() -> [LibraryKnowledgePointPickerEntry] {
         guard kind == .errors else { return [] }
-        let modules = Array(Set(sortedScopedRecords.compactMap { record in
+        let modules = errorTypeSubject == .dataAnalysis ? [LibraryTagScopeMigration.dataAnalysisModule] :
+            Array(Set(sortedScopedRecords.compactMap { record in
             nonEmpty(record.module) ?? nonEmpty(record.indexObject?["module"] as? String)
         }).union(scope.module.map { [$0] } ?? [])).sorted()
         var catalogScopes: [(module: String, typeID: String?)] = []
@@ -1201,15 +1225,13 @@ struct LibraryView: View {
         if errorTypeSubject != nil {
             if let selectedID = selectedErrorType.selectedID,
                let type = errorTypes.first(where: { $0.id == selectedID }) {
-                let typeModules = type.module.map { [$0] }
-                    ?? scope.module.map { [$0] }
-                    ?? Array(modules)
+                let typeModules = errorTypeSubject == .dataAnalysis
+                    ? modules : (type.module.map { [$0] } ?? scope.module.map { [$0] } ?? modules)
                 catalogScopes.append(contentsOf: typeModules.map { ($0, selectedID) })
             } else if selectedErrorType != .unclassified {
                 for type in errorTypes {
-                    let typeModules = type.module.map { [$0] }
-                        ?? scope.module.map { [$0] }
-                        ?? Array(modules)
+                    let typeModules = errorTypeSubject == .dataAnalysis
+                        ? modules : (type.module.map { [$0] } ?? scope.module.map { [$0] } ?? modules)
                     catalogScopes.append(contentsOf: typeModules.map { ($0, type.id) })
                 }
             }
@@ -1293,7 +1315,8 @@ struct LibraryView: View {
         var recordReferences: [LibraryKnowledgePointReference] = []
         let referenceIndex = knowledgePointReferenceIndex
         let typeCatalog = errorTypeSubject.map { LibraryErrorTypeRepository.types(for: $0, records: records) } ?? []
-        let modules = Set(sortedScopedRecords.compactMap { record in
+        let modules = errorTypeSubject == .dataAnalysis ? Set([LibraryTagScopeMigration.dataAnalysisModule]) :
+            Set(sortedScopedRecords.compactMap { record in
             nonEmpty(record.module) ?? nonEmpty(record.indexObject?["module"] as? String)
         }).union(knowledgePointFilterModule.map { [$0] } ?? [])
 
@@ -1305,11 +1328,13 @@ struct LibraryView: View {
             for type in errorTypes {
                 if let selectedID = selectedErrorType.selectedID, selectedID != type.id { continue }
                 if selectedErrorType == .unclassified { continue }
+                let module: String? = typeSubject == .dataAnalysis
+                    ? LibraryTagScopeMigration.dataAnalysisModule : (type.module ?? scope.module)
                 for name in VerbalReasoningKnowledgePointRepository.tags(
-                    module: type.module ?? scope.module ?? "", typeID: type.id, records: records,
+                    module: module ?? "", typeID: type.id, records: records,
                     subject: typeSubject.rawValue
                 ) {
-                    catalogReferences.append(LibraryKnowledgePointReference(module: type.module ?? scope.module, typeID: type.id, name: name))
+                    catalogReferences.append(LibraryKnowledgePointReference(module: module, typeID: type.id, name: name))
                 }
             }
             if selectedErrorType == .all || selectedErrorType == .unclassified {
@@ -1338,10 +1363,10 @@ struct LibraryView: View {
             if nameCounts[reference.name, default: 0] > 1 {
                 let module = SubjectDefinition.moduleTitle(reference.module ?? scope.subject ?? "旧考点", subject: scope.subject)
                 if let typeID = reference.typeID {
-                    let typeName = typeCatalog.first(where: { $0.id == typeID && $0.module == reference.module })?.name ?? "题型已删除"
+                    let typeName = typeCatalog.first(where: { $0.id == typeID })?.name ?? "题型已删除"
                     title = "\(module) · \(typeName) · \(reference.name)"
                 } else {
-                    title = "\(module) · 旧考点 · \(reference.name)"
+                    title = "\(module) · 未分类 · \(reference.name)"
                 }
             } else {
                 title = reference.name
@@ -1386,15 +1411,17 @@ struct LibraryView: View {
             let typeSubject = scope.subject.flatMap(LibraryErrorTypeSubject.init(rawValue:))
             let catalog = snapshotCache.knowledgePointCatalog(records: records)
             let typedTypes = typeSubject.map { catalog.types(for: $0) } ?? []
+            let analysisModule = LibraryTagScopeMigration.dataAnalysisModule
             let modules = Set(errorRecords.compactMap { record in
                 nonEmpty(record.module) ?? nonEmpty(record.indexObject?["module"] as? String)
-            })
+            }).union([analysisModule])
             let legacyNamesByModule = Dictionary(uniqueKeysWithValues: modules.map { module in
                 (module, catalog.legacyNamesByModule[module] ?? [])
             })
             var typedNamesByScope: [String: Set<String>] = [:]
             for type in typedTypes {
-                let typeModules = type.module.map { [$0] } ?? Array(modules)
+                let typeModules = typeSubject == .dataAnalysis
+                    ? [analysisModule] : (type.module.map { [$0] } ?? Array(modules))
                 for module in typeModules {
                     typedNamesByScope["\(module)\u{1f}\(type.id)"] = catalog.typedNames(
                         module: module,
@@ -1423,7 +1450,9 @@ struct LibraryView: View {
         typedNamesByScope: [String: Set<String>]
     ) -> [LibraryKnowledgePointReference] {
         var object = record.indexObject ?? [:]
-        let recordModule = nonEmpty(record.module) ?? nonEmpty(object["module"] as? String)
+        let isAnalysis = (record.subject ?? object["subject"] as? String) == SubjectDefinition.dataAnalysisSubject
+        let recordModule: String? = isAnalysis
+            ? LibraryTagScopeMigration.dataAnalysisModule : (nonEmpty(record.module) ?? nonEmpty(object["module"] as? String))
         if nonEmpty(object["knowledgePoint"] as? String) == nil,
            let fallback = nonEmpty(object["point"] as? String) ?? nonEmpty(object["topic"] as? String) {
             object["knowledgePoint"] = fallback
@@ -1447,8 +1476,9 @@ struct LibraryView: View {
         return source.map { reference in
             if let typeID = reference.typeID {
                 if reference.module != nil { return reference }
-                let type = typedTypes.first(where: { $0.id == typeID && $0.isAvailable(in: recordModule) })
-                return LibraryKnowledgePointReference(module: type?.module ?? recordModule, typeID: typeID, name: reference.name)
+                let type = typedTypes.first { $0.id == typeID && $0.isAvailable(in: recordModule) }
+                let referenceModule = isAnalysis ? recordModule : (type?.module ?? recordModule)
+                return LibraryKnowledgePointReference(module: referenceModule, typeID: typeID, name: reference.name)
             }
             if reference.module != nil { return reference }
             if legacyNames.contains(reference.name) {

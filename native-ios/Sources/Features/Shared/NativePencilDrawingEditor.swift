@@ -261,6 +261,8 @@ struct NativePencilDrawingEditor: View {
     let isActive: Bool
     let minimumCanvasHeight: CGFloat
     let settingsPanelPresentedExternally: Bool
+    let usesSharedDrawingToolbar: Bool
+    let onBeginDrawing: (() -> Void)?
     let onClose: (() -> Void)?
     @StateObject private var controller: PencilDrawingController
     @State private var decodedLegacyImage: UIImage?
@@ -274,6 +276,8 @@ struct NativePencilDrawingEditor: View {
         minimumCanvasHeight: CGFloat = 260,
         settingsPanelPresentedExternally: Bool = false,
         controller: PencilDrawingController? = nil,
+        usesSharedDrawingToolbar: Bool = false,
+        onBeginDrawing: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         _encodedData = encodedData
@@ -283,6 +287,8 @@ struct NativePencilDrawingEditor: View {
         self.isActive = isActive
         self.minimumCanvasHeight = minimumCanvasHeight
         self.settingsPanelPresentedExternally = settingsPanelPresentedExternally
+        self.usesSharedDrawingToolbar = usesSharedDrawingToolbar
+        self.onBeginDrawing = onBeginDrawing
         self.onClose = onClose
         _controller = StateObject(wrappedValue: controller ?? PencilDrawingController())
     }
@@ -395,6 +401,8 @@ struct NativePencilDrawingEditor: View {
                 fingerDrawingEnabled: controller.fingerDrawingEnabled,
                 scrollEnabled: !transparentBackground,
                 isActive: isActive,
+                usesSharedDrawingToolbar: usesSharedDrawingToolbar,
+                onBeginDrawing: onBeginDrawing,
                 action: $controller.action
             )
             .contentShape(Rectangle())
@@ -422,6 +430,8 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
     let closeLabel: String
     let waitsForCloseFeedback: Bool
     let onActivate: (() -> Void)?
+    let onUndo: (() -> Void)?
+    let onClear: (() -> Void)?
     let onClose: (() -> Void)?
     let contextControls: ContextControls
 
@@ -435,6 +445,8 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
         closeLabel: String = "退出涂鸦",
         waitsForCloseFeedback: Bool = true,
         onActivate: (() -> Void)? = nil,
+        onUndo: (() -> Void)? = nil,
+        onClear: (() -> Void)? = nil,
         onClose: (() -> Void)?,
         @ViewBuilder contextControls: () -> ContextControls
     ) {
@@ -445,6 +457,8 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
         self.closeLabel = closeLabel
         self.waitsForCloseFeedback = waitsForCloseFeedback
         self.onActivate = onActivate
+        self.onUndo = onUndo
+        self.onClear = onClear
         self.onClose = onClose
         self.contextControls = contextControls()
     }
@@ -500,9 +514,9 @@ struct NativePencilDrawingToolbar<ContextControls: View>: View {
                 controller.selectEraserTool()
             }
             .accessibilityHint("只擦除橡皮擦范围内的笔迹")
-            tool("arrow.uturn.backward", label: "撤销", action: controller.undo)
+            tool("arrow.uturn.backward", label: "撤销", action: onUndo ?? controller.undo)
                 .disabled(onActivate != nil)
-            tool("trash", label: "清空涂鸦", action: controller.requestClear)
+            tool("trash", label: "清空涂鸦", action: onClear ?? controller.requestClear)
                 .disabled(onActivate != nil)
             tool("paintpalette", label: settingsAreVisible ? "收起画笔调节" : "展开画笔调节",
                  active: settingsAreVisible) {
@@ -666,6 +680,8 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
     let fingerDrawingEnabled: Bool
     let scrollEnabled: Bool
     let isActive: Bool
+    let usesSharedDrawingToolbar: Bool
+    let onBeginDrawing: (() -> Void)?
     @Binding var action: PencilAction?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self, controller: controller) }
@@ -673,6 +689,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> InteractivePencilCanvasView {
         let canvasStart = ProcessInfo.processInfo.systemUptime
         let canvas = InteractivePencilCanvasView()
+        canvas.usesSharedDrawingToolbar = usesSharedDrawingToolbar
         canvas.shouldBecomeFirstResponder = isActive
         canvas.isDrawingReady = false
         canvas.delegate = context.coordinator
@@ -717,7 +734,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
         canvas.alwaysBounceHorizontal = scrollEnabled
         canvas.alwaysBounceVertical = scrollEnabled
         canvas.isMultipleTouchEnabled = true
-        if canvas.window != nil, !canvas.isFirstResponder {
+        if !usesSharedDrawingToolbar, canvas.window != nil, !canvas.isFirstResponder {
             DispatchQueue.main.async { canvas.becomeFirstResponder() }
         }
         if let action { context.coordinator.apply(action, to: canvas) }
@@ -854,7 +871,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
                     self.controller.canvasLoadError = nil
                     canvas.isDrawingReady = true
                     canvas.isUserInteractionEnabled = self.parent.isActive
-                    if self.parent.isActive {
+                    if self.parent.isActive, !self.parent.usesSharedDrawingToolbar {
                         canvas.becomeFirstResponder()
                     }
                     self.controller.hasPendingDrawingPublish = false
@@ -874,7 +891,9 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
                     self.controller.canvasLoadError = nil
                     canvas.isDrawingReady = true
                     canvas.isUserInteractionEnabled = self.parent.isActive
-                    if self.parent.isActive { canvas.becomeFirstResponder() }
+                    if self.parent.isActive, !self.parent.usesSharedDrawingToolbar {
+                        canvas.becomeFirstResponder()
+                    }
                     self.controller.hasPendingDrawingPublish = false
                     LibraryPerformanceLog.mark("doodle.canvas.cache-attach", since: decodeStart)
                 }
@@ -900,7 +919,7 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
                     self.controller.canvasLoadError = nil
                     canvas.isDrawingReady = true
                     canvas.isUserInteractionEnabled = self.parent.isActive
-                    if self.parent.isActive {
+                    if self.parent.isActive, !self.parent.usesSharedDrawingToolbar {
                         canvas.becomeFirstResponder()
                     }
                     self.controller.hasPendingDrawingPublish = false
@@ -917,6 +936,13 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
             if !controller.hasPendingDrawingPublish {
                 controller.hasPendingDrawingPublish = true
             }
+        }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            if parent.usesSharedDrawingToolbar, !canvasView.isFirstResponder {
+                canvasView.becomeFirstResponder()
+            }
+            parent.onBeginDrawing?()
         }
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
@@ -1141,13 +1167,19 @@ private struct PencilCanvasRepresentable: UIViewRepresentable {
 private final class InteractivePencilCanvasView: PKCanvasView {
     var shouldBecomeFirstResponder = false
     var isDrawingReady = false
+    var usesSharedDrawingToolbar = false
+    private lazy var paneUndoManager = UndoManager()
+
+    override var undoManager: UndoManager? {
+        usesSharedDrawingToolbar ? paneUndoManager : super.undoManager
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return }
         isUserInteractionEnabled = isDrawingReady && shouldBecomeFirstResponder
         if #available(iOS 18.0, *) { isDrawingEnabled = true }
-        guard shouldBecomeFirstResponder else { return }
+        guard shouldBecomeFirstResponder, !usesSharedDrawingToolbar else { return }
         DispatchQueue.main.async { [weak self] in self?.becomeFirstResponder() }
     }
 }

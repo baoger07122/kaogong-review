@@ -160,7 +160,10 @@ enum LibraryTagCategoryMigration {
             guard let index = record.indexObject,
                   field("subject", in: index, fallback: record.subject) == scope.subject,
                   var object = record.jsonObject else { continue }
-            let isLocalModule = field("module", in: object, fallback: record.module ?? index["module"] as? String) == scope.module
+            let localModule = scope.subject == SubjectDefinition.dataAnalysisSubject
+                ? LibraryTagScopeMigration.dataAnalysisModule
+                : field("module", in: object, fallback: record.module ?? index["module"] as? String)
+            let isLocalModule = localModule == scope.module
             let plan = LibraryTagCategoryReferencePolicy.plan(
                 knowledge: LibraryKnowledgePointReferencePolicy.references(from: object, knownNames: knownNames),
                 mistakes: LibraryMistakeTagPolicy.references(from: object),

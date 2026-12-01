@@ -161,20 +161,7 @@ enum LibraryKnowledgePointGroupRepository {
             )
             guard let sourceGroups = values.removeValue(forKey: sourceScope) else { continue }
             changed = true
-            var destinationGroups = values[destinationScope] ?? []
-            for sourceGroup in sourceGroups {
-                if let index = destinationGroups.firstIndex(where: {
-                    LibraryKnowledgePointGroupPolicy.normalizedName($0.name)
-                        == LibraryKnowledgePointGroupPolicy.normalizedName(sourceGroup.name)
-                }) {
-                    var merged = destinationGroups[index]
-                    merged.memberNames = uniqueNames(merged.memberNames + sourceGroup.memberNames)
-                    destinationGroups[index] = merged
-                } else {
-                    destinationGroups.append(sourceGroup)
-                }
-            }
-            values[destinationScope] = destinationGroups
+            values[destinationScope] = LibraryTagScopeMigration.mergedGroups(values[destinationScope] ?? [], with: sourceGroups)
         }
 
         guard changed else { return }
@@ -282,10 +269,5 @@ enum LibraryKnowledgePointGroupRepository {
             }
             throw error
         }
-    }
-
-    private static func uniqueNames(_ names: [String]) -> [String] {
-        var seen = Set<String>()
-        return names.filter { seen.insert($0).inserted }
     }
 }

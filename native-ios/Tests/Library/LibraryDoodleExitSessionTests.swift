@@ -4,6 +4,57 @@ import XCTest
 
 @MainActor
 final class LibraryDoodleExitSessionTests: XCTestCase {
+    func testSplitCloseWaitsForBothDrawings() async throws {
+        let session = LibraryDoodleSession()
+        let recordID = "errors:split"
+        let saved = expectation(description: "save receives material and question drawings together")
+        var publishMaterial: (() -> Void)?
+        var publishQuestion: (() -> Void)?
+        session.present(
+            targetRecordID: recordID,
+            drawingData: "",
+            legacyPreviewDataURL: "",
+            source: "test",
+            isSplitDrawing: true,
+            splitCanvasHostNamespace: "split-test",
+            exitsBeforeEncoding: true
+        ) { _, _, _, _ in
+            XCTAssertFalse(session.isPresented)
+            XCTAssertEqual(session.pendingSplitDrawingValues(), [
+                "vertical.material": "material drawing", "vertical.question": "question drawing"
+            ])
+            saved.fulfill()
+            return nil
+        }
+
+        let material = session.drawingController(for: .material)
+        let question = session.drawingController(for: .question)
+        material.installCloseCapture(owner: UUID()) { completion in
+            publishMaterial = completion
+            return true
+        }
+        question.installCloseCapture(owner: UUID()) { completion in
+            publishQuestion = completion
+            return true
+        }
+        material.undo()
+        question.undo()
+        session.dismiss()
+
+        XCTAssertFalse(session.isPresented)
+        XCTAssertTrue(session.isDismissing)
+        session.updateSplitDrawingData("question drawing", for: .question, layout: .vertical, recordID: recordID)
+        question.noteUserDrawingPublished()
+        try XCTUnwrap(publishQuestion)()
+        XCTAssertTrue(session.isDismissing)
+        session.updateSplitDrawingData("material drawing", for: .material, layout: .vertical, recordID: recordID)
+        material.noteUserDrawingPublished()
+        try XCTUnwrap(publishMaterial)()
+
+        await fulfillment(of: [saved], timeout: 1)
+        XCTAssertFalse(session.isDismissing)
+    }
+
     func testExitRestoresPageBeforePendingDrawingFinishesEncoding() async throws {
         let session = LibraryDoodleSession()
         let saved = expectation(description: "save receives the final snapshot")
