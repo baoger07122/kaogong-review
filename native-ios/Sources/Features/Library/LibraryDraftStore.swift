@@ -17,6 +17,7 @@ struct LibraryDraftSnapshot: Codable, Equatable, Sendable {
     var options: [String]
     var optionImages: [String]?
     var optionImageIDs: [String]?
+    var optionImageWidthFractions: [Double]?
     var correctOption: String
     var userOption: String
     var pitfall: String?
@@ -90,6 +91,7 @@ struct LibraryDraftSnapshot: Codable, Equatable, Sendable {
         options = draft.options
         optionImages = draft.optionImages
         optionImageIDs = draft.optionImageIDs
+        optionImageWidthFractions = draft.optionImageWidthFractions
         correctOption = draft.correctOption
         userOption = draft.userOption
         reminder = draft.reminder
@@ -185,6 +187,9 @@ struct LibraryDraftSnapshot: Codable, Equatable, Sendable {
                 : ""
             return candidate.isEmpty ? UUID().uuidString : candidate
         }
+        draft.optionImageWidthFractions = LibraryImageDisplaySetting.optionWidthFractions(
+            optionImageWidthFractions ?? [], images: draft.optionImages
+        )
         draft.correctOption = correctOption
         draft.userOption = userOption
         draft.reminder = reminder ?? ""

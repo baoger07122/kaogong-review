@@ -70,6 +70,7 @@ final class LibrarySnapshotCache {
         let reviewSource: LibraryReviewSource
         let knowledgePointNames: Set<String>
         let tagDisplaySettings: LibraryTagDisplaySettings
+        let errorTypes: [LibraryErrorType]
         let snapshot: LibraryRecordSnapshot
     }
 
@@ -216,7 +217,8 @@ final class LibrarySnapshotCache {
         reviewSource: LibraryReviewSource = .pending,
         sourceExamTitlesByID: [String: String] = [:],
         knowledgePointNames: Set<String> = [],
-        tagDisplaySettings: LibraryTagDisplaySettings = .defaults
+        tagDisplaySettings: LibraryTagDisplaySettings = .defaults,
+        errorTypes: [LibraryErrorType] = []
     ) -> LibraryRecordSnapshot {
         let payloadCount = record.payload.count
         let indexPayloadCount = record.indexPayload?.count ?? 0
@@ -227,7 +229,8 @@ final class LibrarySnapshotCache {
            cached.includesImages == includeImages,
            cached.reviewSource == reviewSource,
            cached.knowledgePointNames == knowledgePointNames,
-           cached.tagDisplaySettings == tagDisplaySettings {
+           cached.tagDisplaySettings == tagDisplaySettings,
+           cached.errorTypes == errorTypes {
             return cached.snapshot
         }
         let previousImageSnapshot = entries[record.compoundID]?.snapshot
@@ -239,7 +242,8 @@ final class LibrarySnapshotCache {
             includeImages: includeImages,
             previousImageSnapshot: previousImageSnapshot,
             knowledgePointNames: knowledgePointNames,
-            tagDisplaySettings: tagDisplaySettings
+            tagDisplaySettings: tagDisplaySettings,
+            errorTypes: errorTypes
         )
         entries[record.compoundID] = Entry(
             updatedAt: record.updatedAt,
@@ -249,6 +253,7 @@ final class LibrarySnapshotCache {
             reviewSource: reviewSource,
             knowledgePointNames: knowledgePointNames,
             tagDisplaySettings: tagDisplaySettings,
+            errorTypes: errorTypes,
             snapshot: value
         )
         return value

@@ -542,12 +542,6 @@ struct LibraryView: View {
                             onDelete: { deleteTarget = LibraryDeleteTarget(kind: kind, recordID: $0.record.recordID) },
                             onWarmDetail: warmErrorDetail,
                             hiddenTags: kind == .notes && !selectedTag.isEmpty ? [selectedTag] : [],
-                            hidesQuantityTypeLabel: isQuantityContext
-                                && (selectedQuantityType == LibraryQuantityTypeSelectionPolicy.unclassifiedTitle
-                                    || LibraryQuantityTypeSelectionPolicy.concreteType(
-                                        selected: selectedQuantityType,
-                                        availableTypes: quantityQuestionTypes
-                                    ) != nil),
                             usesMemoryCardPresentation: isGraphReasoningContext && selectedGraphDisplayMode == "memoryCards"
                         )
                     }
@@ -936,15 +930,18 @@ struct LibraryView: View {
     private func snapshots(from scopedRecords: [StoredRecord]) -> [LibraryRecordSnapshot] {
         let wordNames = snapshotCache.wordNames(in: records)
         let examTitles = snapshotCache.examTitles(in: records)
-        return Array(scopedRecords.prefix(renderLimit)).map {
-            snapshotCache.snapshot(
-                record: $0,
+        let typesBySubject = kind == .errors ? snapshotCache.knowledgePointCatalog(records: records).typesBySubject : [:]
+        return Array(scopedRecords.prefix(renderLimit)).map { record in
+            let subject = SubjectModuleTitle.normalized(nonEmpty(record.subject) ?? record.indexObject?["subject"] as? String)
+            return snapshotCache.snapshot(
+                record: record,
                 linkedWordNamesByID: wordNames,
-                includeImages: includesQuestionImages(in: $0),
+                includeImages: includesQuestionImages(in: record),
                 reviewSource: scope.reviewSource,
                 sourceExamTitlesByID: examTitles,
-                knowledgePointNames: knowledgePointNames(for: $0),
-                tagDisplaySettings: tagDisplaySettings(for: $0)
+                knowledgePointNames: knowledgePointNames(for: record),
+                tagDisplaySettings: tagDisplaySettings(for: record),
+                errorTypes: typesBySubject[subject] ?? []
             )
         }
     }

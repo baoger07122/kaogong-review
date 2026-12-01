@@ -171,6 +171,7 @@ private struct LibraryErrorQuestionOptionsSection: View {
                         text: bindingForOption(at: index),
                         imageSource: bindingForOptionImage(at: index),
                         imageID: draft.optionImageIDs.indices.contains(index) ? draft.optionImageIDs[index] : "option-\(index)",
+                        imageWidthFraction: bindingForOptionImageWidth(at: index),
                         isDataAnalysis: isDataAnalysis
                     )
                 }
@@ -195,6 +196,16 @@ private struct LibraryErrorQuestionOptionsSection: View {
         )
     }
 
+    private func bindingForOptionImageWidth(at index: Int) -> Binding<Double> {
+        Binding(
+            get: {
+                draft.optionImageWidthFractions.indices.contains(index)
+                    ? draft.optionImageWidthFractions[index] : LibraryImageDisplaySetting.maximumWidthFraction
+            },
+            set: { draft.setOptionImageWidth($0, at: index) }
+        )
+    }
+
     private func formCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5, content: content)
             .padding(10)
@@ -208,9 +219,13 @@ private struct LibraryErrorOptionEditorRow: View {
     @Binding var text: String
     @Binding var imageSource: String
     let imageID: String
+    @Binding var imageWidthFraction: Double
     let isDataAnalysis: Bool
+    @State private var showsImageSize = false
+    @State private var previewWidthFraction: Double?
 
     private var letter: String { String(UnicodeScalar(65 + index)!) }
+    private var displayedWidth: Double { previewWidthFraction ?? imageWidthFraction }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -243,25 +258,80 @@ private struct LibraryErrorOptionEditorRow: View {
             if isDataAnalysis, !imageSource.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     Color.clear.frame(width: 21, height: 1)
-                    LibraryEditorImagePreview(
-                        source: imageSource,
-                        imageID: imageID,
-                        width: nil,
-                        height: 190,
-                        contentMode: .fit,
-                        maximumPixelSize: 1_200
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.09), lineWidth: 0.8))
-                    Button { imageSource = "" } label: {
-                        Image(systemName: "trash").foregroundStyle(AppTheme.danger)
+                    LibraryOptionImageWidthLayout(widthFraction: displayedWidth) {
+                        LibraryEditorImagePreview(
+                            source: imageSource, imageID: imageID, width: nil, height: 190,
+                            contentMode: .fit, maximumPixelSize: 1_200
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.09), lineWidth: 0.8))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("删除\(letter)选项图片")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Button {
+                            showsImageSize = true
+                        } label: {
+                            Label("大小", systemImage: "arrow.left.and.right")
+                                .font(AppTheme.auxiliaryFont.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(minHeight: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("调整\(letter)选项图片大小")
+                        .accessibilityIdentifier("library-error-option-image-size-\(index)")
+                        .popover(isPresented: $showsImageSize) { imageSizePopover }
+                        Button { imageSource = "" } label: {
+                            Image(systemName: "trash").foregroundStyle(AppTheme.danger)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除\(letter)选项图片")
+                    }
                 }
             }
         }
         .padding(.vertical, 1)
+        .onChange(of: showsImageSize) { _, isPresented in
+            if !isPresented { commitImageWidth() }
+        }
+        .onChange(of: imageID) { _, _ in previewWidthFraction = nil }
+    }
+
+    private var imageSizePopover: some View {
+        HStack(spacing: 8) {
+            Text("\(Int((displayedWidth * 100).rounded()))%")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 38, alignment: .leading)
+            Slider(
+                value: Binding(
+                    get: { displayedWidth },
+                    set: { previewWidthFraction = LibraryImageDisplaySetting.normalizedWidthFraction($0) }
+                ),
+                in: LibraryImageDisplaySetting.minimumWidthFraction...LibraryImageDisplaySetting.maximumWidthFraction,
+                step: LibraryImageDisplaySetting.stepWidthFraction,
+                onEditingChanged: { isEditing in
+                    if !isEditing { commitImageWidth() }
+                }
+            )
+            .accessibilityLabel("\(letter)选项图片显示宽度")
+            Button("全宽") {
+                previewWidthFraction = nil
+                imageWidthFraction = LibraryImageDisplaySetting.maximumWidthFraction
+            }
+            .font(.system(size: 11, weight: .medium))
+            .buttonStyle(.plain)
+            .foregroundStyle(AppTheme.accent)
+            .disabled(displayedWidth >= LibraryImageDisplaySetting.maximumWidthFraction)
+        }
+        .frame(width: 220)
+        .padding(12)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func commitImageWidth() {
+        guard let previewWidthFraction else { return }
+        imageWidthFraction = previewWidthFraction
+        self.previewWidthFraction = nil
     }
 }
 

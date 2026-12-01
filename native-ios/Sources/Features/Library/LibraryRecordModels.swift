@@ -261,6 +261,17 @@ struct LibraryImageDisplaySetting: Identifiable, Codable, Equatable, Sendable {
             return normalizedWidthFraction(number.doubleValue)
         }
     }
+
+    static func optionWidthFractions(_ values: [Double], images: [String]) -> [Double] {
+        images.indices.map { index in
+            guard !images[index].isEmpty, values.indices.contains(index) else { return maximumWidthFraction }
+            return normalizedWidthFraction(values[index])
+        }
+    }
+
+    static func optionWidthValues(from payload: Any?) -> [Double] {
+        ((payload as? [Any]) ?? []).map { ($0 as? NSNumber)?.doubleValue ?? maximumWidthFraction }
+    }
 }
 
 struct LibraryCardTopTag: Equatable {
@@ -295,6 +306,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let knowledgePoints: [String]
     let cardTopTags: [LibraryCardTopTag]
     var cardTopTagLabels: [String] { cardTopTags.map(\.text) }
+    let cardQuestionType: String?
     let errorCause: String
     let quantityErrorCauses: [String]
     let dataAnalysisMaterialText: String
@@ -338,7 +350,8 @@ struct LibraryRecordSnapshot: Identifiable {
         includeImages: Bool = false,
         previousImageSnapshot: LibraryRecordSnapshot? = nil,
         knowledgePointNames: Set<String> = [],
-        tagDisplaySettings: LibraryTagDisplaySettings = .defaults
+        tagDisplaySettings: LibraryTagDisplaySettings = .defaults,
+        errorTypes: [LibraryErrorType] = []
     ) {
         self.record = record
         let object = record.compatibilityIndexObject ?? [:]
@@ -348,6 +361,9 @@ struct LibraryRecordSnapshot: Identifiable {
         module = [record.module, object["module"] as? String]
             .compactMap { $0 }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        cardQuestionType = record.collection == "errors" ? Self.questionTypeTitle(
+            subject: subject, module: module, errorTypeID: object["errorTypeID"] as? String, types: errorTypes
+        ) : nil
         let titleKeys = record.collection == "errors"
             ? ["question", "title", "name", "text", "content"]
             : ["title", "question", "name", "words", "text", "content"]
@@ -563,6 +579,20 @@ struct LibraryRecordSnapshot: Identifiable {
             }
         }
         searchableText = searchValues.joined(separator: "\n")
+    }
+
+    private static func questionTypeTitle(
+        subject: String, module: String, errorTypeID: String?, types: [LibraryErrorType]
+    ) -> String? {
+        let subject = SubjectModuleTitle.normalized(subject)
+        if subject == "数量关系" { return QuantityQuestionTypeCatalog.displayName(for: module) }
+        let module = SubjectModuleTitle.normalized(module)
+        if let typeSubject = LibraryErrorTypeSubject(rawValue: subject),
+           let type = types.first(where: { $0.id == errorTypeID && typeSubject.accepts($0, in: module) }) {
+            let name = type.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        return SubjectDefinition.libraryModuleTitle(module, subject: subject)
     }
 
     var mockSourceTitleDisplay: String? {

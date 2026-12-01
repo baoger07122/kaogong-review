@@ -5,6 +5,59 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testCardTypeUsesCurrentTypeNameAndHidesOldAnalysisModule() throws {
+        func record(_ subject: String, _ module: String, typeID: String? = nil) throws -> StoredRecord {
+            var payload = ["subject": subject, "module": module, "title": "题干"]
+            payload["errorTypeID"] = typeID
+            return StoredRecord(
+                collection: "errors", recordID: subject, payload: try JSONSerialization.data(withJSONObject: payload)
+            )
+        }
+        let analysis = try record("资料分析", "综合题", typeID: "growth")
+        let catalog = LibrarySnapshotCache()
+        let original = LibraryErrorType(id: "growth", name: "增速", module: "综合题")
+        let renamed = LibraryErrorType(id: "growth", name: "增长率", module: "综合题")
+        for type in [original, renamed] {
+            XCTAssertEqual(catalog.snapshot(
+                record: analysis, linkedWordNamesByID: [:], includeImages: false, errorTypes: [type]
+            ).cardQuestionType, type.name)
+        }
+        XCTAssertNil(catalog.snapshot(record: analysis, linkedWordNamesByID: [:], includeImages: false).cardQuestionType)
+        XCTAssertEqual(LibraryRecordSnapshot(record: try record("判断推理", "逻辑判断")).cardQuestionType, "论证推理")
+        XCTAssertEqual(LibraryRecordSnapshot(record: try record("数量关系", "工程问题")).cardQuestionType, "工程问题")
+    }
+
+    func testAnalysisOptionImageWidthsSurviveDraftAndRecordSave() async throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let scope = LibraryScope(subject: "资料分析")
+        var draft = LibraryRecordDraft(kind: .errors, scope: scope)
+        draft.title = "图表题"
+        draft.setOptionImage("image-a", at: 0)
+        draft.setOptionImage("image-b", at: 1)
+        XCTAssertEqual(draft.optionImageWidthFractions[0], 1)
+        draft.setOptionImageWidth(0.45, at: 0)
+        draft.setOptionImageWidth(0.70, at: 1)
+        draft.setOptionImage("replacement-a", at: 0)
+        XCTAssertEqual(draft.optionImageWidthFractions[0], 0.45, accuracy: 0.001)
+
+        let encoded = try JSONEncoder().encode(LibraryDraftSnapshot(draft))
+        var restored = LibraryRecordDraft(kind: .errors, scope: scope)
+        try JSONDecoder().decode(LibraryDraftSnapshot.self, from: encoded).applying(to: &restored)
+        XCTAssertEqual(restored.optionImageWidthFractions, draft.optionImageWidthFractions)
+
+        let id = try await LibraryRecordRepository.save(kind: .errors, draft: restored, records: [], context: context)
+        let record = try XCTUnwrap(context.fetch(FetchDescriptor<StoredRecord>()).first { $0.recordID == id })
+        var reopened = LibraryRecordDraft(kind: .errors, scope: scope, record: record)
+        XCTAssertEqual(reopened.optionImageWidthFractions, draft.optionImageWidthFractions)
+        reopened.setOptionImage("", at: 1)
+        reopened.setOptionImage("new-b", at: 1)
+        XCTAssertEqual(reopened.optionImageWidthFractions[1], 1)
+        XCTAssertEqual(reopened.optionImageWidthFractions[0], 0.45, accuracy: 0.001)
+    }
+
     func testErrorSaveHandsOffOnlyTheCommittedVersion() async throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)

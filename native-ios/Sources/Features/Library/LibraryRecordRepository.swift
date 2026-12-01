@@ -58,6 +58,7 @@ struct LibraryRecordDraft {
     var options = ["", "", "", ""]
     var optionImages = ["", "", "", ""]
     var optionImageIDs = [UUID().uuidString, UUID().uuidString, UUID().uuidString, UUID().uuidString]
+    var optionImageWidthFractions = Array(repeating: LibraryImageDisplaySetting.maximumWidthFraction, count: 4)
     var correctOption = ""
     var userOption = ""
     var reminder = ""
@@ -198,6 +199,9 @@ struct LibraryRecordDraft {
                 : ""
             return candidate.isEmpty ? UUID().uuidString : candidate
         }
+        optionImageWidthFractions = LibraryImageDisplaySetting.optionWidthFractions(
+            LibraryImageDisplaySetting.optionWidthValues(from: original["optionImageWidthFractions"]), images: optionImages
+        )
         correctOption = LibraryRecordDraft.text(original, keys: ["correctOption"])
         userOption = LibraryRecordDraft.text(original, keys: ["userOption"])
         reminder = LibraryRecordDraft.text(original, keys: ["reminder"])
@@ -315,6 +319,7 @@ struct LibraryRecordDraft {
             && options == other.options
             && optionImages == other.optionImages
             && optionImageIDs == other.optionImageIDs
+            && optionImageWidthFractions == other.optionImageWidthFractions
             && correctOption == other.correctOption
             && userOption == other.userOption
             && reminder == other.reminder
@@ -381,6 +386,13 @@ struct LibraryRecordDraft {
         guard optionImages[index] != source else { return }
         optionImages[index] = source
         optionImageIDs[index] = UUID().uuidString
+        optionImageWidthFractions = LibraryImageDisplaySetting.optionWidthFractions(optionImageWidthFractions, images: optionImages)
+    }
+
+    mutating func setOptionImageWidth(_ fraction: Double, at index: Int) {
+        guard optionImages.indices.contains(index), !optionImages[index].isEmpty else { return }
+        optionImageWidthFractions = LibraryImageDisplaySetting.optionWidthFractions(optionImageWidthFractions, images: optionImages)
+        optionImageWidthFractions[index] = LibraryImageDisplaySetting.normalizedWidthFraction(fraction)
     }
 
     mutating func removeQuestionImage(at index: Int) {
@@ -580,10 +592,14 @@ enum LibraryRecordRepository {
                 optionCount -= 1
             }
             object["options"] = (0..<optionCount).map { $0 < draft.options.count ? draft.options[$0] : "" }
-            object["optionImages"] = (0..<optionCount).map { $0 < draft.optionImages.count ? draft.optionImages[$0] : "" }
+            let optionImages = (0..<optionCount).map { $0 < draft.optionImages.count ? draft.optionImages[$0] : "" }
+            object["optionImages"] = optionImages
             object["optionImageIDs"] = (0..<optionCount).map { index in
                 index < draft.optionImageIDs.count ? draft.optionImageIDs[index] : UUID().uuidString
             }
+            let optionWidths = LibraryImageDisplaySetting.optionWidthFractions(draft.optionImageWidthFractions, images: optionImages)
+            object["optionImageWidthFractions"] = optionWidths.contains { $0 < LibraryImageDisplaySetting.maximumWidthFraction }
+                ? optionWidths : nil
             object["correctOption"] = draft.correctOption
             object["userOption"] = draft.userOption
             object["reminder"] = draft.reminder

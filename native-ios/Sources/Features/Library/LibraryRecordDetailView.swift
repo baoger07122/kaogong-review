@@ -1380,6 +1380,9 @@ struct LibraryRecordDetailView: View {
     @ViewBuilder private var optionsBlock: some View {
         let options = stringArray("options") ?? []
         let optionImages = optionImageValues
+        let optionWidths = LibraryImageDisplaySetting.optionWidthFractions(
+            LibraryImageDisplaySetting.optionWidthValues(from: object["optionImageWidthFractions"]), images: optionImages
+        )
         let optionCount = max(options.count, optionImages.count)
         if optionCount > 0 {
             VStack(spacing: 8) {
@@ -1412,6 +1415,7 @@ struct LibraryRecordDetailView: View {
                         image: optionImage,
                         letter: letter,
                         index: index,
+                        imageWidthFraction: index < optionWidths.count ? optionWidths[index] : LibraryImageDisplaySetting.maximumWidthFraction,
                         hasText: hasText,
                         correct: correct,
                         chosen: chosen,
@@ -1461,6 +1465,7 @@ struct LibraryRecordDetailView: View {
         image: String,
         letter: String,
         index: Int,
+        imageWidthFraction: Double,
         hasText: Bool,
         correct: Bool,
         chosen: Bool,
@@ -1497,11 +1502,11 @@ struct LibraryRecordDetailView: View {
                 }
                 if !image.isEmpty {
                     if let answerAction {
-                        Button(action: answerAction) { optionImageView(image, index: index) }
+                        Button(action: answerAction) { sizedOptionImage(image, index: index, widthFraction: imageWidthFraction) }
                             .buttonStyle(.plain)
                             .accessibilityHidden(true)
                     } else {
-                        optionImageView(image, index: index)
+                        sizedOptionImage(image, index: index, widthFraction: imageWidthFraction)
                     }
                 }
             }
@@ -1511,6 +1516,17 @@ struct LibraryRecordDetailView: View {
             }
         }
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func sizedOptionImage(_ image: String, index: Int, widthFraction: Double) -> some View {
+        if widthFraction < LibraryImageDisplaySetting.maximumWidthFraction {
+            LibraryOptionImageWidthLayout(widthFraction: widthFraction) {
+                optionImageView(image, index: index)
+            }
+        } else {
+            optionImageView(image, index: index)
+        }
     }
 
     @ViewBuilder
