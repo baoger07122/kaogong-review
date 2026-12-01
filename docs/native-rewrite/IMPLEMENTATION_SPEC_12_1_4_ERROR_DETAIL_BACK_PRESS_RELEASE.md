@@ -15,6 +15,8 @@
 
 CI run `46594271648` failed before tests at `LibraryDoodleSession.swift:911` with Swift's ambiguous-expression diagnostic even after specializing the toolbar as `NativePencilDrawingToolbar<EmptyView>`. The release source now explicitly types the conditional undo and clear closures as `(() -> Void)?` before passing them to that toolbar. This only resolves generic inference and preserves the split-doodle behavior.
 
+Run `46595211734` then exposed a separate legacy-detail regression: error saves updated the canonical `question` key but left a legacy `title` key stale or absent, so reopening a card returned the old title. Error saves now write both keys from the same draft title, preserving legacy detail queries while keeping the newer question field.
+
 ## Verification and release
 
 - Run `git diff --check`, native domain checks, and the affected library plus focused back-navigation test.

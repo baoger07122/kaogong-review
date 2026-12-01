@@ -569,6 +569,11 @@ enum LibraryRecordRepository {
                 knowledgePoints = LibraryKnowledgePointReferencePolicy.displayNames(from: references)
                 object["knowledgePointRefs"] = references.map(\.jsonValue)
             }
+            // Keep both canonical error-question keys in sync. Legacy cards
+            // and detail queries prefer `title`, while newer readers use
+            // `question`; leaving the legacy key untouched makes a committed
+            // edit appear to revert after reopening the record.
+            object["title"] = draft.title
             object["question"] = draft.title
             object["type"] = draft.type.isEmpty ? "错题" : draft.type
             object["note"] = draft.content
