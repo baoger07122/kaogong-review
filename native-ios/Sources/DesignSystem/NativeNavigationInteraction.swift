@@ -7,19 +7,24 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
     var rootPage = false
     var blocked = false
     var localBack: (() -> Void)? = nil
+    var preservesInteractivePopWithCustomBack = false
 
     func makeUIViewController(context: Context) -> Probe { Probe() }
     func updateUIViewController(_ probe: Probe, context: Context) {
         probe.blocked = blocked
         probe.localBack = localBack
+        probe.preservesInteractivePopWithCustomBack = preservesInteractivePopWithCustomBack
         probe.synchronize()
     }
 
-    final class Probe: UIViewController {
+    final class Probe: UIViewController, UIGestureRecognizerDelegate {
         var blocked = false
         var localBack: (() -> Void)?
+        var preservesInteractivePopWithCustomBack = false
         private weak var installedNavigation: UINavigationController?
         private var edgeGesture: UIScreenEdgePanGestureRecognizer?
+        private weak var customBackGesture: UIGestureRecognizer?
+        private weak var originalPopDelegate: (any UIGestureRecognizerDelegate)?
 
         override func loadView() {
             view = UIView()
@@ -40,7 +45,9 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
 
         func synchronize() {
             guard isViewLoaded, view.window != nil, let nav = navigationController else { return }
+            if preservesInteractivePopWithCustomBack, !belongsToTopPage(of: nav) { return }
             installedNavigation = nav
+            updateSystemPopDelegate(in: nav)
             let needsLocalHandling = blocked || localBack != nil
             if nav.interactivePopGestureRecognizer?.isEnabled == needsLocalHandling {
                 nav.interactivePopGestureRecognizer?.isEnabled = !needsLocalHandling
@@ -58,11 +65,49 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
         }
 
         private func restoreSystemGesture() {
+            restoreSystemPopDelegate()
             guard let nav = installedNavigation else { return }
             nav.interactivePopGestureRecognizer?.isEnabled = true
             if let edgeGesture { nav.view.removeGestureRecognizer(edgeGesture) }
             edgeGesture = nil
             installedNavigation = nil
+        }
+
+        private func updateSystemPopDelegate(in nav: UINavigationController) {
+            guard preservesInteractivePopWithCustomBack, let gesture = nav.interactivePopGestureRecognizer else {
+                restoreSystemPopDelegate()
+                return
+            }
+            guard gesture.delegate !== self else { return }
+            restoreSystemPopDelegate()
+            originalPopDelegate = gesture.delegate
+            customBackGesture = gesture
+            gesture.delegate = self
+        }
+
+        private func restoreSystemPopDelegate() {
+            if let gesture = customBackGesture, gesture.delegate === self {
+                gesture.delegate = originalPopDelegate
+            }
+            customBackGesture = nil
+            originalPopDelegate = nil
+        }
+
+        private func belongsToTopPage(of nav: UINavigationController) -> Bool {
+            guard let top = nav.topViewController else { return false }
+            var controller: UIViewController? = self
+            while let current = controller {
+                if current === top { return true }
+                controller = current.parent
+            }
+            return false
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === customBackGesture, !blocked, localBack == nil,
+                  let nav = installedNavigation, nav.viewControllers.count > 1,
+                  nav.transitionCoordinator == nil else { return false }
+            return belongsToTopPage(of: nav)
         }
 
         @objc private func localEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {

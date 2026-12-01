@@ -139,6 +139,7 @@ private struct LibraryDoodleExitRequest {
 }
 
 struct LibraryRecordDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var doodleSession: LibraryDoodleSession
@@ -390,12 +391,22 @@ struct LibraryRecordDetailView: View {
         detailContent
             .navigationTitle(detailNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(kind == .errors)
             .toolbar {
+                if kind == .errors {
+                    ToolbarItem(placement: .topBarLeading) {
+                        LibraryErrorDetailBackButton(isBlocked: doodleSession.isPresented) { dismiss() }
+                    }
+                    .documentToolbarBackground()
+                }
                 ToolbarItem(placement: .principal) {
                     detailPrincipalTitle
                 }
             }
-            .background(NativeNavigationInteraction(blocked: doodleSession.isPresented))
+            .background(NativeNavigationInteraction(
+                blocked: doodleSession.isPresented,
+                preservesInteractivePopWithCustomBack: kind == .errors
+            ))
             .toolbar(.visible, for: .navigationBar)
             .onAppear {
                 resetEditorRequestAfterReturn()
@@ -3296,6 +3307,42 @@ struct LibraryRecordDetailView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+}
+
+private struct LibraryErrorDetailBackButton: View {
+    @State private var confirmsReturn = false
+    let isBlocked: Bool
+    let onReturn: () -> Void
+
+    var body: some View {
+        Button {
+            confirmsReturn = true
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 38, showsConfirmedPress: confirmsReturn))
+        .disabled(isBlocked || confirmsReturn)
+        .accessibilityLabel("返回")
+        .accessibilityIdentifier("library-error-detail-back")
+        .task(id: confirmsReturn && !isBlocked) {
+            guard confirmsReturn, !isBlocked else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(70))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            onReturn()
+        }
+        .onChange(of: isBlocked) { _, blocked in
+            if blocked { confirmsReturn = false }
+        }
+        .onDisappear { confirmsReturn = false }
+    }
 }
 
 fileprivate struct LibraryDetailImageSourceIdentity {

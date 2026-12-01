@@ -2,6 +2,22 @@ import XCTest
 
 final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
+    func testErrorDetailBackCancelsWhenDraggedOffAndReturnsOnTap() {
+        continueAfterFailure = false
+        let app = openQuestionWithEmptyNote()
+        let back = app.buttons["library-error-detail-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.15, thenDragTo: outside)
+        XCTAssertTrue(back.exists)
+
+        back.tap()
+        XCTAssertTrue(app.buttons["新增错题"].waitForExistence(timeout: 5))
+        XCTAssertFalse(back.exists)
+    }
+
+    @MainActor
     func testOneCharacterDoneAndTopAlignedEditor() throws {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
