@@ -23,6 +23,8 @@ The Shenlun UI step must include the affected existing tests:
 
 The first two cover reader zoom and answer/review persistence; the latter two cover the requirement-page annotation layers and doubt editing/numbering delivered in this batch.
 
+Because a same-version validation commit may change only the workflow after the source has already been published, the simulator-scope detector must also set `RUN_SHENLUN=true` when `.github/workflows/ios-native-unsigned.yml` itself changes. This prevents a release-validation commit from silently skipping the required Shenlun checks.
+
 ## Acceptance and release
 
 1. `git diff --check` and available Windows syntax checks pass.

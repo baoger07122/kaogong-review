@@ -256,6 +256,12 @@ jobs:
               RUN_SIMULATOR=true
               RUN_LIBRARY=true
             fi
+            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- \
+              .github/workflows/ios-native-unsigned.yml; then
+              echo "Workflow changed; run Shenlun validation for this release check."
+              RUN_SIMULATOR=true
+              RUN_SHENLUN=true
+            fi
           else
             echo "Simulator builds and tests are disabled for this run."
           fi
