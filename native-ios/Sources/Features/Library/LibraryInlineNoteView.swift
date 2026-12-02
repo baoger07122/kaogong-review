@@ -552,7 +552,10 @@ struct LibraryInlineNoteView: View {
     }
 
     private var currentPreparedNote: PreparedLibraryInlineNote? {
-        guard preparedNote?.key == noteRenderKey else { return nil }
+        let key = noteRenderKey
+        guard let preparedNote,
+              preparedNote.key.documentID == key.documentID,
+              preparedNote.key.html == key.html else { return nil }
         return preparedNote
     }
 
@@ -916,15 +919,7 @@ struct LibraryInlineNoteView: View {
                 }
             }
         }
-        if let preparedNote,
-           preparedNote.key.documentID == key.documentID,
-           preparedNote.key.html == key.html {
-            self.preparedNote = PreparedLibraryInlineNote(
-                key: key,
-                result: preparedNote.result,
-                editableAttributedText: preparedNote.editableAttributedText,
-                editorDocumentRevision: preparedNote.editorDocumentRevision
-            )
+        if currentPreparedNote != nil {
             installedPreparedNote = true
             return
         }

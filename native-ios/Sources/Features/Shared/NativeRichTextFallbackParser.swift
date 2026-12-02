@@ -210,6 +210,8 @@ enum NativeRichTextFallbackParser {
                         } else {
                             appendPlaceholder("图片")
                         }
+                    } else if tag.name == "br", !tag.isClosing {
+                        appendText("\n")
                     } else if isLineBreakTag(tag) {
                         if (textBuffer.last ?? "\0") != "\n" { appendText("\n") }
                     }

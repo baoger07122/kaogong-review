@@ -9,6 +9,7 @@ enum NativeRichTextFallbackBehavior {
         verifyInlineDataImageIsPreserved()
         verifyLongQuotedImageTagIsPreserved()
         verifyOversizedAndUnclosedImageTagsAreBounded()
+        verifyExplicitBlankLinesRemainVisible()
         verifyEditableParsingPreservesCompleteTextAndMarkers()
     }
 
@@ -163,6 +164,12 @@ enum NativeRichTextFallbackBehavior {
 
         precondition(NativeRichTextFallbackParser.parseForEditing("<p>未闭合<img src=\"data:image/png;base64,QQ==\"") == nil, "unclosed tags must be read-only")
         precondition(NativeRichTextFallbackParser.parseForEditing(String(repeating: "x", count: 8 * 1024 * 1024 + 1)) == nil, "oversized documents must be read-only")
+    }
+
+    private static func verifyExplicitBlankLinesRemainVisible() {
+        let html = "<p>第一段</p><p class=\"empty\"><br></p><p><br /></p><p>第二段<br>续行</p>"
+        let text = visibleText(in: NativeRichTextFallbackParser.parse(html))
+        precondition(text == "第一段\n\n\n第二段\n续行\n", "the safe reader must preserve explicit blank paragraphs and soft breaks")
     }
 
     private static func visibleText(in runs: [NativeRichTextFallbackRun]) -> String {

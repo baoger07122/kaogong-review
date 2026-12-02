@@ -91,6 +91,12 @@ enum LibraryTagCategoryMigration {
         let missingCatalogIDs = Set(catalogIDs).subtracting(existingCatalogs.map(\.recordID))
         let snapshots = (existingCatalogs + plan.changes.map(\.record)).map(Snapshot.init)
         let now = Date.now
+        let source: ManagedTagKind = confirmed.direction == .toKnowledgePoint ? .mistakeTag : .knowledgePoint
+        let starWrite = try LibraryTagStarRepository.prepareReassignment(
+            from: LibraryTagStar(kind: source, subject: scope.subject, module: scope.module, typeID: scope.typeID, name: confirmed.name),
+            to: LibraryTagStar(kind: confirmed.direction.destination, subject: scope.subject, module: scope.module, typeID: scope.typeID, name: confirmed.name),
+            in: context
+        )
         do {
             try context.transaction {
                 let movesToKnowledgePoint = confirmed.direction == .toKnowledgePoint
@@ -117,8 +123,10 @@ enum LibraryTagCategoryMigration {
                     change.record.replacePayload(change.payload)
                     change.record.updatedAt = now
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             snapshots.forEach { $0.restore() }
             for key in missingCatalogIDs {
                 let query = FetchDescriptor<StoredRecord>(predicate: #Predicate {

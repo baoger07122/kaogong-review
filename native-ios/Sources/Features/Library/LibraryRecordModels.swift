@@ -279,6 +279,7 @@ struct LibraryCardTopTag: Equatable {
 
     let text: String
     let kind: Kind
+    var isStarred = false
 }
 
 struct LibraryRecordSnapshot: Identifiable {
@@ -306,6 +307,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let knowledgePoints: [String]
     let cardTopTags: [LibraryCardTopTag]
     var cardTopTagLabels: [String] { cardTopTags.map(\.text) }
+    var cardStarredTagLabels: Set<String> { Set(cardTopTags.filter(\.isStarred).map(\.text)) }
     let cardQuestionType: String?
     let errorCause: String
     let quantityErrorCauses: [String]
@@ -320,6 +322,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let imageMetadataIDs: [String]
     let imageWidthFractions: [Double]
     let comparisonWords: [String]
+    let linkedNoteIDs: [String]
     let logicComparisonGroups: [LogicComparisonDraft]
     let questionSource: String
     let questionNumber: String
@@ -351,7 +354,8 @@ struct LibraryRecordSnapshot: Identifiable {
         previousImageSnapshot: LibraryRecordSnapshot? = nil,
         knowledgePointNames: Set<String> = [],
         tagDisplaySettings: LibraryTagDisplaySettings = .defaults,
-        errorTypes: [LibraryErrorType] = []
+        errorTypes: [LibraryErrorType] = [],
+        tagStars: Set<LibraryTagStar> = []
     ) {
         self.record = record
         let object = record.compatibilityIndexObject ?? [:]
@@ -367,8 +371,9 @@ struct LibraryRecordSnapshot: Identifiable {
         let titleKeys = record.collection == "errors"
             ? ["question", "title", "name", "text", "content"]
             : ["title", "question", "name", "words", "text", "content"]
-        title = Self.firstText(in: object, keys: titleKeys)
-            .map(Self.plainText) ?? "未命名记录"
+        title = record.collection == "notes"
+            ? Self.noteTitle(for: record, index: object)
+            : (Self.firstText(in: object, keys: titleKeys).map(Self.plainText) ?? "未命名记录")
         questionPrompt = Self.firstText(in: object, keys: ["question"])
             .map(Self.plainText) ?? ""
         let categoryValue = Self.firstText(in: object, keys: ["category", "type"])
@@ -426,28 +431,32 @@ struct LibraryRecordSnapshot: Identifiable {
         if storedKnowledgePoint == nil || storedKnowledgePoint?.isEmpty == true {
             knowledgePointObject["knowledgePoint"] = legacyKnowledgePoint
         }
-        let resolvedKnowledgePoints = LibraryKnowledgePointReferencePolicy.displayNames(
-            from: LibraryKnowledgePointReferencePolicy.references(
-                from: knowledgePointObject,
-                fallbackValue: legacyKnowledgePoint,
-                knownNames: knowledgePointNames
-            )
-        ).map(Self.plainText).filter { !$0.isEmpty }
+        let knowledgeReferences = LibraryKnowledgePointReferencePolicy.references(
+            from: knowledgePointObject, fallbackValue: legacyKnowledgePoint, knownNames: knowledgePointNames
+        )
+        let resolvedKnowledgePoints = LibraryKnowledgePointReferencePolicy.displayNames(from: knowledgeReferences)
+            .map(Self.plainText).filter { !$0.isEmpty }
         knowledgePoints = resolvedKnowledgePoints
-        let mistakeTagNames = LibraryKnowledgePointReferencePolicy.displayNames(
-            from: LibraryMistakeTagPolicy.references(from: object)
-        ).map(Self.plainText).filter { !$0.isEmpty }
+        let mistakeReferences = LibraryMistakeTagPolicy.references(from: object)
+        let mistakeTagNames = LibraryKnowledgePointReferencePolicy.displayNames(from: mistakeReferences)
+            .map(Self.plainText).filter { !$0.isEmpty }
         var cardTags: [LibraryCardTopTag] = []
         if tagDisplaySettings.showsKnowledgePointCardHeader {
+            let starred = Set(LibraryTagStar.names(
+                for: knowledgeReferences, kind: .knowledgePoint, subject: subject, module: module, in: tagStars
+            ).map(Self.plainText))
             var seen = Set<String>()
             cardTags += resolvedKnowledgePoints.filter { seen.insert($0).inserted }.map {
-                LibraryCardTopTag(text: $0, kind: .knowledgePoint)
+                LibraryCardTopTag(text: $0, kind: .knowledgePoint, isStarred: starred.contains($0))
             }
         }
         if tagDisplaySettings.showsMistakeTagCardHeader {
+            let starred = Set(LibraryTagStar.names(
+                for: mistakeReferences, kind: .mistakeTag, subject: subject, module: module, in: tagStars
+            ).map(Self.plainText))
             var seen = Set<String>()
             cardTags += mistakeTagNames.filter { seen.insert($0).inserted }.map {
-                LibraryCardTopTag(text: $0, kind: .mistakeTag)
+                LibraryCardTopTag(text: $0, kind: .mistakeTag, isStarred: starred.contains($0))
             }
         }
         cardTopTags = cardTags
@@ -518,6 +527,7 @@ struct LibraryRecordSnapshot: Identifiable {
         )
         let linkedWordIDs = object["linkedWordIds"] as? [String] ?? []
         comparisonWords = linkedWordIDs.compactMap { linkedWordNamesByID[$0] }
+        linkedNoteIDs = record.collection == "errors" ? Self.linkedNoteIDs(in: object) : []
         if let groups = object["compareGroups"] as? [[String: Any]] {
             logicComparisonGroups = groups.compactMap { value in
                 let words = value["words"] as? String ?? ""
@@ -579,6 +589,18 @@ struct LibraryRecordSnapshot: Identifiable {
             }
         }
         searchableText = searchValues.joined(separator: "\n")
+    }
+
+    static func linkedNoteIDs(in object: [String: Any]) -> [String] {
+        var seen = Set<String>()
+        return (object["linkedNoteIds"] as? [String] ?? []).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    static func noteTitle(for record: StoredRecord, index: [String: Any]? = nil) -> String {
+        let keys = ["title", "name", "text"]
+        let title = firstText(in: index ?? record.indexObject ?? [:], keys: keys)
+            ?? firstText(in: record.jsonObject ?? [:], keys: keys)
+        return title.map(plainText) ?? "未命名笔记"
     }
 
     private static func questionTypeTitle(

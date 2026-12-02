@@ -141,6 +141,7 @@ struct LibraryRecordEditorView: View {
     @State private var idiomGroupPasteText = ""
     @State private var idiomGroupPasteError: String?
     @StateObject private var wordContentEditorSession = NativeRichTextEditorSession()
+    @StateObject private var noteContentEditorSession = NativeRichTextEditorSession()
     @State private var wordContentEditorSessionID = UUID()
     @State private var preparedWordContent: PreparedLibraryWordContent?
     @State private var isSwitchingWordCategory = false
@@ -570,15 +571,20 @@ struct LibraryRecordEditorView: View {
             )))
         }
         if let activeRelation {
+            let candidates = relationCandidates(collection: activeRelation)
             overlays.append(AnyView(LibraryRelationSelectionDialog(
                 collection: activeRelation,
-                candidates: relationCandidates(collection: activeRelation),
+                candidates: candidates,
                 selection: relationBinding(activeRelation),
                 onClose: { self.activeRelation = nil },
                 onCreateWord: activeRelation == "words" ? {
                     self.activeRelation = nil
                     showLinkedWordCreation = true
-                } : nil
+                } : nil,
+                noteScopeTitle: activeRelation == "notes" ? noteRelationScopeTitle : nil,
+                outsideNoteScopeIDs: activeRelation == "notes"
+                    ? Set(candidates.filter { !matchesNoteRelationScope($0) }.map(\.recordID))
+                    : []
             )))
         }
         return AnyView(ZStack { ForEach(overlays.indices, id: \.self) { overlays[$0] } })
@@ -1067,7 +1073,8 @@ struct LibraryRecordEditorView: View {
                 html: $draft.content,
                 minHeight: 360,
                 documentStyle: true,
-                tableAppearance: .libraryContent
+                tableAppearance: .libraryContent,
+                editorSession: noteContentEditorSession
             )
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1966,7 +1973,8 @@ struct LibraryRecordEditorView: View {
     }
 
     private func relationCandidates(collection: String) -> [StoredRecord] {
-        records
+        let linkedNoteIDs = collection == "notes" ? Set(draft.linkedNoteIDs) : []
+        return records
             .filter {
                 guard LibraryRelationCandidateScope.includes(
                     candidateCollection: $0.collection,
@@ -1975,9 +1983,32 @@ struct LibraryRecordEditorView: View {
                 if collection == "exams", kind == .errors {
                     return LibraryReviewSource.explicitValue(in: $0.indexObject ?? [:]) == draft.reviewSource
                 }
+                if collection == "notes", kind == .errors {
+                    return linkedNoteIDs.contains($0.recordID) || matchesNoteRelationScope($0)
+                }
                 return true
             }
             .sorted { ($0.updatedAt ?? $0.createdAt ?? .distantPast) > ($1.updatedAt ?? $1.createdAt ?? .distantPast) }
+    }
+
+    private var noteRelationScopeTitle: String {
+        let subject = SubjectModuleTitle.normalized(draft.subject)
+        let module = SubjectModuleTitle.normalized(draft.module)
+        guard subject != SubjectDefinition.dataAnalysisSubject else { return subject }
+        return "\(subject) · \(module.isEmpty ? "无模块" : SubjectDefinition.moduleTitle(module, subject: subject))"
+    }
+
+    private func matchesNoteRelationScope(_ record: StoredRecord) -> Bool {
+        let subject = SubjectModuleTitle.normalized(draft.subject)
+        let noteSubject = SubjectModuleTitle.normalized(record.subject ?? record.indexObject?["subject"] as? String)
+        guard subject == noteSubject, !subject.isEmpty else { return false }
+        if subject == SubjectDefinition.dataAnalysisSubject { return true }
+        return LibraryRelationCandidateScope.includesNote(
+            subject: noteSubject,
+            module: SubjectModuleTitle.normalized(record.module ?? record.indexObject?["module"] as? String),
+            targetSubject: subject,
+            targetModule: SubjectModuleTitle.normalized(draft.module)
+        )
     }
 
     private func relationTitle(collection: String, id: String) -> String {
@@ -2063,6 +2094,16 @@ struct LibraryRecordEditorView: View {
 
     private func save() {
         guard !isSaving else { return }
+        if kind == .notes {
+            noteContentEditorSession.commitCompositionIfNeeded()
+            guard noteContentEditorSession.canFinishEditing else {
+                saveErrorMessage = "请完成当前输入或附件操作后再保存。"
+                return
+            }
+            if let latestHTML = noteContentEditorSession.latestHTML() {
+                draft.content = latestHTML
+            }
+        }
         if kind == .words {
             guard canSafelyEditExistingWordCategory,
                   let prepared = currentPreparedWordContent,

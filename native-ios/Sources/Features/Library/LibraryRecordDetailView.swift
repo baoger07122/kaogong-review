@@ -113,6 +113,8 @@ private struct LibraryDetailPageVersion: Equatable {
     let redoAttempt: LibraryRedoAttempt
     let showsDelete: Bool
     let showsWordSelection: Bool
+    let linkedNotes: [LibraryDetailPayloadKey]
+    let tagStarsPayload: Data?
     let scenePhase: ScenePhase
 }
 
@@ -148,6 +150,7 @@ struct LibraryRecordDetailView: View {
         record.collection == "words"
             || record.collection == "errors"
             || record.collection == "exams"
+            || record.collection == "notes"
             || record.collection == "keyvalue"
     }) private var records: [StoredRecord]
     let kind: LibraryContentKind
@@ -158,6 +161,7 @@ struct LibraryRecordDetailView: View {
     var onCancelEditRequest: (String) -> Void = { _ in }
     var orderedRecordIDs: [String] = []
     var onOpenLinkedWord: ((String) -> Void)? = nil
+    var onOpenLinkedNote: ((String) -> Void)? = nil
     var onOpenLinkedError: ((String) -> Void)? = nil
 
     @State private var activeRecordKey: String
@@ -190,6 +194,7 @@ struct LibraryRecordDetailView: View {
     @State private var mistakeTagReferences: [LibraryKnowledgePointReference] = []
     @State private var mistakeTagDisplaySelection = ""
     @State private var linkedWordDetailTarget: LinkedWordDetailTarget?
+    @State private var linkedNoteDetailID: String?
     @State private var linkedQuestionBankContext: QuestionBankQuestionAnalysisContext?
     @State private var resolvedLinkedQuestionKey = ""
     @State private var resolvedLinkedQuestionRecordID = ""
@@ -225,6 +230,7 @@ struct LibraryRecordDetailView: View {
         onCancelEditRequest: @escaping (String) -> Void = { _ in },
         orderedRecordIDs: [String] = [],
         onOpenLinkedWord: ((String) -> Void)? = nil,
+        onOpenLinkedNote: ((String) -> Void)? = nil,
         onOpenLinkedError: ((String) -> Void)? = nil
     ) {
         self.kind = kind
@@ -235,6 +241,7 @@ struct LibraryRecordDetailView: View {
         self.onCancelEditRequest = onCancelEditRequest
         self.orderedRecordIDs = orderedRecordIDs
         self.onOpenLinkedWord = onOpenLinkedWord
+        self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenLinkedError = onOpenLinkedError
         _redoPracticeEnabled = State(initialValue: UserDefaults.standard.bool(forKey: "native.library.errors.redoMode"))
         _activeRecordKey = State(initialValue: record.recordID)
@@ -342,6 +349,11 @@ struct LibraryRecordDetailView: View {
 
     private var detailNavigationDestination: some View {
         detailSheets
+            .navigationDestination(item: $linkedNoteDetailID) { id in
+                if let note = records.first(where: { $0.collection == "notes" && $0.recordID == id }) {
+                    LibraryNoteDetailView(record: note)
+                }
+            }
             .navigationDestination(item: $linkedWordDetailTarget) { target in
                 if let word = records.first(where: { $0.collection == "words" && $0.recordID == target.recordID }) {
                     WordLibraryRecordDetailView(
@@ -458,32 +470,33 @@ struct LibraryRecordDetailView: View {
         )
     }
 
-    private var detailPrincipalTitleAccessibilityLabel: String {
-        guard canShowReviewContentInCurrentMode, let detailQuestionType else {
-            return detailNavigationTitle
-        }
-        return "\(detailNavigationTitle)，\(detailQuestionType)"
-    }
-
     private var detailPrincipalTitle: some View {
-        HStack(spacing: 8) {
-            Text(detailNavigationTitle)
-                .font(.system(size: 17, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
-            if canShowReviewContentInCurrentMode, let detailQuestionType {
-                Text(detailQuestionType)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(0)
+        let module = detailNavigationTitle
+        let questionType = canShowReviewContentInCurrentMode ? detailQuestionType : nil
+        let accessibilityLabel = questionType.map { "\(module)，\($0)" } ?? module
+
+        return Group {
+            if let questionType {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(module)
+                        Text("·").foregroundStyle(.secondary)
+                        Text(questionType)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.8))
+                    }
+                    Text(module)
+                }
+            } else {
+                Text(module)
             }
         }
+        .font(kind == .errors ? .system(size: 16, weight: .medium) : .system(size: 17, weight: .semibold))
+        .lineLimit(1)
+        .truncationMode(.tail)
         .frame(maxWidth: .infinity, alignment: .center)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(detailPrincipalTitleAccessibilityLabel)
+        .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier("library-detail-principal-title")
     }
 
@@ -502,6 +515,8 @@ struct LibraryRecordDetailView: View {
             redoAttempt: redoAttempt,
             showsDelete: showDelete,
             showsWordSelection: showWordSelection,
+            linkedNotes: linkedNoteRecords.map { LibraryDetailPayloadKey(record: $0) },
+            tagStarsPayload: LibraryTagStarRepository.record(in: records)?.payload,
             scenePhase: scenePhase
         )
     }
@@ -747,6 +762,7 @@ struct LibraryRecordDetailView: View {
                     reviewContent(answerAndSource)
                     reviewContent(explanationBlock)
                     reviewContent(comparisonBlock)
+                    reviewContent(linkedNoteBlock)
                     reviewContent(linkedErrorBlock)
                     reviewContent(reviewBlock)
                     reviewContent(noteBlock)
@@ -1058,7 +1074,8 @@ struct LibraryRecordDetailView: View {
             }
             return
         }
-        guard !isPayloadLoading, loadedPayloadKey == activePayloadKey, !payloadDecodeFailed else {
+        guard !isPayloadLoading, !payloadDecodeFailed,
+              loadedPayloadKey == activePayloadKey || justCommittedDetail != nil else {
             editorTransitionErrorMessage = "题目仍在载入或内容无法读取，请稍后重试。"
             return
         }
@@ -1091,7 +1108,8 @@ struct LibraryRecordDetailView: View {
             handoffEditRequest(
                 requestID: requestID,
                 transitionRecordID: transitionRecordID,
-                detail: "note-clean-fast-path"
+                detail: "note-clean-fast-path",
+                preparedDraft: makePreparedEditDraft()
             )
             return
         }
@@ -1143,11 +1161,18 @@ struct LibraryRecordDetailView: View {
                 requestID: requestID,
                 transitionRecordID: transitionRecordID,
                 detail: "note-saved",
-                preparedDraft: self.record.map {
-                    LibraryRecordDraft(kind: self.kind, scope: self.scope, record: $0, originalObject: self.object)
-                }
+                preparedDraft: self.makePreparedEditDraft()
             )
         }
+    }
+
+    private func makePreparedEditDraft() -> LibraryRecordDraft? {
+        guard let record, let key = activePayloadKey, !payloadDecodeFailed else { return nil }
+        if let committed = justCommittedDetail {
+            return LibraryRecordDraft(kind: kind, scope: scope, record: record, originalObject: committed.object)
+        }
+        guard loadedPayloadKey == key else { return nil }
+        return LibraryRecordDraft(kind: kind, scope: scope, record: record, originalObject: loadedPayloadObject)
     }
 
     private func handoffEditRequest(
@@ -1258,10 +1283,10 @@ struct LibraryRecordDetailView: View {
             if isQuantityRelations {
                 metadataTextLine("题目结构", value: firstText(["quantityStructure"]) ?? "")
                 if showsKnowledgePointAttribute {
-                    metadataTagLine("考点", values: knowledgePoints, emphasis: .strong)
+                    metadataTagLine("考点", values: knowledgePoints, emphasis: .strong, tagKind: .knowledgePoint)
                 }
                 if showsMistakeTagAttribute {
-                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong)
+                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
                 }
                 quantityErrorCauseMetadata
             } else {
@@ -1272,10 +1297,10 @@ struct LibraryRecordDetailView: View {
                         .accessibilityIdentifier("question-bank-detail-question-type")
                 }
                 if showsKnowledgePointAttribute {
-                    metadataTagLine(knowledgePointLabel, values: knowledgePoints, emphasis: .strong)
+                    metadataTagLine(knowledgePointLabel, values: knowledgePoints, emphasis: .strong, tagKind: .knowledgePoint)
                 }
                 if showsMistakeTagAttribute {
-                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong)
+                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
                 }
                 dataAnalysisCauseMetadata
                 if isGraphReasoning {
@@ -1677,29 +1702,58 @@ struct LibraryRecordDetailView: View {
                         .foregroundStyle(.tertiary)
                 }
                 ForEach(words, id: \.compoundID) { word in
-                    Button {
+                    relatedRecordRow(LibraryRecordSnapshot(record: word)) {
                         if let onOpenLinkedWord { onOpenLinkedWord(word.recordID) }
                         else { linkedWordDetailTarget = LinkedWordDetailTarget(recordID: word.recordID) }
-                    } label: {
-                        let wordSnapshot = LibraryRecordSnapshot(record: word)
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(wordSnapshot.title).font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-                                if !wordSnapshot.summary.isEmpty {
-                                    Text(wordSnapshot.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.top, 4)
         }
+    }
+
+    private var linkedNoteRecords: [StoredRecord] {
+        let ids = kind == .errors ? LibraryRecordSnapshot.linkedNoteIDs(in: object) : []
+        guard !ids.isEmpty else { return [] }
+        let wanted = Set(ids)
+        let byID = Dictionary(uniqueKeysWithValues: records.lazy
+            .filter { $0.collection == "notes" && wanted.contains($0.recordID) }
+            .map { ($0.recordID, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
+    @ViewBuilder private var linkedNoteBlock: some View {
+        let notes = linkedNoteRecords
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("关联笔记").font(.system(size: 13, weight: .medium))
+                ForEach(notes, id: \.compoundID) { note in
+                    relatedRecordRow(LibraryRecordSnapshot(record: note)) {
+                        if let onOpenLinkedNote { onOpenLinkedNote(note.recordID) }
+                        else { linkedNoteDetailID = note.recordID }
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func relatedRecordRow(_ snapshot: LibraryRecordSnapshot, onOpen: @escaping () -> Void) -> some View {
+        Button(action: onOpen) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(snapshot.title).font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+                    if !snapshot.summary.isEmpty {
+                        Text(snapshot.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var noteBlock: some View {
@@ -1788,9 +1842,21 @@ struct LibraryRecordDetailView: View {
     private enum MetadataTagEmphasis: Equatable { case strong, subtle }
 
     @ViewBuilder
-    private func metadataTagLine(_ label: String, values: [String], emphasis: MetadataTagEmphasis) -> some View {
+    private func metadataTagLine(
+        _ label: String, values: [String], emphasis: MetadataTagEmphasis, tagKind: ManagedTagKind
+    ) -> some View {
         let cleanedValues = values.map(clean).filter { !$0.isEmpty }
         if !cleanedValues.isEmpty {
+            let stars = LibraryTagStarRepository.stars(in: records)
+            let references = tagKind == .mistakeTag
+                ? LibraryMistakeTagPolicy.references(from: object)
+                : LibraryKnowledgePointReferencePolicy.references(
+                    from: object, fallbackValue: cleanedValues.joined(separator: "、"),
+                    knownNames: Set(cleanedValues)
+                )
+            let starred = Set(LibraryTagStar.names(
+                for: references, kind: tagKind, subject: activeSubject, module: activeModule, in: stars
+            ).map(clean))
             let row = HStack(alignment: .top, spacing: 6) {
                 Text("\(label)：")
                     .font(.system(size: 12.5, weight: .medium))
@@ -1799,15 +1865,19 @@ struct LibraryRecordDetailView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 NativeTagFlow(spacing: 5) {
                     ForEach(cleanedValues, id: \.self) { value in
-                        Text(value)
-                            .font(.system(size: 12.5, weight: emphasis == .strong ? .medium : .regular))
-                            .foregroundStyle(emphasis == .strong ? AppTheme.accent : Color.secondary)
+                        HStack(spacing: LibraryTagStarIcon.spacing) {
+                            if starred.contains(value) { LibraryTagStarIcon() }
+                            Text(value)
+                                .font(.system(size: 12.5, weight: emphasis == .strong ? .medium : .regular))
+                                .foregroundStyle(emphasis == .strong ? AppTheme.accent : Color.secondary)
+                        }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(
                                 emphasis == .strong ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
                                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                             )
+                            .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -2578,23 +2648,20 @@ struct LibraryRecordDetailView: View {
     }
 
     private var linkedWordRecords: [StoredRecord] {
-        let ids = Set(linkedWordIDs)
-        return records.filter { $0.collection == "words" && ids.contains($0.recordID) }
+        guard let record else { return [] }
+        let errorID = record.recordID
+        let directIDs = Set(object["linkedWordIds"] as? [String] ?? [])
+        return records.filter { word in
+            word.collection == "words"
+                && (directIDs.contains(word.recordID) || word.wordLinkedErrorIDs.contains(errorID))
+        }
     }
 
     private var linkedWordIDs: [String] {
-        guard let record else { return [] }
-        let reverseIDs = records.compactMap { word -> String? in
-            guard word.collection == "words" else { return nil }
-            let wordObject = word.compatibilityIndexObject ?? [:]
-            let directIDs = wordObject["linkedErrors"] as? [String] ?? []
-            let legacyIDs = wordObject["relatedErrorIds"] as? [String] ?? []
-            return (directIDs + legacyIDs).contains(record.recordID) ? word.recordID : nil
-        }
-        let existingWordIDs = Set(records.filter { $0.collection == "words" }.map(\.recordID))
+        let matchedIDs = linkedWordRecords.map(\.recordID)
         return LibraryWordErrorAssociationPolicy.uniqueExistingIDs(
-            (object["linkedWordIds"] as? [String] ?? []) + reverseIDs,
-            existingIDs: existingWordIDs
+            (object["linkedWordIds"] as? [String] ?? []) + matchedIDs,
+            existingIDs: Set(matchedIDs)
         )
     }
 
@@ -2624,7 +2691,7 @@ struct LibraryRecordDetailView: View {
         guard kind == .errors,
               (!isWaitingForQuestionContent || displaysPreviousQuestionSnapshot),
               !payloadDecodeFailed,
-              (loadedPayloadKey == activePayloadKey || displaysPreviousQuestionSnapshot) else { return nil }
+              (loadedPayloadKey == activePayloadKey || displaysPreviousQuestionSnapshot || justCommittedDetail != nil) else { return nil }
         guard let record,
               record.collection == kind.collection,
               record.recordID == activeRecordKey,

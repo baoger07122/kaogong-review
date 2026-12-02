@@ -503,14 +503,33 @@ fileprivate struct LibraryRecordPayloadPreparationInput: @unchecked Sendable {
     let knowledgePointNames: [String]
 }
 
+private struct LibraryRecordRelationInput: Sendable {
+    let compoundID: String
+    let recordID: String
+    let collection: String
+    let payload: Data
+    let updatedAt: Date?
+    let includesLinkByKey: [String: Bool]
+}
+
+private struct LibraryRecordPreparedRelation: Sendable {
+    let compoundID: String
+    let payload: Data
+    let indexPayload: Data
+}
+
 private struct LibraryRecordPreparedPayload: Sendable {
     let payload: Data
     let indexPayload: Data
     let decoded: LibraryDecodedJSONPayload
+    let relations: [LibraryRecordPreparedRelation]
 }
 
 private enum LibraryRecordPayloadPreparer {
-    static func prepare(input: LibraryRecordPayloadPreparationInput) async throws -> LibraryRecordPreparedPayload {
+    static func prepare(
+        input: LibraryRecordPayloadPreparationInput,
+        relations: [LibraryRecordRelationInput]
+    ) async throws -> LibraryRecordPreparedPayload {
         try await Task.detached(priority: .userInitiated) {
             let preparationStart = ProcessInfo.processInfo.systemUptime
             let object = LibraryRecordRepository.makePayloadObject(from: input)
@@ -519,10 +538,41 @@ private enum LibraryRecordPayloadPreparer {
                 throw LibraryRecordSaveError.invalidPreparedIndex
             }
             LibraryPerformanceLog.mark("record.save.data-and-index.prepare", since: preparationStart)
+            let relationStart = ProcessInfo.processInfo.systemUptime
+            let preparedRelations = try relations.compactMap { relation in
+                try prepareRelation(relation, linkedID: input.id, updatedAt: input.now)
+            }
+            LibraryPerformanceLog.markIfSlow("record.save.relations.prepare", since: relationStart)
             return LibraryRecordPreparedPayload(
-                payload: payload, indexPayload: indexPayload, decoded: LibraryDecodedJSONPayload(object: object)
+                payload: payload,
+                indexPayload: indexPayload,
+                decoded: LibraryDecodedJSONPayload(object: object),
+                relations: preparedRelations
             )
         }.value
+    }
+
+    private static func prepareRelation(
+        _ relation: LibraryRecordRelationInput,
+        linkedID: String,
+        updatedAt: Date
+    ) throws -> LibraryRecordPreparedRelation? {
+        guard var object = (try? JSONSerialization.jsonObject(with: relation.payload)) as? [String: Any] else {
+            throw LibraryRecordSaveError.invalidExistingPayload(relation.recordID)
+        }
+        var changed = false
+        for (key, include) in relation.includesLinkByKey {
+            if LibraryRecordRepository.applyRelation(to: &object, key: key, linkedID: linkedID, include: include) {
+                changed = true
+            }
+        }
+        guard changed else { return nil }
+        object["updatedAt"] = LibraryRecordRepository.iso(updatedAt)
+        let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        guard let index = StoredRecord.makeIndexPayload(from: object, collection: relation.collection) else {
+            throw LibraryRecordSaveError.invalidPreparedIndex
+        }
+        return LibraryRecordPreparedRelation(compoundID: relation.compoundID, payload: payload, indexPayload: index)
     }
 }
 
@@ -868,7 +918,39 @@ enum LibraryRecordRepository {
             preservesDataAnalysisModule: preservesDataAnalysisModule,
             knowledgePointNames: knowledgePointNames
         )
-        let preparedPayload = try await LibraryRecordPayloadPreparer.prepare(input: payloadInput)
+        var relationRecords: [String: StoredRecord] = [:]
+        var relationInputs: [LibraryRecordRelationInput] = []
+        if kind == .errors {
+            var changes: [String: [String: Bool]] = [:]
+            collectRelationChanges(
+                collection: "exams", keys: ["linkedErrorIds"],
+                oldIDs: [previousSourceExamID], newIDs: [sourceExamIDToSave], into: &changes
+            )
+            collectRelationChanges(
+                collection: "notes", keys: ["linkedErrors"],
+                oldIDs: previousLinkedNotes, newIDs: draft.linkedNoteIDs, into: &changes
+            )
+            collectRelationChanges(
+                collection: "words", keys: ["linkedErrors", "relatedErrorIds"],
+                oldIDs: previousLinkedWords, newIDs: draft.linkedWordIDs, into: &changes
+            )
+            if !changes.isEmpty {
+                for record in records {
+                    guard let mutations = changes.removeValue(forKey: record.compoundID) else { continue }
+                    relationRecords[record.compoundID] = record
+                    relationInputs.append(LibraryRecordRelationInput(
+                        compoundID: record.compoundID,
+                        recordID: record.recordID,
+                        collection: record.collection,
+                        payload: record.payload,
+                        updatedAt: record.updatedAt,
+                        includesLinkByKey: mutations
+                    ))
+                    if changes.isEmpty { break }
+                }
+            }
+        }
+        let preparedPayload = try await LibraryRecordPayloadPreparer.prepare(input: payloadInput, relations: relationInputs)
         if kind == .errors {
             await LibraryPayloadDecodeCoordinator.shared.rememberPreparedWrite(
                 recordID: "\(kind.collection):\(id)", updatedAt: now,
@@ -883,6 +965,13 @@ enum LibraryRecordRepository {
                 guard existing.payload == expectedExistingPayload,
                       existing.updatedAt == expectedExistingUpdatedAt else {
                     throw LibraryRecordSaveError.recordChanged(existing.recordID)
+                }
+            }
+            for relation in relationInputs {
+                guard let record = relationRecords[relation.compoundID],
+                      record.modelContext != nil, !record.isDeleted,
+                      record.payload == relation.payload, record.updatedAt == relation.updatedAt else {
+                    throw LibraryRecordSaveError.recordChanged(relation.recordID)
                 }
             }
             if (kind == .errors && LibraryErrorTypeSubject(rawValue: draft.subject) == nil)
@@ -938,10 +1027,11 @@ enum LibraryRecordRepository {
             }
             switch kind {
             case .errors:
-                try syncSingleRelation(collection: "exams", arrayKey: "linkedErrorIds", oldID: previousSourceExamID, newID: sourceExamIDToSave, linkedID: id, records: records)
-                try syncArrayRelations(collection: "notes", arrayKey: "linkedErrors", oldIDs: previousLinkedNotes, newIDs: draft.linkedNoteIDs, linkedID: id, records: records)
-                try syncArrayRelations(collection: "words", arrayKey: "linkedErrors", oldIDs: previousLinkedWords, newIDs: draft.linkedWordIDs, linkedID: id, records: records)
-                try syncArrayRelations(collection: "words", arrayKey: "relatedErrorIds", oldIDs: previousLinkedWords, newIDs: draft.linkedWordIDs, linkedID: id, records: records)
+                for relation in preparedPayload.relations {
+                    guard let record = relationRecords[relation.compoundID] else { continue }
+                    record.replacePayload(relation.payload, indexPayload: relation.indexPayload)
+                    record.updatedAt = now
+                }
                 if existing == nil, draft.reviewSource == .mock {
                     try LibraryMockExamMemory.remember(sourceExamIDToSave, records: records, context: context)
                 }
@@ -1263,6 +1353,22 @@ enum LibraryRecordRepository {
         return "\(prefix)_\(Int(Date().timeIntervalSince1970 * 1_000))_\(UUID().uuidString.prefix(6))"
     }
 
+    private static func collectRelationChanges(
+        collection: String,
+        keys: [String],
+        oldIDs: [String],
+        newIDs: [String],
+        into changes: inout [String: [String: Bool]]
+    ) {
+        let oldSet = Set(oldIDs)
+        let newSet = Set(newIDs)
+        for id in oldSet.symmetricDifference(newSet) where !id.isEmpty {
+            let compoundID = "\(collection):\(id)"
+            let includesLink = newSet.contains(id)
+            for key in keys { changes[compoundID, default: [:]][key] = includesLink }
+        }
+    }
+
     private static func syncSingleRelation(
         collection: String, arrayKey: String, oldID: String, newID: String,
         linkedID: String, records: [StoredRecord]
@@ -1297,16 +1403,23 @@ enum LibraryRecordRepository {
 
     private static func updateRelation(record: StoredRecord, key: String, linkedID: String, include: Bool) throws {
         var object = record.jsonObject ?? [:]
-        var values = Set(object[key] as? [String] ?? [])
-        guard values.contains(linkedID) != include else { return }
-        if include { values.insert(linkedID) } else { values.remove(linkedID) }
-        object[key] = Array(values).sorted()
+        guard applyRelation(to: &object, key: key, linkedID: linkedID, include: include) else { return }
         object["updatedAt"] = iso(.now)
         record.replacePayload(try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
         record.updatedAt = .now
     }
 
-    private static func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+    fileprivate static func applyRelation(
+        to object: inout [String: Any], key: String, linkedID: String, include: Bool
+    ) -> Bool {
+        var values = Set(object[key] as? [String] ?? [])
+        guard values.contains(linkedID) != include else { return false }
+        if include { values.insert(linkedID) } else { values.remove(linkedID) }
+        object[key] = Array(values).sorted()
+        return true
+    }
+
+    fileprivate static func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 }
 
 enum QuestionBankErrorBookCategory: String, CaseIterable {

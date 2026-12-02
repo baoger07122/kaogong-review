@@ -154,12 +154,16 @@ private struct LibrarySelectedTagSearchInput: View {
     let canManage: (LibraryKnowledgePointReference) -> Bool
     let onRename: (LibraryKnowledgePointReference) -> Void
     let onDelete: (LibraryKnowledgePointReference) -> Void
+    var isStarred: (LibraryKnowledgePointReference) -> Bool = { _ in false }
+    var onToggleStar: ((LibraryKnowledgePointReference) -> Void)? = nil
 
     var body: some View {
         SelectedTagSearchFlow(spacing: 6) {
             ForEach(references) { reference in
+                let starred = isStarred(reference)
                 Button { onRemove(reference) } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: LibraryTagStarIcon.spacing) {
+                        if starred { LibraryTagStarIcon() }
                         Text(reference.name)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AppTheme.accent)
@@ -176,8 +180,14 @@ private struct LibrarySelectedTagSearchInput: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("移除已选标签：\(accessibilityTitle(reference))")
+                .accessibilityValue(starred ? "已加星标" : "")
                 .contextMenu {
                     if canManage(reference) {
+                        if let onToggleStar {
+                            Button { onToggleStar(reference) } label: {
+                                Label(starred ? "取消星标" : "加星标", systemImage: starred ? "star.slash" : "star")
+                            }
+                        }
                         Button { onRename(reference) } label: { Label("重命名", systemImage: "pencil") }
                         Button(role: .destructive) { onDelete(reference) } label: { Label("删除", systemImage: "trash") }
                     }
@@ -517,13 +527,17 @@ struct LibraryTagSelectionDialog: View {
 
     @ViewBuilder private var selectedTagChips: some View {
         if kind == .knowledgePoint, !selected.isEmpty {
+            let stars = LibraryTagStarRepository.stars(in: records)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(selected, id: \.self) { name in
+                        let reference = LibraryKnowledgePointReference(module: module, name: name)
+                        let starred = stars.contains(legacyKnowledgePointStar(reference))
                         Button {
                             selected.removeAll { $0 == name }
                         } label: {
                             HStack(spacing: 5) {
+                                if starred { LibraryTagStarIcon() }
                                 Text(name).lineLimit(1)
                                 Image(systemName: "xmark.circle.fill").font(.system(size: 10, weight: .medium))
                             }
@@ -535,6 +549,16 @@ struct LibraryTagSelectionDialog: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("移除已选考点：\(name)")
+                        .accessibilityValue(starred ? "已加星标" : "")
+                        .contextMenu {
+                            if names.contains(name) {
+                                Button { toggleLegacyKnowledgePointStar(reference) } label: {
+                                    Label(starred ? "取消星标" : "加星标", systemImage: starred ? "star.slash" : "star")
+                                }
+                                Button { renaming = name; newName = name } label: { Label("重命名", systemImage: "pencil") }
+                                Button(role: .destructive) { deleting = name } label: { Label("删除", systemImage: "trash") }
+                            }
+                        }
                     }
                 }
             }
@@ -595,11 +619,14 @@ struct LibraryTagSelectionDialog: View {
     }
 
     private func knowledgePointTagCollection(_ values: [String], groupID: String?) -> some View {
-        let items = values.map {
-            LibraryKnowledgePointTagItem(
-                reference: LibraryKnowledgePointReference(module: module, name: $0),
-                title: $0,
-                isSelected: selected.contains($0)
+        let stars = LibraryTagStarRepository.stars(in: records)
+        let items = values.map { name in
+            let reference = LibraryKnowledgePointReference(module: module, name: name)
+            return LibraryKnowledgePointTagItem(
+                reference: reference,
+                title: name,
+                isSelected: selected.contains(name),
+                isStarred: stars.contains(legacyKnowledgePointStar(reference))
             )
         }
         return LibraryKnowledgePointTagCollection(
@@ -632,10 +659,22 @@ struct LibraryTagSelectionDialog: View {
                 )
             },
             onDelete: { deleting = $0.name },
-            onAdjustOrder: { _ in showsOrder = true }
+            onAdjustOrder: { _ in showsOrder = true },
+            onToggleStar: toggleLegacyKnowledgePointStar
         )
         .id("tag-picker|\(module)|\(groupID ?? "ungrouped")|\(query.isEmpty ? "browse" : "search")")
     }
+
+    private func legacyKnowledgePointStar(_ reference: LibraryKnowledgePointReference) -> LibraryTagStar {
+        LibraryTagStar(kind: .knowledgePoint, subject: subject, currentModule: module, reference: reference)
+    }
+
+    private func toggleLegacyKnowledgePointStar(_ reference: LibraryKnowledgePointReference) {
+        guard names.contains(reference.name) else { return }
+        do { try LibraryTagStarRepository.toggle(legacyKnowledgePointStar(reference), in: modelContext) }
+        catch { message = "星标未保存，请重试" }
+    }
+
     private func toggle(_ name: String) {
         message = nil
         if selected.contains(name) { selected.removeAll { $0 == name } }
@@ -853,6 +892,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
                 }
 
                 HStack(spacing: 8) {
+                    let stars = LibraryTagStarRepository.stars(in: records)
                     LibrarySelectedTagSearchInput(
                         text: $search,
                         references: selected,
@@ -867,7 +907,9 @@ struct QuantityKnowledgePointSelectionDialog: View {
                                 .contains(reference.name)
                         },
                         onRename: beginRename,
-                        onDelete: beginDelete
+                        onDelete: beginDelete,
+                        isStarred: { stars.contains(knowledgePointStar(for: $0)) },
+                        onToggleStar: toggleKnowledgePointStar
                     )
                     let exactMatch = LibraryTagPickerSearch.exactMatch(query, in: searchableNames)
                     Button(exactMatch == nil ? "新增" : "选中") {
@@ -972,6 +1014,18 @@ struct QuantityKnowledgePointSelectionDialog: View {
         type.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : type
     }
 
+    private func knowledgePointStar(for reference: LibraryKnowledgePointReference) -> LibraryTagStar {
+        LibraryTagStar(kind: .knowledgePoint, subject: "数量关系", currentModule: currentType, reference: reference)
+    }
+
+    private func toggleKnowledgePointStar(_ reference: LibraryKnowledgePointReference) {
+        guard TagLibraryRepository.tags(
+            kind: .knowledgePoint, module: reference.module ?? currentType, records: records
+        ).contains(reference.name) else { return }
+        do { try LibraryTagStarRepository.toggle(knowledgePointStar(for: reference), in: modelContext) }
+        catch { message = "星标未保存，请重试" }
+    }
+
     private func tagReference(for name: String) -> LibraryKnowledgePointReference {
         selected.first { ($0.module ?? currentType) == activeType && $0.name == name }
             ?? LibraryKnowledgePointReference(module: activeType.isEmpty ? nil : activeType, name: name)
@@ -992,13 +1046,15 @@ struct QuantityKnowledgePointSelectionDialog: View {
     }
 
     private func tagCollection(_ values: [String], groupID: String?) -> some View {
+        let stars = LibraryTagStarRepository.stars(in: records)
         let items = values.map { name in
             let reference = tagReference(for: name)
             return LibraryKnowledgePointTagItem(
                 reference: reference,
                 title: name,
                 isSelected: selected.contains(reference),
-                allowsManagement: names.contains(name)
+                allowsManagement: names.contains(name),
+                isStarred: stars.contains(knowledgePointStar(for: reference))
             )
         }
         return LibraryKnowledgePointTagCollection(
@@ -1035,7 +1091,8 @@ struct QuantityKnowledgePointSelectionDialog: View {
                 orderTarget = LibraryKnowledgePointOrderTarget(
                     subject: "数量关系", module: activeType, typeID: nil, groupID: groupID
                 )
-            }
+            },
+            onToggleStar: toggleKnowledgePointStar
         )
         .id("quantity-picker|\(activeType)|\(groupID ?? "ungrouped")|\(query.isEmpty ? "browse" : "search")")
     }
@@ -1140,6 +1197,7 @@ struct QuantityKnowledgePointSelectionDialog: View {
         selectionValues?.wrappedValue = names
         selection = names.joined(separator: "、")
     }
+
 }
 
 struct VerbalReasoningKnowledgePointSelectionDialog: View {
@@ -1402,6 +1460,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
 
     private var searchBar: some View {
         let exactMatch = LibraryTagPickerSearch.exactMatch(query, in: searchableNames)
+        let stars = LibraryTagStarRepository.stars(in: records)
         return HStack(spacing: 8) {
             LibrarySelectedTagSearchInput(
                 text: $search,
@@ -1414,7 +1473,9 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                     catalogNames(module: reference.module ?? currentCatalogModule, typeID: reference.typeID).contains(reference.name)
                 },
                 onRename: beginRename,
-                onDelete: beginDelete
+                onDelete: beginDelete,
+                isStarred: { stars.contains(tagStar(for: $0)) },
+                onToggleStar: toggleTagStar
             )
             Button(exactMatch == nil ? "新增" : "选中") {
                 if let exactMatch { selectSearchResult(exactMatch) }
@@ -1475,13 +1536,15 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
 
     private func tagCollection(_ values: [String], groupID: String?, typeID: String?) -> some View {
         let libraryNames = catalogNames(module: activeModule, typeID: typeID)
+        let stars = LibraryTagStarRepository.stars(in: records)
         let items = values.map { name in
             let reference = tagReference(for: name, typeID: typeID)
             return LibraryKnowledgePointTagItem(
                 reference: reference,
                 title: name,
                 isSelected: selected.contains(reference),
-                allowsManagement: libraryNames.contains(name)
+                allowsManagement: libraryNames.contains(name),
+                isStarred: stars.contains(tagStar(for: reference))
             )
         }
         return LibraryKnowledgePointTagCollection(
@@ -1525,9 +1588,22 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                     groupID: groupID,
                     category: groupCategory
                 )
-            }
+            },
+            onToggleStar: toggleTagStar
         )
         .id("typed-picker|\(subject)|\(activeModule)|\(typeID ?? "legacy")|\(groupID ?? "ungrouped")|\(query.isEmpty ? "browse" : "search")")
+    }
+
+    private func tagStar(for reference: LibraryKnowledgePointReference) -> LibraryTagStar {
+        LibraryTagStar(kind: tagKind, subject: subject, currentModule: currentCatalogModule, reference: reference)
+    }
+
+    private func toggleTagStar(_ reference: LibraryKnowledgePointReference) {
+        guard catalogNames(
+            module: reference.module ?? currentCatalogModule, typeID: reference.typeID
+        ).contains(reference.name) else { return }
+        do { try LibraryTagStarRepository.toggle(tagStar(for: reference), in: modelContext) }
+        catch { message = "星标未保存，请重试" }
     }
 
     private func beginRename(_ reference: LibraryKnowledgePointReference) {
@@ -1840,133 +1916,72 @@ private func updateManagedTagReferences(
 }
 
 struct LibraryRelationSelectionDialog: View {
+    private struct CandidateRevision: Equatable {
+        let id: String
+        let updatedAt: Date?
+    }
+
     let collection: String
     let candidates: [StoredRecord]
     @Binding var selection: [String]
     let onClose: () -> Void
     var onCreateWord: (() -> Void)? = nil
+    var noteScopeTitle: String? = nil
+    var outsideNoteScopeIDs: Set<String> = []
     @State private var selected: [String] = []
-    @State private var search = ""
-    @State private var wordCategoryFilter: WordCategory?
-
-    private let wordCategoryFilterOrder: [WordCategory] = [
-        .idiomDefinition, .idiomComparison, .wordDefinition, .wordComparison
-    ]
+    @State private var candidateIndex: LibraryRelationCandidateIndex?
 
     var body: some View {
         NativeEditorDialog(title: dialogTitle,
-            canSave: true, actionTitle: "确定", onClose: onClose, onSave: { selection = selected; onClose() }) {
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    TextField("搜索", text: $search).textFieldStyle(NativeTextFieldStyle())
-                    if collection == "words", let onCreateWord {
-                        Button(action: onCreateWord) {
-                            Label("新建", systemImage: "plus")
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 10)
-                                .frame(height: 38)
-                                .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                HStack {
-                    Text("已选 \(selected.count) 项")
-                    Spacer()
-                    Button("清空关联") { selected = [] }
-                }.font(.system(size: 11))
-                if collection == "words" {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(wordCategoryFilterOrder) { category in
-                                let isSelected = wordCategoryFilter == category
-                                Button {
-                                    wordCategoryFilter = isSelected ? nil : category
-                                } label: {
-                                    Text(category.shortTitle)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
-                                        .padding(.horizontal, 9)
-                                        .frame(height: 31)
-                                        .background(
-                                            isSelected ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
-                                            in: Capsule()
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(filteredCandidates, id: \.compoundID) { record in
-                            Button {
-                                if selected.contains(record.recordID) { selected.removeAll { $0 == record.recordID } }
-                                else if collection == "exams" { selected = [record.recordID] }
-                                else { selected.append(record.recordID) }
-                            } label: {
-                                let snapshot = LibraryRecordSnapshot(record: record)
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        if collection == "errors" {
-                                            Text(errorReferenceLine(snapshot))
-                                                .font(.system(size: 10, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                            Text(snapshot.title)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        } else {
-                                            Text(snapshot.title).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(2)
-                                        }
-                                        if collection == "words" {
-                                            Text(snapshot.tags.joined(separator: " · "))
-                                                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: selected.contains(record.recordID) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(AppTheme.accent)
-                                }
-                                .padding(.horizontal, 7)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if filteredCandidates.isEmpty {
-                            VStack(spacing: 7) {
-                                Text("暂无符合条件的关联内容")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                if collection == "words", let onCreateWord {
-                                    Button(action: onCreateWord) {
-                                        Label("直接新建词语", systemImage: "plus.circle")
-                                            .font(.system(size: 12, weight: .medium))
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 10)
-                        }
-                    }
-                }
-                .contentMargins(.trailing, 8, for: .scrollContent)
-                .frame(maxHeight: 320)
-            }
-        }.onAppear { selected = selection }
+            canSave: true, actionTitle: "确定", onClose: onClose, onSave: { selection = selected; onClose() },
+            preferredSize: collection == "notes" ? CGSize(width: 420, height: 468) : nil) {
+            LibraryRelationSelectionContent(
+                collection: collection,
+                candidateIndex: candidateIndex,
+                selected: $selected,
+                onCreateWord: onCreateWord,
+                noteScopeTitle: noteScopeTitle
+            )
+        }
+        .onAppear { selected = selection }
+        .task(id: candidates.map { CandidateRevision(id: $0.compoundID, updatedAt: $0.updatedAt) }) {
+            await prepareCandidates()
+        }
     }
 
-    private var filteredCandidates: [StoredRecord] {
-        candidates.filter { record in
+    @MainActor
+    private func prepareCandidates() async {
+        let clock = ContinuousClock()
+        var deadline = clock.now + .milliseconds(4)
+        var rows: [LibraryRelationCandidate] = []
+        rows.reserveCapacity(candidates.count)
+        for record in candidates {
+            guard !Task.isCancelled else { return }
             guard LibraryRelationCandidateScope.includes(
                 candidateCollection: record.collection,
                 targetCollection: collection
-            ) else { return false }
+            ) else { continue }
+
             let snapshot = LibraryRecordSnapshot(record: record)
-            let matchesSearch = search.isEmpty || snapshot.searchableText.localizedCaseInsensitiveContains(search)
-            let matchesCategory = collection != "words" || wordCategoryFilter == nil || snapshot.category == wordCategoryFilter?.rawValue
-            return matchesSearch && matchesCategory
+            rows.append(LibraryRelationCandidate(
+                id: record.compoundID,
+                recordID: record.recordID,
+                title: snapshot.title,
+                tags: snapshot.tags.joined(separator: " · "),
+                category: snapshot.category,
+                questionSource: snapshot.questionSource,
+                questionNumber: snapshot.questionNumber,
+                searchableText: snapshot.searchableText,
+                isOutsideNoteScope: outsideNoteScopeIDs.contains(record.recordID)
+            ))
+            if clock.now >= deadline {
+                // Let the keyboard respond while a large library is indexed.
+                do { try await Task.sleep(for: .milliseconds(1)) } catch { return }
+                deadline = clock.now + .milliseconds(4)
+            }
         }
+        guard !Task.isCancelled else { return }
+        candidateIndex = LibraryRelationCandidateIndex(rows: rows)
     }
 
     private var dialogTitle: String {
@@ -1977,10 +1992,221 @@ struct LibraryRelationSelectionDialog: View {
         default: "关联词语"
         }
     }
+}
 
-    private func errorReferenceLine(_ snapshot: LibraryRecordSnapshot) -> String {
-        let source = snapshot.questionSource.trimmingCharacters(in: .whitespacesAndNewlines)
-        let number = snapshot.questionNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+private struct LibraryRelationCandidateIndex {
+    let id = UUID()
+    let rows: [LibraryRelationCandidate]
+}
+
+private struct LibraryRelationSelectionContent: View {
+    private struct SearchRequest: Equatable {
+        let indexID: UUID?
+        let text: String
+        let category: String?
+    }
+
+    let collection: String
+    let candidateIndex: LibraryRelationCandidateIndex?
+    @Binding var selected: [String]
+    let onCreateWord: (() -> Void)?
+    let noteScopeTitle: String?
+
+    @State private var search = ""
+    @State private var wordCategoryFilter: WordCategory?
+    @State private var filteredCandidates: [LibraryRelationCandidate]?
+
+    private let wordCategoryFilterOrder: [WordCategory] = [
+        .idiomDefinition, .idiomComparison, .wordDefinition, .wordComparison
+    ]
+
+    var body: some View {
+        let request = SearchRequest(indexID: candidateIndex?.id, text: search, category: wordCategoryFilter?.rawValue)
+        VStack(spacing: 8) {
+            if let noteScopeTitle {
+                Text(noteScopeTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
+                TextField(collection == "notes" ? "搜索笔记" : "搜索", text: $search)
+                    .textFieldStyle(NativeTextFieldStyle())
+                if collection == "words", let onCreateWord {
+                    Button(action: onCreateWord) {
+                        Label("新建", systemImage: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .frame(height: 38)
+                            .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if collection != "notes" { selectionBar }
+            if collection == "words" {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(wordCategoryFilterOrder) { category in
+                            let isSelected = wordCategoryFilter == category
+                            Button {
+                                wordCategoryFilter = isSelected ? nil : category
+                            } label: {
+                                Text(category.shortTitle)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 31)
+                                    .background(
+                                        isSelected ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if let filteredCandidates {
+                        resultRows(filteredCandidates)
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                }
+            }
+            .contentMargins(.trailing, 8, for: .scrollContent)
+            .frame(maxHeight: 320)
+            if collection == "notes" { selectionBar }
+        }
+        .task(id: request) {
+            await updateResults(for: request)
+        }
+    }
+
+    @ViewBuilder
+    private func resultRows(_ candidates: [LibraryRelationCandidate]) -> some View {
+        let scoped = collection == "notes" ? candidates.filter { !$0.isOutsideNoteScope } : candidates
+        ForEach(scoped) { candidate in
+            candidateRow(candidate)
+        }
+        if scoped.isEmpty {
+            VStack(spacing: 7) {
+                Text(collection == "notes" ? "当前范围没有匹配的笔记" : "暂无符合条件的关联内容")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                if collection == "words", let onCreateWord {
+                    Button(action: onCreateWord) {
+                        Label("直接新建词语", systemImage: "plus.circle")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                }
+            }
+            .padding(.vertical, 10)
+        }
+        if collection == "notes" {
+            let previouslyLinked = candidates.filter { $0.isOutsideNoteScope && selected.contains($0.recordID) }
+            if !previouslyLinked.isEmpty {
+                Text("已关联 · 其他范围")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                ForEach(previouslyLinked) { candidate in
+                    candidateRow(candidate)
+                }
+            }
+        }
+    }
+
+    private func candidateRow(_ candidate: LibraryRelationCandidate) -> some View {
+        let isSelected = selected.contains(candidate.recordID)
+        return Button {
+            if isSelected { selected.removeAll { $0 == candidate.recordID } }
+            else if collection == "exams" { selected = [candidate.recordID] }
+            else { selected.append(candidate.recordID) }
+        } label: {
+            HStack {
+                if collection == "notes" {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if collection == "errors" {
+                        Text(errorReferenceLine(candidate))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(candidate.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else {
+                        Text(candidate.title).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(2)
+                    }
+                    if collection == "words" {
+                        Text(candidate.tags)
+                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(collection == "notes" && !isSelected ? Color.secondary.opacity(0.45) : AppTheme.accent)
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, minHeight: collection == "notes" ? 40 : 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) {
+            if collection == "notes" { Divider().allowsHitTesting(false) }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Text("已选 \(selected.count) \(collection == "notes" ? "篇" : "项")")
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(collection == "notes" ? "清空" : "清空关联") { selected = [] }
+        }
+        .font(.system(size: 11))
+    }
+
+    @MainActor
+    private func updateResults(for request: SearchRequest) async {
+        guard let candidateIndex, !Task.isCancelled else { return }
+        if request.text.isEmpty, request.category == nil {
+            filteredCandidates = candidateIndex.rows
+            return
+        }
+
+        if !request.text.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        }
+        let candidates = candidateIndex.rows
+        let search = request.text
+        let category = request.category
+        let task = Task.detached(priority: .userInitiated) {
+            try LibraryRelationCandidate.matching(candidates, search: search, category: category)
+        }
+        let matches = await withTaskCancellationHandler {
+            try? await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !Task.isCancelled, let matches,
+              search == self.search, category == wordCategoryFilter?.rawValue else { return }
+        filteredCandidates = matches
+    }
+
+    private func errorReferenceLine(_ candidate: LibraryRelationCandidate) -> String {
+        let source = candidate.questionSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let number = candidate.questionNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let sourceText = source.isEmpty ? "来源未填写" : source
         let numberText = number.isEmpty
             ? "题号未填写"

@@ -9,6 +9,8 @@ enum NativeRichTextPasteBehavior {
         verifyOrdinaryLineBreaksStayPlain()
         verifyExplicitMarkdownIsConverted()
         verifyRichTextSpacingKeepsParagraphsAndBoldRuns()
+        verifyBlankLinesRecoveredWithoutChangingRichText()
+        verifyBlankLinesAroundTables()
         verifyParagraphSpacingInference()
         verifyAttributedInsertionAndUndo()
         verifyMarkdownTablePasteParsing()
@@ -25,6 +27,13 @@ enum NativeRichTextPasteBehavior {
         precondition(converted?.contains("<strong>需要加粗</strong>") == true, "explicit Markdown bold should become rich text markup")
         let multiline = NativeRichTextMarkdown.htmlIfMarkdown("普通段落\n- 项目符号")
         precondition(multiline?.contains("• 项目符号") == true, "a Markdown list after an ordinary first line should still be recognized")
+        let beforeTable = NativeRichTextMarkdown.html(from: "**表格标题**\n\n")
+        let text = NativeRichTextFallbackParser.parse(beforeTable).compactMap { run -> String? in
+            if case .text(let value) = run { return value }
+            if case .styledText(let value, _) = run { return value }
+            return nil
+        }.joined()
+        precondition(text == "表格标题\n\n", "a Markdown fragment before a table must keep exactly one blank line")
     }
 
     private static func verifyRichTextSpacingKeepsParagraphsAndBoldRuns() {
@@ -79,6 +88,45 @@ enum NativeRichTextPasteBehavior {
         let softBreakStyle = softBreakCompacted.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         precondition((softBreakStyle?.paragraphSpacing ?? 0) == 0,
                      "an unclassified soft line break must not receive inferred paragraph spacing")
+    }
+
+    private static func verifyBlankLinesRecoveredWithoutChangingRichText() {
+        let rich = NSMutableAttributedString(string: "首段😀\n次段\n第三段\n\n段尾")
+        let bold = NSAttributedString.Key("behavior.bold")
+        let second = (rich.string as NSString).range(of: "次段")
+        rich.addAttribute(bold, value: true, range: second)
+        let plain = "首段😀\r\n\r\n\r\n次段\r\n第三段\r\n段尾"
+
+        NativeRichTextPastePolicy.restoreConfirmedBlankLines(in: rich, matching: plain)
+        precondition(rich.string == "首段😀\n\n\n次段\n第三段\n\n段尾",
+                     "restore two explicit blank lines while retaining other rich breaks")
+        let updatedSecond = (rich.string as NSString).range(of: "次段")
+        precondition(rich.attribute(bold, at: updatedSecond.location, effectiveRange: nil) as? Bool == true,
+                     "reconciling line boundaries must preserve the existing bold run")
+        NativeRichTextPastePolicy.restoreConfirmedBlankLines(in: rich, matching: plain)
+        precondition(rich.string == "首段😀\n\n\n次段\n第三段\n\n段尾", "reading the same blank lines twice must not duplicate them")
+
+        let repeated = NSMutableAttributedString(string: "甲\n乙\n甲\n乙")
+        NativeRichTextPastePolicy.restoreConfirmedBlankLines(in: repeated, matching: "甲\n\n乙\n甲\n乙")
+        precondition(repeated.string == "甲\n乙\n甲\n乙", "an ambiguous repeated boundary should not borrow the wrong blank line")
+    }
+
+    private static func verifyBlankLinesAroundTables() {
+        let plain = "表前\n\n| 词语 | 含义 |\n| --- | --- |\n| **通常** | 常见 |\n\n表后"
+        let html = "<table><tr><th>词语</th><th>含义</th></tr><tr><td><strong>通常</strong></td><td>常见</td></tr></table>"
+        let tables = NativeRichTextTablePasteParser.htmlTables(in: html) ?? []
+        let companion = NativeRichTextTablePasteParser.replacingMatchingMarkdownTables(in: plain, matching: tables)
+        let attachmentMarker = NSAttributedString.Key("behavior.table")
+        let rich = NSMutableAttributedString(string: "表前\n\u{FFFC}\n表后")
+        rich.addAttribute(attachmentMarker, value: true, range: NSRange(location: 3, length: 1))
+
+        NativeRichTextPastePolicy.restoreConfirmedBlankLines(in: rich, matching: companion)
+        precondition(rich.string == "表前\n\n\u{FFFC}\n\n表后", "matching table cells should anchor blank lines before and after a table")
+        precondition(rich.attribute(attachmentMarker, at: 4, effectiveRange: nil) as? Bool == true,
+                     "the table attribute must survive restoring neighboring blank lines")
+        let different = plain.replacingOccurrences(of: "常见", with: "少见")
+        precondition(NativeRichTextTablePasteParser.replacingMatchingMarkdownTables(in: different, matching: tables) == different,
+                     "a table with different cells is not a valid companion")
     }
 
     private static func verifyAttributedInsertionAndUndo() {

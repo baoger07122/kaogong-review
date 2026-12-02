@@ -2,8 +2,8 @@ import SwiftUI
 
 struct LibraryNoteDetailView: View {
     let record: StoredRecord
-    let onEdit: () -> Void
-    let onDelete: () -> Void
+    var onEdit: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     @State private var showDelete = false
 
@@ -31,7 +31,7 @@ struct LibraryNoteDetailView: View {
                             .font(AppTheme.noteBodyFont)
                             .foregroundStyle(.tertiary)
                     } else {
-                        NativeRichTextDisplay(html: content, minHeight: 80)
+                        NativeRichTextDisplay(html: content, minHeight: 80, tableAppearance: .libraryContent)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 }
@@ -46,7 +46,7 @@ struct LibraryNoteDetailView: View {
                 NativeDeleteDialog(
                     title: "删除笔记",
                     message: "删除后无法在 App 内恢复。",
-                    onDelete: { showDelete = false; onDelete() },
+                    onDelete: { showDelete = false; onDelete?() },
                     onCancel: { showDelete = false }
                 )
             }
@@ -54,13 +54,17 @@ struct LibraryNoteDetailView: View {
         .navigationTitle("笔记详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button(action: onEdit) { Label("编辑笔记", systemImage: "pencil") }
-                    Button(role: .destructive) { showDelete = true } label: { Label("删除笔记", systemImage: "trash") }
-                } label: { Image(systemName: "ellipsis") }
+            if onEdit != nil || onDelete != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if let onEdit { Button(action: onEdit) { Label("编辑笔记", systemImage: "pencil") } }
+                        if onDelete != nil {
+                            Button(role: .destructive) { showDelete = true } label: { Label("删除笔记", systemImage: "trash") }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                }
+                .documentToolbarBackground()
             }
-            .documentToolbarBackground()
         }
     }
 

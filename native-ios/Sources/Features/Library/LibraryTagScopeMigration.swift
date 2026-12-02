@@ -230,7 +230,21 @@ enum LibraryTagScopeMigration {
         } else {
             changes.append(try catalogChange(analysisReceipt, true, from: byID))
         }
-        try commit(changes, in: context)
+        let starWrite = try LibraryTagStarRepository.prepare(in: context) { stars in
+            stars = Set(stars.map { star in
+                let isLegacyAnalysis = subject == .dataAnalysis && star.kind == .knowledgePoint && star.typeID == nil
+                    && (star.module == dataAnalysisModule || LibraryErrorTypeSubject.dataAnalysis.modules.contains(star.module))
+                guard star.subject == subjectName || isLegacyAnalysis,
+                      let destination = operation.destination(for: Scope(module: star.module, typeID: star.typeID), subject: subjectName) else {
+                    return star
+                }
+                return LibraryTagStar(
+                    kind: star.kind, subject: subjectName, module: destination.module,
+                    typeID: destination.typeID, name: star.name
+                )
+            })
+        }
+        try commit(changes, starWrite: starWrite, in: context)
     }
 
     private static func moveCatalogs(
@@ -350,7 +364,9 @@ enum LibraryTagScopeMigration {
         return Change(record: record, id: id, payload: data, indexPayload: indexPayload)
     }
 
-    private static func commit(_ changes: [Change], in context: ModelContext) throws {
+    private static func commit(
+        _ changes: [Change], starWrite: LibraryTagStarRepository.Write?, in context: ModelContext
+    ) throws {
         let before = changes.compactMap { change in
             change.record.map { ($0, $0.payload, $0.indexPayload, $0.updatedAt) }
         }
@@ -371,8 +387,10 @@ enum LibraryTagScopeMigration {
                         inserted.append(record)
                     }
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             inserted.forEach { context.delete($0) }
             for (record, payload, index, date) in before {
                 record.replacePayload(payload, indexPayload: index)

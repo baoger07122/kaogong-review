@@ -9,6 +9,7 @@ struct LibraryKnowledgePointTagLayout: Layout {
     static let rowSpacing: CGFloat = 4
 
     let points: [String]
+    var starredPoints: Set<String> = []
 
     private var visiblePoints: [String] {
         points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -39,11 +40,11 @@ struct LibraryKnowledgePointTagLayout: Layout {
         }
     }
 
-    static func estimatedHeight(for points: [String], width: CGFloat) -> CGFloat {
+    static func estimatedHeight(for points: [String], width: CGFloat, starredPoints: Set<String> = []) -> CGFloat {
         let visible = points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !visible.isEmpty else { return 0 }
-        let layout = LibraryKnowledgePointTagLayout(points: visible)
+        let layout = LibraryKnowledgePointTagLayout(points: visible, starredPoints: starredPoints)
         let sizes = visible.map { layout.metrics(for: $0, availableWidth: max(1, width)) }
         return sizes.reduce(CGFloat(0)) { $0 + $1.height }
             + CGFloat(max(0, sizes.count - 1)) * rowSpacing
@@ -51,8 +52,10 @@ struct LibraryKnowledgePointTagLayout: Layout {
 
     private func metrics(for text: String, availableWidth: CGFloat) -> CGSize {
         let fullTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.font]).width)
-        let width = min(availableWidth, fullTextWidth + Self.horizontalPadding * 2)
-        let textWidth = max(1, width - Self.horizontalPadding * 2)
+        let starWidth = starredPoints.contains(text) ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0
+        let insets = Self.horizontalPadding * 2 + starWidth
+        let width = min(availableWidth, fullTextWidth + insets)
+        let textWidth = max(1, width - insets)
         let textBounds = (text as NSString).boundingRect(
             with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -68,13 +71,16 @@ struct LibraryKnowledgePointTagCloud: View {
     private struct TagGroup {
         let points: [String]
         let kind: LibraryCardTopTag.Kind?
+        var starredPoints: Set<String> = []
 
         func accessibilityText(for point: String) -> String {
+            let label: String
             switch kind {
-            case .knowledgePoint: "考点，\(point)"
-            case .mistakeTag: "错因标签，\(point)"
-            case nil: point
+            case .knowledgePoint: label = "考点，\(point)"
+            case .mistakeTag: label = "错因标签，\(point)"
+            case nil: label = point
             }
+            return starredPoints.contains(point) ? "\(label)，已加星标" : label
         }
     }
 
@@ -96,8 +102,10 @@ struct LibraryKnowledgePointTagCloud: View {
     init(cardTags: [LibraryCardTopTag]) {
         let kinds: [LibraryCardTopTag.Kind] = [.knowledgePoint, .mistakeTag]
         groups = kinds.compactMap { kind in
-            let points = cardTags.filter { $0.kind == kind }.map(\.text)
-            return points.isEmpty ? nil : TagGroup(points: points, kind: kind)
+            let tags = cardTags.filter { $0.kind == kind }
+            return tags.isEmpty ? nil : TagGroup(
+                points: tags.map(\.text), kind: kind, starredPoints: Set(tags.filter(\.isStarred).map(\.text))
+            )
         }
         label = nil
     }
@@ -130,21 +138,25 @@ struct LibraryKnowledgePointTagCloud: View {
                     .padding(.top, 4)
                     .accessibilityHidden(true)
             }
-            LibraryKnowledgePointTagLayout(points: group.points) {
+            LibraryKnowledgePointTagLayout(points: group.points, starredPoints: group.starredPoints) {
                 ForEach(Array(group.points.enumerated()), id: \.offset) { _, point in
-                    Text(point)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isKnowledgePoint
-                            ? AppTheme.accent
-                            : Color(red: 34 / 255.0, green: 34 / 255.0, blue: 34 / 255.0))
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: LibraryTagStarIcon.spacing) {
+                        if group.starredPoints.contains(point) { LibraryTagStarIcon() }
+                        Text(point)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(isKnowledgePoint
+                                ? AppTheme.accent
+                                : Color(red: 34 / 255.0, green: 34 / 255.0, blue: 34 / 255.0))
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                         .padding(.horizontal, LibraryKnowledgePointTagLayout.horizontalPadding)
                         .padding(.vertical, LibraryKnowledgePointTagLayout.verticalPadding)
                         .overlay {
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .stroke(isKnowledgePoint ? AppTheme.accent.opacity(0.72) : Color.primary.opacity(0.15), lineWidth: 0.75)
                         }
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(group.accessibilityText(for: point))
                 }
             }

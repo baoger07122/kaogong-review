@@ -35,7 +35,10 @@ enum NativeRichTextMarkdown {
         var output: [String] = []
         var codeLines: [String] = []
         var inCode = false
-        for rawLine in markdown.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n") {
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        for (index, rawLine) in lines.enumerated() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if inCode {
@@ -46,6 +49,8 @@ enum NativeRichTextMarkdown {
                 continue
             }
             if inCode { codeLines.append(rawLine); continue }
+            // The preceding block already ends at the final separator.
+            if rawLine.isEmpty, index > 0, index == lines.count - 1 { continue }
             if trimmed.isEmpty { output.append("<p><br></p>"); continue }
             if trimmed == "---" { output.append("<p style=\"color:#999;font-size:10px\">────────────────</p>"); continue }
             if let heading = trimmed.range(of: #"^#{1,4}\s+"#, options: .regularExpression) {

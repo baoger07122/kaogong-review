@@ -313,6 +313,7 @@ struct LibraryView: View {
                         onCancelEditRequest: { requestedRecordID in cancelPendingEditorRoute(kind: kind, recordID: requestedRecordID) },
                         orderedRecordIDs: kind == .errors ? orderedVisibleErrorRecordIDs : [],
                         onOpenLinkedWord: { navigationPath.append(.detail(kind: .words, recordID: $0)) },
+                        onOpenLinkedNote: { navigationPath.append(.detail(kind: .notes, recordID: $0)) },
                         onOpenLinkedError: { navigationPath.append(.detail(kind: .errors, recordID: $0)) }
                     )
                 }
@@ -542,6 +543,7 @@ struct LibraryView: View {
                             onDelete: { deleteTarget = LibraryDeleteTarget(kind: kind, recordID: $0.record.recordID) },
                             onWarmDetail: warmErrorDetail,
                             hiddenTags: kind == .notes && !selectedTag.isEmpty ? [selectedTag] : [],
+                            noteTitlesByID: kind == .errors ? snapshotCache.noteTitles(in: records) : [:],
                             usesMemoryCardPresentation: isGraphReasoningContext && selectedGraphDisplayMode == "memoryCards"
                         )
                     }
@@ -931,6 +933,7 @@ struct LibraryView: View {
         let wordNames = snapshotCache.wordNames(in: records)
         let examTitles = snapshotCache.examTitles(in: records)
         let typesBySubject = kind == .errors ? snapshotCache.knowledgePointCatalog(records: records).typesBySubject : [:]
+        let stars = kind == .errors ? snapshotCache.tagStars(in: records) : []
         return Array(scopedRecords.prefix(renderLimit)).map { record in
             let subject = SubjectModuleTitle.normalized(nonEmpty(record.subject) ?? record.indexObject?["subject"] as? String)
             return snapshotCache.snapshot(
@@ -941,7 +944,8 @@ struct LibraryView: View {
                 sourceExamTitlesByID: examTitles,
                 knowledgePointNames: knowledgePointNames(for: record),
                 tagDisplaySettings: tagDisplaySettings(for: record),
-                errorTypes: typesBySubject[subject] ?? []
+                errorTypes: typesBySubject[subject] ?? [],
+                tagStars: stars
             )
         }
     }

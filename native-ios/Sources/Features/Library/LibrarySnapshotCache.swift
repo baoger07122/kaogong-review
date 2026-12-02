@@ -56,7 +56,7 @@ final class LibrarySnapshotCache {
         let value: String
     }
 
-    private struct ExamTitleRevision: Equatable {
+    private struct TitleRevision: Equatable {
         let compoundID: String
         let updatedAt: Date?
         let indexPayload: Data?
@@ -71,6 +71,7 @@ final class LibrarySnapshotCache {
         let knowledgePointNames: Set<String>
         let tagDisplaySettings: LibraryTagDisplaySettings
         let errorTypes: [LibraryErrorType]
+        let tagStars: Set<LibraryTagStar>
         let snapshot: LibraryRecordSnapshot
     }
 
@@ -78,8 +79,12 @@ final class LibrarySnapshotCache {
     private var names: [String: WordNameEntry] = [:]
     private var cachedWordNameRevision: [WordNameRevision]?
     private var cachedWordNames: [String: String] = [:]
-    private var cachedExamTitleRevision: [ExamTitleRevision]?
+    private var cachedExamTitleRevision: [TitleRevision]?
     private var cachedExamTitles: [String: String] = [:]
+    private var cachedNoteTitleRevision: [TitleRevision]?
+    private var cachedNoteTitles: [String: String] = [:]
+    private var cachedTagStarPayload: Data?
+    private var cachedTagStars: Set<LibraryTagStar> = []
     private var cachedKnowledgePointCatalogRevision: [CatalogRecordRevision]?
     private var cachedKnowledgePointCatalog: LibraryKnowledgePointCatalogSnapshot?
     private(set) var examTitleRevision = 0
@@ -179,7 +184,7 @@ final class LibrarySnapshotCache {
     func examTitles(in records: [StoredRecord]) -> [String: String] {
         let exams = records.filter { $0.collection == "exams" }.sorted { $0.recordID < $1.recordID }
         let revision = exams.map {
-            ExamTitleRevision(
+            TitleRevision(
                 compoundID: $0.compoundID,
                 updatedAt: $0.updatedAt,
                 indexPayload: $0.indexPayload
@@ -210,6 +215,29 @@ final class LibrarySnapshotCache {
         return result
     }
 
+    func noteTitles(in records: [StoredRecord]) -> [String: String] {
+        let notes = records.filter { $0.collection == "notes" }
+        let revision = notes.map {
+            TitleRevision(compoundID: $0.compoundID, updatedAt: $0.updatedAt, indexPayload: $0.indexPayload)
+        }
+        if cachedNoteTitleRevision != revision {
+            cachedNoteTitles = Dictionary(uniqueKeysWithValues: notes.map {
+                ($0.recordID, LibraryRecordSnapshot.noteTitle(for: $0))
+            })
+            cachedNoteTitleRevision = revision
+        }
+        return cachedNoteTitles
+    }
+
+    func tagStars(in records: [StoredRecord]) -> Set<LibraryTagStar> {
+        let payload = LibraryTagStarRepository.record(in: records)?.payload
+        if cachedTagStarPayload != payload {
+            cachedTagStars = LibraryTagStarRepository.stars(in: records)
+            cachedTagStarPayload = payload
+        }
+        return cachedTagStars
+    }
+
     func snapshot(
         record: StoredRecord,
         linkedWordNamesByID: [String: String],
@@ -218,7 +246,8 @@ final class LibrarySnapshotCache {
         sourceExamTitlesByID: [String: String] = [:],
         knowledgePointNames: Set<String> = [],
         tagDisplaySettings: LibraryTagDisplaySettings = .defaults,
-        errorTypes: [LibraryErrorType] = []
+        errorTypes: [LibraryErrorType] = [],
+        tagStars: Set<LibraryTagStar> = []
     ) -> LibraryRecordSnapshot {
         let payloadCount = record.payload.count
         let indexPayloadCount = record.indexPayload?.count ?? 0
@@ -230,7 +259,8 @@ final class LibrarySnapshotCache {
            cached.reviewSource == reviewSource,
            cached.knowledgePointNames == knowledgePointNames,
            cached.tagDisplaySettings == tagDisplaySettings,
-           cached.errorTypes == errorTypes {
+           cached.errorTypes == errorTypes,
+           cached.tagStars == tagStars {
             return cached.snapshot
         }
         let previousImageSnapshot = entries[record.compoundID]?.snapshot
@@ -243,7 +273,8 @@ final class LibrarySnapshotCache {
             previousImageSnapshot: previousImageSnapshot,
             knowledgePointNames: knowledgePointNames,
             tagDisplaySettings: tagDisplaySettings,
-            errorTypes: errorTypes
+            errorTypes: errorTypes,
+            tagStars: tagStars
         )
         entries[record.compoundID] = Entry(
             updatedAt: record.updatedAt,
@@ -254,6 +285,7 @@ final class LibrarySnapshotCache {
             knowledgePointNames: knowledgePointNames,
             tagDisplaySettings: tagDisplaySettings,
             errorTypes: errorTypes,
+            tagStars: tagStars,
             snapshot: value
         )
         return value
@@ -266,6 +298,8 @@ final class LibrarySnapshotCache {
         cachedWordNames.removeAll()
         cachedExamTitleRevision = nil
         cachedExamTitles.removeAll()
+        cachedNoteTitleRevision = nil
+        cachedNoteTitles.removeAll()
         cachedKnowledgePointCatalogRevision = nil
         cachedKnowledgePointCatalog = nil
     }

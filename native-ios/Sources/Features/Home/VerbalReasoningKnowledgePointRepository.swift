@@ -253,6 +253,11 @@ enum VerbalReasoningKnowledgePointRepository {
         let legacySnapshot = legacyRecord.map { ($0.payload, $0.indexPayload, $0.updatedAt) }
         let typedSnapshot = typedRecord.map { ($0.payload, $0.indexPayload, $0.updatedAt) }
         let groupSnapshot = groupRecord.map { ($0.payload, $0.indexPayload, $0.updatedAt) }
+        let starWrite = try LibraryTagStarRepository.prepareReassignment(
+            from: LibraryTagStar(kind: .knowledgePoint, subject: subject, module: module, typeID: sourceTypeID, name: name),
+            to: LibraryTagStar(kind: .knowledgePoint, subject: subject, module: module, typeID: destinationTypeID, name: name),
+            in: context
+        )
 
         do {
             try context.transaction {
@@ -268,8 +273,10 @@ enum VerbalReasoningKnowledgePointRepository {
                     change.record.replacePayload(change.afterPayload, indexPayload: change.afterIndexPayload)
                     change.record.updatedAt = change.updatedAt
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             restoreKeyValueRecord(legacyRecord, snapshot: legacySnapshot, recordID: legacyRecordID, context: context)
             restoreKeyValueRecord(typedRecord, snapshot: typedSnapshot, recordID: typedRecordID, context: context)
             restoreKeyValueRecord(groupRecord, snapshot: groupSnapshot,
@@ -521,6 +528,11 @@ enum VerbalReasoningKnowledgePointRepository {
         }
         let groupSnapshot = groupRecord.map { ($0.payload, $0.indexPayload, $0.updatedAt) }
 
+        let starWrite = try LibraryTagStarRepository.prepareReassignment(
+            from: LibraryTagStar(kind: .knowledgePoint, subject: subject, module: module, typeID: typeID, name: oldName),
+            to: newName.map { LibraryTagStar(kind: .knowledgePoint, subject: subject, module: module, typeID: typeID, name: $0) },
+            in: context
+        )
         do {
             try context.transaction {
                 try persist(groups, records: records, context: context, save: false, subject: subject)
@@ -532,8 +544,10 @@ enum VerbalReasoningKnowledgePointRepository {
                     change.record.replacePayload(change.afterPayload, indexPayload: change.afterIndexPayload)
                     change.record.updatedAt = change.updatedAt
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             for change in changes {
                 change.record.replacePayload(change.beforePayload, indexPayload: change.beforeIndexPayload)
                 change.record.updatedAt = change.beforeUpdatedAt

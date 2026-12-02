@@ -6,10 +6,57 @@ import AppKit
 #endif
 
 enum NativeRichTextPastePolicy {
+    private struct ContentLine {
+        let text: String
+        let location: Int
+        let precedingBlankLines: Int
+    }
+
+    private struct LineBoundary: Hashable {
+        let before: String
+        let after: String
+    }
+
     static let maximumParagraphSpacing: CGFloat = 4
     static let explicitParagraphSpacing = NSAttributedString.Key("NativeRichTextPasteExplicitParagraphSpacing")
     static let semanticHeadingParagraph = NSAttributedString.Key("NativeRichTextPasteSemanticHeading")
     static let confirmedNaturalParagraph = NSAttributedString.Key("NativeRichTextPasteConfirmedNaturalParagraph")
+
+    private static let emptyHTMLBlock = try? NSRegularExpression(
+        pattern: #"(?is)(<(p|div)\b[^>]*>)[ \t\r\n]*(?:<br\b[^>]*>|\x{2028})[ \t\r\n]*(</\2\s*>)"#
+    )
+
+    static func importHTML(
+        _ data: Data,
+        options: [NSAttributedString.DocumentReadingOptionKey: Any]
+    ) -> NSMutableAttributedString? {
+        guard let source = String(data: data, encoding: .utf8),
+              let emptyHTMLBlock,
+              emptyHTMLBlock.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil else {
+            return try? NSMutableAttributedString(data: data, options: options, documentAttributes: nil)
+        }
+
+        // A nonempty placeholder keeps the importer from dropping the whole block.
+        let marker = "NativeBlankParagraph\(UUID().uuidString)"
+        let protectedHTML = emptyHTMLBlock.stringByReplacingMatches(
+            in: source, range: NSRange(source.startIndex..., in: source), withTemplate: "$1\(marker)$3"
+        )
+        var decodingOptions = options
+        decodingOptions[.characterEncoding] = String.Encoding.utf8.rawValue
+        guard let result = try? NSMutableAttributedString(
+            data: Data(protectedHTML.utf8), options: decodingOptions, documentAttributes: nil
+        ) else { return try? NSMutableAttributedString(data: data, options: options, documentAttributes: nil) }
+
+        let text = result.string as NSString
+        var end = text.length
+        while end > 0 {
+            let range = text.range(of: marker, options: .backwards, range: NSRange(location: 0, length: end))
+            guard range.location != NSNotFound else { break }
+            result.deleteCharacters(in: range)
+            end = range.location
+        }
+        return result
+    }
 
     static func removeOnlyProvenBoundaryNewlines(
         from value: NSMutableAttributedString,
@@ -60,6 +107,61 @@ enum NativeRichTextPastePolicy {
     private static func richTextNormalizingLineEndings(_ value: String) -> String {
         value.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    static func restoreConfirmedBlankLines(
+        in value: NSMutableAttributedString,
+        matching plainText: String,
+        attributes: [NSAttributedString.Key: Any] = [:]
+    ) {
+        let richText = value.string
+        guard !richText.isEmpty, richText != plainText else { return }
+        let plainLines = contentLines(in: plainText)
+        var gaps: [LineBoundary: Int] = [:]
+        var ambiguous: Set<LineBoundary> = []
+        for (before, after) in zip(plainLines, plainLines.dropFirst()) {
+            let boundary = LineBoundary(before: before.text, after: after.text)
+            if let gap = gaps[boundary], gap != after.precedingBlankLines {
+                ambiguous.insert(boundary)
+            }
+            gaps[boundary] = after.precedingBlankLines
+        }
+        guard gaps.values.contains(where: { $0 > 0 }) else { return }
+
+        let richLines = contentLines(in: richText)
+        // Work backwards so insertions do not shift the remaining UTF-16 offsets.
+        for (before, after) in zip(richLines.dropLast().reversed(), richLines.dropFirst().reversed()) {
+            let boundary = LineBoundary(before: before.text, after: after.text)
+            guard let gap = gaps[boundary], gap > after.precedingBlankLines,
+                  !ambiguous.contains(boundary) else { continue }
+            value.insert(
+                NSAttributedString(string: String(repeating: "\n", count: gap - after.precedingBlankLines), attributes: attributes),
+                at: after.location
+            )
+        }
+    }
+
+    private static func contentLines(in value: String) -> [ContentLine] {
+        let source = value as NSString
+        var result: [ContentLine] = []
+        var blankLines = 0
+        var cursor = 0
+        while cursor < source.length {
+            var end = 0
+            var contentsEnd = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: cursor, length: 0))
+            guard end > cursor else { break }
+            let range = NSRange(location: cursor, length: contentsEnd - cursor)
+            let text = source.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                blankLines += 1
+            } else {
+                result.append(ContentLine(text: text, location: cursor, precedingBlankLines: blankLines))
+                blankLines = 0
+            }
+            cursor = end
+        }
+        return result
     }
 
     static func compactParagraphSpacing(in source: NSAttributedString) -> NSAttributedString {

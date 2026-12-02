@@ -92,6 +92,21 @@ enum NativeRichTextTablePasteParser {
         source.range(of: #"<table\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    static func replacingMatchingMarkdownTables(
+        in plainText: String,
+        matching htmlTables: [NativeRichTextPastedTable]
+    ) -> String {
+        guard plainText.contains("|") else { return plainText }
+        let normalized = normalizeLineEndings(plainText)
+        let markdown = markdownTables(in: normalized)
+        guard !markdown.isEmpty, markdown.map(\.cells) == htmlTables.map(\.cells) else { return plainText }
+        let text = NSMutableString(string: normalized)
+        for table in markdown.reversed() {
+            text.replaceCharacters(in: table.range, with: "\u{FFFC}")
+        }
+        return text as String
+    }
+
     /// Returns nil when a table is present but cannot be represented safely.
     static func htmlTables(in source: String) -> [NativeRichTextPastedTable]? {
         guard containsHTMLTable(source) else { return [] }

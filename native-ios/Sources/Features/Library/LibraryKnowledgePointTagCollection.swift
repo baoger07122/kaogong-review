@@ -6,7 +6,22 @@ struct LibraryKnowledgePointTagItem: Identifiable, Hashable {
     let title: String
     var isSelected: Bool
     var allowsManagement = true
+    var isStarred = false
     var id: String { reference.id }
+}
+
+struct LibraryTagStarIcon: View {
+    static let size: CGFloat = 10
+    static let spacing: CGFloat = 4
+    static let color = Color(red: 0.82, green: 0.55, blue: 0.07)
+
+    var body: some View {
+        Image(systemName: "star.fill")
+            .font(.system(size: Self.size))
+            .frame(width: Self.size, height: Self.size)
+            .foregroundStyle(Self.color)
+            .accessibilityLabel("已加星标")
+    }
 }
 
 struct LibraryKnowledgePointGroupBar: View {
@@ -57,6 +72,7 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
     var onMoveGroup: ((LibraryKnowledgePointReference) -> Void)? = nil
     var onDelete: (LibraryKnowledgePointReference) -> Void = { _ in }
     var onAdjustOrder: (LibraryKnowledgePointReference) -> Void = { _ in }
+    var onToggleStar: ((LibraryKnowledgePointReference) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -84,6 +100,7 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
         if context.coordinator.items != items
             || previous.allowsManagementActions != allowsManagementActions
             || previous.allowsReordering != allowsReordering
+            || (previous.onToggleStar == nil) != (onToggleStar == nil)
             || (previous.onMoveGroup == nil) != (onMoveGroup == nil) {
             context.coordinator.items = items
             (view.collectionViewLayout as? KnowledgePointTagCollectionLayout)?.update(items: items)
@@ -105,11 +122,11 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
 
     fileprivate static func displayedTitle(_ item: LibraryKnowledgePointTagItem) -> String { item.title }
 
-    fileprivate static func itemSize(title: String, width: CGFloat) -> CGSize {
+    fileprivate static func itemSize(title: String, isStarred: Bool, width: CGFloat) -> CGSize {
         guard width > 0 else { return .zero }
         let accessoryWidth: CGFloat = 14
         let accessoryGap: CGFloat = 4
-        let horizontalInsets: CGFloat = 20
+        let horizontalInsets: CGFloat = 20 + (isStarred ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0)
         let availableTextWidth = max(1, width - horizontalInsets - accessoryWidth - accessoryGap)
         let naturalTextWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
         let itemWidth = min(width, max(20, naturalTextWidth + horizontalInsets + accessoryWidth + accessoryGap))
@@ -124,7 +141,7 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
     }
 
     fileprivate static func layoutSnapshot(for items: [LibraryKnowledgePointTagItem], width: CGFloat) -> LibraryKnowledgePointTagLayoutSnapshot {
-        let sizes = items.map { itemSize(title: displayedTitle($0), width: width) }
+        let sizes = items.map { itemSize(title: displayedTitle($0), isStarred: $0.isStarred, width: width) }
         return LibraryKnowledgePointTagLayoutPolicy.layout(itemSizes: sizes, width: width, spacing: spacing)
     }
 
@@ -144,7 +161,7 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: KnowledgePointTagCell.reuseID, for: indexPath)
             guard items.indices.contains(indexPath.item), let tagCell = cell as? KnowledgePointTagCell else { return cell }
             let item = items[indexPath.item]
-            tagCell.configure(item, menu: managementMenu(for: item)) { [weak self] reference in
+            tagCell.configure(item, menu: managementMenu(for: item), fixedMenuOrder: parent.onToggleStar != nil) { [weak self] reference in
                 guard let self,
                       let current = self.items.first(where: { $0.reference == reference }) else { return }
                 self.parent.onToggle(current.reference)
@@ -167,6 +184,14 @@ struct LibraryKnowledgePointTagCollection: UIViewRepresentable {
                     self?.parent.onRename(item.reference)
                 }
             ]
+            if parent.onToggleStar != nil {
+                actions.insert(UIAction(
+                    title: item.isStarred ? "取消星标" : "加星标",
+                    image: UIImage(systemName: item.isStarred ? "star.slash" : "star")
+                ) { [weak self] _ in
+                    self?.parent.onToggleStar?(item.reference)
+                }, at: 0)
+            }
             if parent.onMoveGroup != nil {
                 actions.append(UIAction(title: "修改分组", image: UIImage(systemName: "folder")) { [weak self] _ in
                     self?.parent.onMoveGroup?(item.reference)
@@ -270,6 +295,8 @@ private final class KnowledgePointTagCell: UICollectionViewCell {
     private let button = UIButton(type: .custom)
     private let titleLabel = UILabel()
     private let checkmarkView = UIImageView(image: UIImage(systemName: "checkmark"))
+    private let starView = UIImageView(image: UIImage(systemName: "star.fill"))
+    private var titleLeading: NSLayoutConstraint?
     private var onActivate: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -294,19 +321,31 @@ private final class KnowledgePointTagCell: UICollectionViewCell {
         checkmarkView.isAccessibilityElement = false
         button.addSubview(checkmarkView)
 
+        starView.translatesAutoresizingMaskIntoConstraints = false
+        starView.contentMode = .scaleAspectFit
+        starView.tintColor = UIColor(LibraryTagStarIcon.color)
+        starView.isAccessibilityElement = false
+        button.addSubview(starView)
+        let leading = titleLabel.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 10)
+        titleLeading = leading
+
         NSLayoutConstraint.activate([
             button.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             button.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             button.topAnchor.constraint(equalTo: contentView.topAnchor),
             button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 10),
+            leading,
             titleLabel.topAnchor.constraint(equalTo: button.topAnchor, constant: 8),
             titleLabel.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -8),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: checkmarkView.leadingAnchor, constant: -4),
             checkmarkView.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -10),
             checkmarkView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
             checkmarkView.widthAnchor.constraint(equalToConstant: 14),
-            checkmarkView.heightAnchor.constraint(equalToConstant: 14)
+            checkmarkView.heightAnchor.constraint(equalToConstant: 14),
+            starView.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 10),
+            starView.topAnchor.constraint(equalTo: titleLabel.topAnchor, constant: 2),
+            starView.widthAnchor.constraint(equalToConstant: LibraryTagStarIcon.size),
+            starView.heightAnchor.constraint(equalToConstant: LibraryTagStarIcon.size)
         ])
     }
 
@@ -318,8 +357,13 @@ private final class KnowledgePointTagCell: UICollectionViewCell {
         button.menu = nil
     }
 
-    func configure(_ item: LibraryKnowledgePointTagItem, menu: UIMenu?, onActivate: @escaping (LibraryKnowledgePointReference) -> Void) {
+    func configure(
+        _ item: LibraryKnowledgePointTagItem, menu: UIMenu?, fixedMenuOrder: Bool,
+        onActivate: @escaping (LibraryKnowledgePointReference) -> Void
+    ) {
         titleLabel.text = item.title
+        starView.isHidden = !item.isStarred
+        titleLeading?.constant = 10 + (item.isStarred ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0)
         button.backgroundColor = item.isSelected
             ? UIColor(AppTheme.accent.opacity(0.10))
             : UIColor(Color.primary.opacity(0.04))
@@ -328,8 +372,9 @@ private final class KnowledgePointTagCell: UICollectionViewCell {
         checkmarkView.alpha = item.isSelected ? 1 : 0
         button.isSelected = item.isSelected
         button.menu = menu
+        button.preferredMenuElementOrder = fixedMenuOrder ? .fixed : .automatic
         button.accessibilityLabel = item.title
-        button.accessibilityValue = item.isSelected ? "已选" : "未选"
+        button.accessibilityValue = (item.isSelected ? "已选" : "未选") + (item.isStarred ? "，已加星标" : "")
         button.accessibilityIdentifier = "knowledge-point-tag-\(item.reference.id)"
         button.accessibilityTraits = item.isSelected ? [.button, .selected] : [.button]
         self.onActivate = { onActivate(item.reference) }

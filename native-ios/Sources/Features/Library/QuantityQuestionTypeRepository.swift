@@ -53,7 +53,7 @@ enum QuantityQuestionTypeRepository {
         guard value == oldName || !values.contains(value) else { return }
         guard value != oldName else { return }
         values[index] = value
-        try performTypeMutation(from: oldName, records: records, context: context) {
+        try performTypeMutation(from: oldName, to: value, records: records, context: context) {
             try LibraryMistakeTagRepository.migrateQuantityTypeScope(
                 from: oldName, to: value, records: records, context: context
             )
@@ -69,7 +69,7 @@ enum QuantityQuestionTypeRepository {
     static func delete(_ name: String, records: [StoredRecord], context: ModelContext) throws {
         let values = types(records: records).filter { $0 != name }
         guard values.count != types(records: records).count else { return }
-        try performTypeMutation(from: name, records: records, context: context) {
+        try performTypeMutation(from: name, to: nil, records: records, context: context) {
             try LibraryMistakeTagRepository.migrateQuantityTypeScope(
                 from: name, to: nil, records: records, context: context
             )
@@ -163,6 +163,7 @@ enum QuantityQuestionTypeRepository {
 
     private static func performTypeMutation(
         from sourceModule: String,
+        to destinationModule: String?,
         records: [StoredRecord],
         context: ModelContext,
         mutation: () throws -> Void
@@ -177,9 +178,22 @@ enum QuantityQuestionTypeRepository {
             record.collection == "keyvalue" && keyValueIDs.contains(record.recordID) ? record.recordID : nil
         })
 
+        let starWrite = try LibraryTagStarRepository.prepare(in: context) { stars in
+            stars = Set(stars.map { star in
+                guard star.module == sourceModule, star.typeID == nil,
+                      star.kind == .knowledgePoint || star.subject == "数量关系" else { return star }
+                return LibraryTagStar(
+                    kind: star.kind, subject: "数量关系", module: destinationModule ?? "", name: star.name
+                )
+            })
+        }
         do {
-            try context.transaction { try mutation() }
+            try context.transaction {
+                try mutation()
+                starWrite?.apply(in: context)
+            }
         } catch {
+            starWrite?.restore(in: context)
             for snapshot in snapshots {
                 snapshot.record.replacePayload(snapshot.payload, indexPayload: snapshot.indexPayload)
                 snapshot.record.module = snapshot.module

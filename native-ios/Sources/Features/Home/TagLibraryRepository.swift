@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-enum ManagedTagKind: String, CaseIterable, Identifiable {
+enum ManagedTagKind: String, CaseIterable, Identifiable, Codable {
     case knowledgePoint = "考点"
     case mistakeTag = "错因标签"
     case errorCause = "错因"
@@ -235,6 +235,16 @@ enum TagLibraryRepository {
             ? records.first { $0.collection == "keyvalue" && $0.recordID == LibraryKnowledgePointGroupRepository.recordID }
             : nil
         let groupSnapshot = groupRecord.map { ($0.payload, $0.indexPayload, $0.updatedAt) }
+        let starWrite: LibraryTagStarRepository.Write?
+        if kind == .knowledgePoint {
+            starWrite = try LibraryTagStarRepository.prepareReassignment(
+                from: LibraryTagStar(kind: kind, subject: subject ?? "", module: module, typeID: typeID, name: oldName),
+                to: newName.map { LibraryTagStar(kind: kind, subject: subject ?? "", module: module, typeID: typeID, name: $0) },
+                in: context
+            )
+        } else {
+            starWrite = nil
+        }
 
         do {
             try context.transaction {
@@ -249,8 +259,10 @@ enum TagLibraryRepository {
                     change.record.replacePayload(change.afterPayload, indexPayload: change.afterIndexPayload)
                     change.record.updatedAt = change.updatedAt
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             for change in changes {
                 change.record.replacePayload(change.beforePayload, indexPayload: change.beforeIndexPayload)
                 change.record.updatedAt = change.beforeUpdatedAt

@@ -13,6 +13,13 @@ final class StoredRecord {
     var createdAt: Date?
     var updatedAt: Date?
     @Transient private var cachedCompatibilityFields: [String: Any]? = nil
+    @Transient private var cachedWordErrorLinks: WordErrorLinks? = nil
+
+    private struct WordErrorLinks {
+        let payload: Data
+        let indexPayload: Data?
+        let ids: Set<String>
+    }
 
     init(
         collection: String,
@@ -50,7 +57,7 @@ final class StoredRecord {
         switch collection {
         case "errors":
             fields = LibraryDataAnalysisCauseLayout.causeKeys + LibraryDataAnalysisCauseLayout.legacyTrapKeys
-                + ["compareGroups", LibraryQuantityErrorCauseCompatibility.authorityKey]
+                + ["compareGroups", "linkedNoteIds", LibraryQuantityErrorCauseCompatibility.authorityKey]
         case "words":
             fields = ["linkedErrors", "relatedErrorIds"]
         default:
@@ -66,6 +73,21 @@ final class StoredRecord {
             if let value = cachedCompatibilityFields?[key] { indexed[key] = value }
         }
         return indexed
+    }
+
+    var wordLinkedErrorIDs: Set<String> {
+        guard collection == "words" else { return [] }
+        if let cachedWordErrorLinks,
+           cachedWordErrorLinks.payload == payload,
+           cachedWordErrorLinks.indexPayload == indexPayload {
+            return cachedWordErrorLinks.ids
+        }
+        let object = compatibilityIndexObject ?? [:]
+        let direct = object["linkedErrors"] as? [String] ?? []
+        let legacy = object["relatedErrorIds"] as? [String] ?? []
+        let ids = Set(direct).union(legacy)
+        cachedWordErrorLinks = WordErrorLinks(payload: payload, indexPayload: indexPayload, ids: ids)
+        return ids
     }
 
     var reviewSourceMetadata: [String: Any] {
@@ -111,6 +133,7 @@ final class StoredRecord {
         payload = value
         self.indexPayload = indexPayload
         cachedCompatibilityFields = nil
+        cachedWordErrorLinks = nil
     }
 
     var title: String {
@@ -136,7 +159,7 @@ final class StoredRecord {
                 "cause", "reason", "compareGroups",
                 "question", "title", "type", "category", "isShenlun", "createdAt", "updatedAt", "lastReviewDate",
                 "questionSource", "source", "questionNumber", "sourceYear", "sourceExamType", "sourceRegion",
-                "accuracy", "reviewCount", "sourceExamId", "reminder", "linkedWordIds", "options",
+                "accuracy", "reviewCount", "sourceExamId", "reminder", "linkedWordIds", "linkedNoteIds", "options",
                 "dataAnalysisMaterialText",
                 "imageDisplayMetadata", "imageCount", "optionImageIDs",
                 "questionBankPaperID", "questionBankQuestionID",

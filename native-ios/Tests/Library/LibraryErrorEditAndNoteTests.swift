@@ -5,6 +5,55 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testTagStarFollowsScopedRenameAndDelete() throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let subject = "言语理解"
+        let module = "逻辑填空"
+        let name = "忽略上下文"
+        let first = LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: "one", name: name)
+        let second = LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: "two", name: name)
+        let renamed = LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: "one", name: "忽略语境")
+        let records = FetchDescriptor<StoredRecord>()
+
+        try LibraryMistakeTagRepository.add(
+            name, subject: subject, module: module, typeID: "one", records: [], context: context
+        )
+        try LibraryMistakeTagRepository.add(
+            name, subject: subject, module: module, typeID: "two", records: context.fetch(records), context: context
+        )
+        try LibraryTagStarRepository.toggle(first, in: context)
+        XCTAssertEqual(LibraryTagStarRepository.stars(in: try context.fetch(records)), [first])
+        try LibraryTagStarRepository.toggle(second, in: context)
+
+        _ = try LibraryMistakeTagRepository.rename(
+            name, to: renamed.name, subject: subject, module: module, typeID: "one",
+            records: context.fetch(records), context: context
+        )
+        let readContext = ModelContext(container)
+        XCTAssertEqual(LibraryTagStarRepository.stars(in: try readContext.fetch(records)), [renamed, second])
+        _ = try LibraryMistakeTagRepository.delete(
+            renamed.name, subject: subject, module: module, typeID: "one", records: context.fetch(records), context: context
+        )
+        XCTAssertEqual(LibraryTagStarRepository.stars(in: try context.fetch(records)), [second])
+        try LibraryTagStarRepository.toggle(second, in: context)
+        XCTAssertTrue(LibraryTagStarRepository.stars(in: try context.fetch(records)).isEmpty)
+    }
+
+    func testLinkedNoteIDsAreIndexedAndOldIndexesRemainReadable() throws {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "title": "一道错题", "linkedNoteIds": ["first", "second", "first", ""]
+        ] as [String: Any])
+        let oldIndex = try JSONSerialization.data(withJSONObject: ["title": "一道错题"])
+        let oldRecord = StoredRecord(collection: "errors", recordID: "old", payload: payload, precomputedIndexPayload: oldIndex)
+        let newRecord = StoredRecord(collection: "errors", recordID: "new", payload: payload)
+        XCTAssertNotNil(newRecord.indexObject?["linkedNoteIds"])
+        XCTAssertEqual(LibraryRecordSnapshot(record: oldRecord).linkedNoteIDs, ["first", "second"])
+        XCTAssertEqual(LibraryRecordSnapshot(record: newRecord).linkedNoteIDs, ["first", "second"])
+    }
+
     func testCardTypeUsesCurrentTypeNameAndHidesOldAnalysisModule() throws {
         func record(_ subject: String, _ module: String, typeID: String? = nil) throws -> StoredRecord {
             var payload = ["subject": subject, "module": module, "title": "题干"]
@@ -98,6 +147,69 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         } catch LibraryRecordSaveError.recordChanged(_) {
             XCTAssertEqual(record.jsonObject?["title"] as? String, "新题干")
         }
+    }
+
+    func testErrorEditUpdatesBothDirectionsWithoutReplacingRelatedContent() async throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let scope = LibraryScope(subject: "言语理解", module: "逻辑填空", reviewSource: .real)
+        let error = StoredRecord(collection: "errors", recordID: "error", payload: try JSONSerialization.data(
+            withJSONObject: ["title": "原题干", "subject": "言语理解", "module": "逻辑填空", "reviewSource": "real"]
+        ))
+        let note = StoredRecord(collection: "notes", recordID: "note", payload: try JSONSerialization.data(
+            withJSONObject: ["title": "关联笔记", "content": "<p>笔记正文</p>", "linkedErrors": ["keep-note"]]
+        ))
+        let word = StoredRecord(collection: "words", recordID: "word", payload: try JSONSerialization.data(
+            withJSONObject: ["title": "词条", "meaning": "词条释义", "relatedErrorIds": ["keep-word"]]
+        ))
+        let exam = StoredRecord(collection: "exams", recordID: "exam", payload: try JSONSerialization.data(
+            withJSONObject: ["title": "套卷", "reviewSource": "real", "linkedErrorIds": ["keep-exam"]]
+        ))
+        let records = [error, note, word, exam]
+        records.forEach { context.insert($0) }
+        try context.save()
+        XCTAssertEqual(word.wordLinkedErrorIDs, ["keep-word"])
+
+        var draft = LibraryRecordDraft(kind: .errors, scope: scope, record: error)
+        draft.title = "新题干"
+        draft.linkedNoteIDs = [note.recordID]
+        draft.linkedWordIDs = [word.recordID]
+        draft.sourceExamID = exam.recordID
+        try await LibraryRecordRepository.save(kind: .errors, draft: draft, records: records, context: context)
+
+        let firstReadContext = ModelContext(container)
+        let firstRead = try firstReadContext.fetch(FetchDescriptor<StoredRecord>())
+        let savedError = try XCTUnwrap(firstRead.first { $0.collection == "errors" })
+        let savedNote = try XCTUnwrap(firstRead.first { $0.collection == "notes" })
+        let savedWord = try XCTUnwrap(firstRead.first { $0.collection == "words" })
+        let savedExam = try XCTUnwrap(firstRead.first { $0.collection == "exams" })
+        XCTAssertEqual(savedError.title, "新题干")
+        XCTAssertEqual(savedError.jsonObject?["linkedNoteIds"] as? [String], ["note"])
+        XCTAssertEqual(savedError.jsonObject?["linkedWordIds"] as? [String], ["word"])
+        XCTAssertEqual(savedError.jsonObject?["sourceExamId"] as? String, "exam")
+        XCTAssertEqual(savedNote.jsonObject?["linkedErrors"] as? [String], ["error", "keep-note"])
+        XCTAssertEqual(savedNote.jsonObject?["content"] as? String, "<p>笔记正文</p>")
+        XCTAssertEqual(savedWord.jsonObject?["linkedErrors"] as? [String], ["error"])
+        XCTAssertEqual(savedWord.jsonObject?["relatedErrorIds"] as? [String], ["error", "keep-word"])
+        XCTAssertEqual(savedWord.jsonObject?["meaning"] as? String, "词条释义")
+        XCTAssertEqual(savedExam.jsonObject?["linkedErrorIds"] as? [String], ["error", "keep-exam"])
+        XCTAssertEqual(word.wordLinkedErrorIDs, ["error", "keep-word"])
+
+        var unlink = LibraryRecordDraft(kind: .errors, scope: scope, record: error)
+        unlink.linkedNoteIDs = []
+        unlink.linkedWordIDs = []
+        unlink.sourceExamID = ""
+        try await LibraryRecordRepository.save(kind: .errors, draft: unlink, records: records, context: context)
+
+        let secondReadContext = ModelContext(container)
+        let secondRead = try secondReadContext.fetch(FetchDescriptor<StoredRecord>())
+        XCTAssertEqual(secondRead.first { $0.collection == "notes" }?.jsonObject?["linkedErrors"] as? [String], ["keep-note"])
+        XCTAssertEqual(secondRead.first { $0.collection == "words" }?.jsonObject?["linkedErrors"] as? [String], [])
+        XCTAssertEqual(secondRead.first { $0.collection == "words" }?.jsonObject?["relatedErrorIds"] as? [String], ["keep-word"])
+        XCTAssertEqual(secondRead.first { $0.collection == "exams" }?.jsonObject?["linkedErrorIds"] as? [String], ["keep-exam"])
+        XCTAssertEqual(word.wordLinkedErrorIDs, ["keep-word"])
     }
 
     func testNewErrorSavePersistsForTheDetailQuery() async throws {

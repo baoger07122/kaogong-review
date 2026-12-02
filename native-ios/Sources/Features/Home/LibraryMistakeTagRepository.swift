@@ -193,7 +193,12 @@ enum LibraryMistakeTagRepository {
             subject: subject, source: source, destination: destination, records: records
         )
         try commit(
-            values, changes: changes, records: records, context: context
+            values, changes: changes, records: records, context: context,
+            starWrite: try LibraryTagStarRepository.prepareReassignment(
+                from: LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: typeID, name: oldName),
+                to: LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: typeID, name: newName),
+                in: context
+            )
         ) {
             try LibraryKnowledgePointGroupRepository.renameTagMember(
                 oldName, to: newName, subject: subject, module: module, typeID: typeID,
@@ -222,7 +227,11 @@ enum LibraryMistakeTagRepository {
         let source = LibraryKnowledgePointReference(module: nonEmpty(module), typeID: typeID, name: name)
         let changes = try prepareRecordChanges(subject: subject, source: source, destination: nil, records: records)
         try commit(
-            values, changes: changes, records: records, context: context
+            values, changes: changes, records: records, context: context,
+            starWrite: try LibraryTagStarRepository.prepareReassignment(
+                from: LibraryTagStar(kind: .mistakeTag, subject: subject, module: module, typeID: typeID, name: name),
+                to: nil, in: context
+            )
         ) {
             try LibraryKnowledgePointGroupRepository.renameTagMember(
                 name, to: nil, subject: subject, module: module, typeID: typeID,
@@ -265,7 +274,14 @@ enum LibraryMistakeTagRepository {
         let changes = try prepareRecordChanges(
             subject: subject, source: sourceReference, destination: destinationReference, records: records
         )
-        try commit(values, changes: changes, records: records, context: context) {
+        try commit(
+            values, changes: changes, records: records, context: context,
+            starWrite: try LibraryTagStarRepository.prepareReassignment(
+                from: LibraryTagStar(kind: .mistakeTag, subject: subject, module: source.module ?? "", typeID: source.typeID, name: name),
+                to: LibraryTagStar(kind: .mistakeTag, subject: subject, module: destination.module ?? "", typeID: destination.typeID, name: name),
+                in: context
+            )
+        ) {
             try LibraryKnowledgePointGroupRepository.renameTagMember(
                 name, to: nil, subject: subject, module: source.module ?? "", typeID: source.typeID,
                 category: .mistakeTag, records: records, context: context, save: false
@@ -396,6 +412,7 @@ enum LibraryMistakeTagRepository {
         changes: [PendingRecordChange],
         records: [StoredRecord],
         context: ModelContext,
+        starWrite: LibraryTagStarRepository.Write?,
         updateGroups: () throws -> Void
     ) throws {
         let catalogRecord = keyValueRecord(records: records)
@@ -412,8 +429,10 @@ enum LibraryMistakeTagRepository {
                     change.record.replacePayload(change.afterPayload, indexPayload: change.afterIndexPayload)
                     change.record.updatedAt = change.updatedAt
                 }
+                starWrite?.apply(in: context)
             }
         } catch {
+            starWrite?.restore(in: context)
             restoreKeyValueRecord(catalogRecord, snapshot: catalogSnapshot, context: context)
             restoreKeyValueRecord(groupRecord, snapshot: groupSnapshot, context: context)
             for change in changes {

@@ -747,7 +747,7 @@ private struct LibraryErrorRelationsSection: View {
             if draft.reviewSource != .mock {
                 relationButton(collection: "exams", title: "来源套卷", value: relationTitle("exams", id: draft.sourceExamID))
             }
-            relationButton(collection: "notes", title: "关联笔记", value: draft.linkedNoteIDs.isEmpty ? "未关联" : "已关联 \(draft.linkedNoteIDs.count) 项")
+            relationButton(collection: "notes", title: "关联笔记", value: draft.linkedNoteIDs.isEmpty ? "未关联" : "已关联 \(draft.linkedNoteIDs.count) 篇")
             if draft.subject == "言语理解", draft.module == "逻辑填空" {
                 linkedWordSection
             }

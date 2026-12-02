@@ -263,6 +263,8 @@ enum NativeRichTextTableAppearance: String, Equatable {
     case libraryContent
     case wordDetail
 
+    fileprivate static let horizontalRuleColor = UIColor(red: 150 / 255.0, green: 150 / 255.0, blue: 156 / 255.0, alpha: 1)
+
     fileprivate var usesHorizontalTableRules: Bool { self != .system }
     fileprivate var tableCellVerticalInset: CGFloat { self == .wordDetail ? 8 : 7 }
 }
@@ -750,7 +752,7 @@ struct NativeRichTextEditor: View {
                 editorSession: activeEditorSession,
                 editorDocumentID: activeEditorDocumentID,
                 editorSessionID: activeEditorSessionID,
-                usesLazyHTMLInitialization: editorSession != nil
+                usesLazyHTMLInitialization: editorSession != nil && editorDocumentID != nil
             )
                 .modifier(NativeDirectionalTextFieldNavigation(
                     isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
@@ -1406,7 +1408,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
     private var renderVersion: String?
 
     private var sizesTablesToAvailableWidth: Bool {
-        tableAppearance == .wordDetail || (noteFormatting && tableAppearance == .libraryContent)
+        tableAppearance.usesHorizontalTableRules
     }
 
     init(
@@ -3648,6 +3650,7 @@ private struct RichTextTextView: UIViewRepresentable {
                     paragraphMetadata: paragraphMetadata
                 ))
             }
+            if let plainText { restoreClipboardBlankLines(in: richText, matching: plainText) }
             return NativeRichTextDisplayRenderer.applyingTableAppearance(
                 to: richText,
                 appearance: parent.tableAppearance
@@ -3725,9 +3728,26 @@ private struct RichTextTextView: UIViewRepresentable {
                     paragraphMetadata: metadata
                 ))
             }
+            if let plainText {
+                restoreClipboardBlankLines(
+                    in: richText,
+                    matching: NativeRichTextTablePasteParser.replacingMatchingMarkdownTables(in: plainText, matching: tables)
+                )
+            }
             return NativeRichTextDisplayRenderer.applyingTableAppearance(
                 to: richText,
                 appearance: parent.tableAppearance
+            )
+        }
+
+        private func restoreClipboardBlankLines(in value: NSMutableAttributedString, matching plainText: String) {
+            NativeRichTextPastePolicy.restoreConfirmedBlankLines(
+                in: value,
+                matching: plainText,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: RichTextMetrics.bodySize),
+                    .foregroundColor: UIColor.label
+                ]
             )
         }
 
@@ -3820,12 +3840,12 @@ private struct RichTextTextView: UIViewRepresentable {
             if let attributed = value as? NSAttributedString {
                 return attributed.copy() as? NSAttributedString ?? attributed
             }
-            guard let data = dataRepresentation(value), data.count <= 8 * 1024 * 1024,
-                  let imported = try? NSMutableAttributedString(
-                    data: data,
-                    options: [.documentType: documentType],
-                    documentAttributes: nil
-                  ), imported.length > 0 else { return nil }
+            guard let data = dataRepresentation(value), data.count <= 8 * 1024 * 1024 else { return nil }
+            let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [.documentType: documentType]
+            let imported = documentType == .html
+                ? NativeRichTextPastePolicy.importHTML(data, options: options)
+                : (try? NSMutableAttributedString(data: data, options: options, documentAttributes: nil))
+            guard let imported, imported.length > 0 else { return nil }
             return imported
         }
 
@@ -4152,8 +4172,8 @@ private struct RichTextTextView: UIViewRepresentable {
             let structureItems: [(RichTextTable.StructureAction, String, String)] = table.isFlowchart
                 ? [(.addRow, "增加步骤", "plus"), (.removeRow, "删除步骤", "minus"),
                    (.moveUp, "上移步骤", "arrow.up"), (.moveDown, "下移步骤", "arrow.down")]
-                : [(.addRow, "增加行", "plus.rectangle.on.rectangle"), (.removeRow, "删除行", "minus.rectangle"),
-                   (.addColumn, "增加列", "rectangle.split.3x1"), (.removeColumn, "删除列", "rectangle.split.2x1")]
+                : [(.addRow, "新增行", "plus.rectangle.on.rectangle"), (.removeRow, "删除行", "minus.rectangle"),
+                   (.addColumn, "新增列", "rectangle.split.3x1"), (.removeColumn, "删除列", "rectangle.split.2x1")]
             let actions = structureItems.map { action, title, symbol in
                 UIAction(
                     title: title, image: UIImage(systemName: symbol), attributes: table.canApply(action, at: cell) ? [] : .disabled
@@ -4168,6 +4188,9 @@ private struct RichTextTextView: UIViewRepresentable {
                 title: table.isFlowchart ? "流程图操作" : "表格操作",
                 image: nil, primaryAction: nil, menu: UIMenu(children: actions)
             )
+            if !table.isFlowchart {
+                menu.preferredMenuElementOrder = .fixed
+            }
             let done = UIAction(title: table.isFlowchart ? "完成步骤输入" : "完成单元格") { [weak self, weak body] _ in
                 guard let self, let body else { return }
                 self.returnToBody(in: body)
@@ -5042,8 +5065,8 @@ private struct RichTextTextView: UIViewRepresentable {
                 options: .regularExpression
             )
             : markup
-        if source.contains("<"), let data = source.data(using: .utf8), let result = try? NSMutableAttributedString(
-            data: data, options: [.documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil
+        if source.contains("<"), let data = source.data(using: .utf8), let result = NativeRichTextPastePolicy.importHTML(
+            data, options: [.documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue]
         ) {
             restoreNativeTables(in: result)
             let headings = semanticHeadingSizes(in: data)
@@ -6333,12 +6356,11 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
             var columnOrigins: [CGFloat] = [0]
             for columnWidth in layout.columnWidths { columnOrigins.append((columnOrigins.last ?? 0) + columnWidth) }
             if libraryStyle {
-                context.cgContext.setFillColor(
-                    UIColor(red: 150.0 / 255.0, green: 150.0 / 255.0, blue: 156.0 / 255.0, alpha: 1).cgColor
-                )
+                context.cgContext.setFillColor(NativeRichTextTableAppearance.horizontalRuleColor.cgColor)
                 for y in rowOrigins.dropFirst().dropLast() {
                     context.cgContext.fill(CGRect(x: 0, y: y, width: width, height: 1))
                 }
+                context.cgContext.fill(CGRect(x: 0, y: max(0, height - 1), width: width, height: 1))
             } else {
                 UIColor.separator.setStroke()
                 context.cgContext.setLineWidth(1)
@@ -6648,9 +6670,9 @@ private struct RichTextTableEditor: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        tableButton("增加行", "plus.rectangle.on.rectangle") { addRow() }
+                        tableButton("新增行", "plus.rectangle.on.rectangle") { addRow() }
                         tableButton("删除行", "minus.rectangle") { removeRow() }
-                        tableButton("增加列", "rectangle.split.3x1") { addColumn() }
+                        tableButton("新增列", "rectangle.split.3x1") { addColumn() }
                         tableButton("删除列", "rectangle.split.2x1") { removeColumn() }
                     }
                     if let errorMessage {
@@ -6737,6 +6759,11 @@ private struct RichTextTableEditor: View {
                             .fill(Color(uiColor: .separator).opacity(0.32))
                             .frame(height: 0.5)
                     }
+                }
+                if !table.cells.isEmpty {
+                    Rectangle()
+                        .fill(Color(uiColor: NativeRichTextTableAppearance.horizontalRuleColor))
+                        .frame(height: 1)
                 }
             }
             .frame(width: columnWidth * CGFloat(max(1, table.columnCount)), alignment: .leading)
