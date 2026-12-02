@@ -25,3 +25,5 @@
 ## CI integration correction
 
 Run `46842334244` stopped in `Run native domain behavior checks`: `NativeRichTextPasteBehavior.swift` called `NativeRichTextFallbackParser`, but the standalone `swiftc` command omitted `NativeRichTextFallbackParser.swift`. Add that existing source to the same compile invocation. This keeps the behavior check intact and only completes its declared dependency set.
+
+Run `46842669281` passed the domain checks but failed device archive compilation because the memory-card height estimate still called `LibraryCardTypeHeader.estimatedHeight` without its new `starredPoints` argument. Supply an empty starred-tag list in that estimate; memory cards have no knowledge-point tags, so this preserves the intended layout while satisfying the shared header API.

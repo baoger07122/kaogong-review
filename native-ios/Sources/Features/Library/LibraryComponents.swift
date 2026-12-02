@@ -1478,7 +1478,9 @@ struct LibraryMasonryGrid: View {
         let imageCount = min(3, record.imageValues.count)
         var sections: [CGFloat] = []
         if let title = record.cardQuestionType {
-            sections.append(LibraryCardTypeHeader.estimatedHeight(title: title, tagLabels: [], width: contentWidth))
+            sections.append(LibraryCardTypeHeader.estimatedHeight(
+                title: title, tagLabels: [], starredPoints: [], width: contentWidth
+            ))
         }
         if imageCount > 0 {
             sections.append(
