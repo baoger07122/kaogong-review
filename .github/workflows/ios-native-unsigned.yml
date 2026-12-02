@@ -257,6 +257,10 @@ jobs:
               RUN_SIMULATOR=true
               RUN_LIBRARY=true
             fi
+            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- .github/workflows/ios-native-unsigned.yml; then
+              RUN_SIMULATOR=true
+              RUN_LIBRARY=true
+            fi
           else
             echo "Simulator builds and tests are disabled for this run."
           fi
@@ -492,7 +496,6 @@ jobs:
               -only-testing:SpeedAnimationTests/JudgmentReasoningModuleTests
               -only-testing:SpeedAnimationTests/LibraryTagDisplayPreferencesTests
               -only-testing:SpeedAnimationTests/ExamReviewNoteTests
-              -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor
             )
           elif [ "$RUN_QUESTION_BANK" = "true" ]; then
             TEST_SCHEME=QuestionBankImport
@@ -583,6 +586,29 @@ jobs:
             -parallel-testing-enabled NO \
             -resultBundlePath "$RESULT_PATH" \
             "${TEST_ARGS[@]}" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Test focused library editor interaction
+        if: steps.simulator_scope.outputs.library == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          # Start the UI runner from a clean simulator after the library model suite.
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+          xcrun simctl boot "$SIMULATOR_ID"
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          RESULT_PATH=build/LibraryEditorInteraction.xcresult
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NativeTestDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1
