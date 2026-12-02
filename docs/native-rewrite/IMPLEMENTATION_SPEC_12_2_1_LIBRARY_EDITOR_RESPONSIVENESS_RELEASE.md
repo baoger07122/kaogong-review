@@ -21,3 +21,7 @@
 - CI should run the affected `LibraryErrorEditAndNoteTests`, `InlineNoteInteractionUITests`, and rich-text paste behavior checks, then compile the device target, archive, package, and publish the IPA.
 - Confirm that the related-note/tag-star UI matches the checked-in prototype and that existing relation/tag payloads remain readable.
 - iPad keyboard responsiveness, table editing/paste, tag-star interaction, and error-detail return responsiveness remain device acceptance items.
+
+## CI integration correction
+
+Run `46842334244` stopped in `Run native domain behavior checks`: `NativeRichTextPasteBehavior.swift` called `NativeRichTextFallbackParser`, but the standalone `swiftc` command omitted `NativeRichTextFallbackParser.swift`. Add that existing source to the same compile invocation. This keeps the behavior check intact and only completes its declared dependency set.
