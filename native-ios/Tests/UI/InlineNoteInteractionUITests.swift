@@ -230,7 +230,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
             let attachment = XCTAttachment(string: app.debugDescription)
             attachment.name = "Library screen after saving a new question"
             attachment.lifetime = .keepAlways
-            add(attachment)
+            self.add(attachment)
             if saveError.exists {
                 XCTFail("保存后表单报错：\(saveError.label)")
             } else if save.exists {
