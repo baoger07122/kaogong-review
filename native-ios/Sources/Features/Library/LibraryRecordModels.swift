@@ -102,10 +102,15 @@ enum LibraryCardSize: String, CaseIterable, Identifiable {
     }
 }
 
+struct LibraryErrorCardEntry: Hashable {
+    let visibleIDs: [String]
+    let tapUptime: TimeInterval
+}
+
 enum LibraryRoute: Hashable {
     case editor(kind: LibraryContentKind, recordID: String?)
     case shenlunAdaptation(recordID: String)
-    case detail(kind: LibraryContentKind, recordID: String)
+    case detail(kind: LibraryContentKind, recordID: String, cardEntry: LibraryErrorCardEntry? = nil)
     case wordMigrationList
     case wordMigrationDetail(recordID: String)
 }

@@ -192,6 +192,10 @@ final class StoredRecord {
             ])
         }
         var index = object.filter { keys.contains($0.key) }
+        if collection == "exams" {
+            index.removeValue(forKey: "reviewNote")
+            index.removeValue(forKey: "reviewNextAction")
+        }
         if collection == "errors" {
             let images = object["images"] as? [String] ?? []
             let hasLegacyImage = (object["image"] as? String)?.isEmpty == false

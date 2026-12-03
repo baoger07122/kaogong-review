@@ -70,7 +70,6 @@ struct RootTabView: View {
     @State private var selection: RootTab = .home
     @State private var selectionGeneration = 0
     @State private var homePath: [AppRoute] = []
-    @State private var libraryPath: [LibraryRoute] = []
     @State private var shenlunPath: [ShenlunWorkspaceRoute] = []
     @State private var settingsPath: [SettingsRoute] = []
     @State private var isReviewSessionActive = false
@@ -144,12 +143,8 @@ struct RootTabView: View {
                 .environment(\.rootTabBarIsVisible, homePath.isEmpty)
                 .toolbar(homePath.isEmpty ? .visible : .hidden, for: .tabBar)
         case .library:
-            NavigationStack(path: $libraryPath) {
-                LibraryView(navigationPath: $libraryPath)
-            }
+            LibraryTabNavigationStack()
                 .environmentObject(libraryDoodleSession)
-                .environment(\.rootTabBarIsVisible, libraryPath.isEmpty)
-                .toolbar(libraryPath.isEmpty ? .visible : .hidden, for: .tabBar)
         case .shenlun:
             NavigationStack(path: $shenlunPath) {
                 ShenlunWorkspaceView(navigationPath: $shenlunPath)
@@ -174,13 +169,23 @@ struct RootTabView: View {
 
 }
 
+private struct LibraryTabNavigationStack: View {
+    @State private var path: [LibraryRoute] = []
+
+    var body: some View {
+        NavigationStack(path: $path) { LibraryView(navigationPath: $path) }
+            .environment(\.rootTabBarIsVisible, path.isEmpty)
+            .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
+    }
+}
+
 private struct LibraryDoodleRootOverlay: View {
     @ObservedObject var session: LibraryDoodleSession
     @State private var confirmsDiscard = false
 
     var body: some View {
         Group {
-            if session.isPresented {
+            if session.showsInteractionOverlay {
                 // The PencilKit surface stays hosted by the detail page so strokes
                 // share its coordinate space; this child owns the overlay updates.
                 LibraryDoodleOverlay(session: session)

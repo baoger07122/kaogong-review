@@ -48,7 +48,6 @@ struct LibraryView: View {
     @State private var pendingEditorRouteKey: String?
     @State private var preparedEditDrafts: [String: LibraryRecordDraft] = [:]
     @State private var errorDetailWarmCache = LibraryErrorDetailWarmCache()
-    @State private var errorCardEntry: (recordID: String, visibleIDs: [String])?
     @AppStorage("native.library.graphDisplayMode") private var graphDisplayMode = "cards"
     @AppStorage("native.library.legacyIndexMigrationVersion") private var legacyIndexMigrationVersion = 0
 
@@ -115,7 +114,6 @@ struct LibraryView: View {
             if !isAvailable { clearUnclassifiedTypeSelection() }
         }
         .onChange(of: navigationPath) { _, path in
-            if path.isEmpty { errorCardEntry = nil }
             let activeEditorKey: String? = path.last.flatMap { route in
                 guard case let .editor(kind, recordID) = route, let recordID else { return nil }
                 return "\(kind.collection)|\(recordID)"
@@ -265,7 +263,7 @@ struct LibraryView: View {
             shenlunAdaptationDestination(recordID: recordID)
         case let .editor(kind, recordID):
             editorDestination(kind: kind, recordID: recordID)
-        case let .detail(kind, recordID):
+        case let .detail(kind, recordID, cardEntry):
             if let record = records.first(where: { $0.collection == kind.collection && $0.recordID == recordID }) {
                 if kind == .words {
                     WordLibraryRecordDetailView(
@@ -313,7 +311,8 @@ struct LibraryView: View {
                             popCurrentRoute()
                         },
                         onCancelEditRequest: { requestedRecordID in cancelPendingEditorRoute(kind: kind, recordID: requestedRecordID) },
-                        orderedRecordIDs: kind == .errors ? initialErrorPagerIDs(for: recordID) : [],
+                        orderedRecordIDs: kind == .errors ? (cardEntry?.visibleIDs ?? [recordID]) : [],
+                        cardTapUptime: cardEntry?.tapUptime,
                         loadOrderedRecordIDs: kind == .errors ? { orderedVisibleErrorRecordIDs } : nil,
                         onOpenLinkedWord: { navigationPath.append(.detail(kind: .words, recordID: $0)) },
                         onOpenLinkedNote: { navigationPath.append(.detail(kind: .notes, recordID: $0)) },
@@ -468,6 +467,7 @@ struct LibraryView: View {
         }
         let renderedSnapshots = snapshots(from: tagFilteredRecords)
         let visibleRecords = displayedRecords(from: renderedSnapshots)
+        let visibleErrorIDs = kind == .errors ? visibleRecords.map { $0.record.recordID } : []
         let visibleTags = kind != .errors && showsCategoryControl && canShowCategoryControl
             ? availableTags(from: scopedRecords) : []
         let hasMoreVisibleRecords = renderLimit < tagFilteredRecords.count
@@ -542,7 +542,7 @@ struct LibraryView: View {
                             cardSize: cardSize,
                             availableWidth: max(0, contentWidth - 2 * listHorizontalPadding),
                             partitionKey: "\(kind.collection)|\(scope.subject ?? "")|\(scope.module ?? "")|\(scope.reviewSource.rawValue)|\(includesMasteredErrors)|\(selectedTag)|\(knowledgePointFilterCacheKey)|\(mistakeTagFilterCacheKey)|\(selectedQuantityType)|\(selectedErrorType)|\(searchText)|tag-display-\(tagDisplayPreferences.revision)|graph-mode-\(isGraphReasoningContext ? selectedGraphDisplayMode : "none")",
-                            onOpen: { open($0, visibleCards: visibleRecords) },
+                            onOpen: { open($0, visibleErrorIDs: visibleErrorIDs) },
                             onDelete: { deleteTarget = LibraryDeleteTarget(kind: kind, recordID: $0.record.recordID) },
                             onWarmDetail: warmErrorDetail,
                             hiddenTags: kind == .notes && !selectedTag.isEmpty ? [selectedTag] : [],
@@ -1901,25 +1901,17 @@ struct LibraryView: View {
         try? LibraryRecordRepository.remove(kind: target.kind, id: target.recordID, records: records, context: modelContext)
     }
 
-    private func open(_ snapshot: LibraryRecordSnapshot, visibleCards: [LibraryRecordSnapshot]) {
+    private func open(_ snapshot: LibraryRecordSnapshot, visibleErrorIDs: [String]) {
+        let recordID = snapshot.record.recordID
         if kind == .errors {
             guard navigationPath.isEmpty else { return }
-            LibraryPerformanceLog.event(
-                "detail.card-tap id=\(LibraryPerformanceLog.shortIdentifier(snapshot.record.compoundID))",
-                minimumInterval: 0
-            )
-            errorCardEntry = (snapshot.record.recordID, visibleCards.map { $0.record.recordID })
-        }
-        if kind == .errors || kind == .words || kind == .notes {
-            navigationPath.append(.detail(kind: kind, recordID: snapshot.record.recordID))
+            let entry = LibraryErrorCardEntry(visibleIDs: visibleErrorIDs, tapUptime: ProcessInfo.processInfo.systemUptime)
+            navigationPath.append(.detail(kind: .errors, recordID: recordID, cardEntry: entry))
+        } else if kind == .words || kind == .notes {
+            navigationPath.append(.detail(kind: kind, recordID: recordID))
         } else {
-            navigationPath.append(.editor(kind: kind, recordID: snapshot.record.recordID))
+            navigationPath.append(.editor(kind: kind, recordID: recordID))
         }
-    }
-
-    private func initialErrorPagerIDs(for recordID: String) -> [String] {
-        guard let errorCardEntry, errorCardEntry.recordID == recordID else { return [recordID] }
-        return errorCardEntry.visibleIDs
     }
 
     private func warmErrorDetail(_ snapshot: LibraryRecordSnapshot) async {

@@ -160,18 +160,21 @@ struct LibraryRecordDetailView: View {
     let onDelete: (String) -> Void
     var onCancelEditRequest: (String) -> Void = { _ in }
     var orderedRecordIDs: [String] = []
+    private let cardTapUptime: TimeInterval?
     private let loadOrderedRecordIDs: (() -> [String])?
     var onOpenLinkedWord: ((String) -> Void)? = nil
     var onOpenLinkedNote: ((String) -> Void)? = nil
     var onOpenLinkedError: ((String) -> Void)? = nil
 
     @State private var activeRecordKey: String
+    @State private var selectedRecord: StoredRecord
     @State private var resolvedPagerIDs: [String]?
     @State private var loadedPayloadObject: [String: Any]
     @State private var redoActionsAvailable = false
     @State private var redoActionsRecordID: String?
     @State private var imageSourceIdentities: [String: LibraryDetailImageSourceIdentity]
     @State private var loadedPayloadKey: LibraryDetailPayloadKey?
+    @State private var doodleReadingVersion: (committedKey: LibraryDetailPayloadKey, readingKey: LibraryDetailPayloadKey)?
     @State private var payloadLoadState: LibraryDetailPayloadLoadState = .idle
     @State private var payloadRetryCount = 0
     @State private var payloadRetryKey: LibraryDetailPayloadKey?
@@ -231,6 +234,7 @@ struct LibraryRecordDetailView: View {
         onDelete: @escaping (String) -> Void,
         onCancelEditRequest: @escaping (String) -> Void = { _ in },
         orderedRecordIDs: [String] = [],
+        cardTapUptime: TimeInterval? = nil,
         loadOrderedRecordIDs: (() -> [String])? = nil,
         onOpenLinkedWord: ((String) -> Void)? = nil,
         onOpenLinkedNote: ((String) -> Void)? = nil,
@@ -243,12 +247,14 @@ struct LibraryRecordDetailView: View {
         self.onDelete = onDelete
         self.onCancelEditRequest = onCancelEditRequest
         self.orderedRecordIDs = orderedRecordIDs
+        self.cardTapUptime = cardTapUptime
         self.loadOrderedRecordIDs = loadOrderedRecordIDs
         self.onOpenLinkedWord = onOpenLinkedWord
         self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenLinkedError = onOpenLinkedError
         _redoPracticeEnabled = State(initialValue: UserDefaults.standard.bool(forKey: "native.library.errors.redoMode"))
         _activeRecordKey = State(initialValue: record.recordID)
+        _selectedRecord = State(initialValue: record)
         if let preparedErrorDetail = preparedErrorDetail ?? (kind == .errors
             ? LibraryErrorDetailWarmCache.committedEdit.prepared(for: record) : nil),
            preparedErrorDetail.key == LibraryDetailPayloadKey(record: record) {
@@ -417,6 +423,9 @@ struct LibraryRecordDetailView: View {
             ))
             .toolbar(kind == .errors ? .hidden : .visible, for: .navigationBar)
             .onAppear {
+                if let cardTapUptime, resolvedPagerIDs == nil {
+                    LibraryPerformanceLog.mark("detail.card-to-mount", since: cardTapUptime)
+                }
                 resetEditorRequestAfterReturn()
             }
             .onDisappear(perform: invalidateEditorRequestOnExit)
@@ -515,9 +524,11 @@ struct LibraryRecordDetailView: View {
     }
 
     private var detailPageVersion: LibraryDetailPageVersion {
-        LibraryDetailPageVersion(
+        let key = activePayloadKey
+        let readingKey = doodleReadingVersion.flatMap { $0.committedKey == key ? $0.readingKey : nil } ?? key
+        return LibraryDetailPageVersion(
             recordID: activeRecordID,
-            payloadKey: activePayloadKey,
+            payloadKey: readingKey,
             revision: pageContentRevision,
             isLoading: isWaitingForQuestionContent,
             showsLoadingHint: showsQuestionLoadingHint,
@@ -542,7 +553,10 @@ struct LibraryRecordDetailView: View {
         if kind == .errors, (loadOrderedRecordIDs != nil || pagerIDs.count > 1), pagerIDs.contains(activeRecordKey) {
             LibraryHorizontalRecordPager(
                 recordIDs: pagerIDs,
-                currentRecordID: $activeRecordKey,
+                currentRecordID: Binding(
+                    get: { activeRecordKey },
+                    set: { selectPagedRecord($0) }
+                ),
                 isPagingEnabled: pagerIDs.count > 1
                     && !doodleSession.isPresented
                     && !noteSession.isEditing
@@ -570,11 +584,22 @@ struct LibraryRecordDetailView: View {
 
     private func resolvePagerOrder() {
         guard let loadOrderedRecordIDs else { return }
+        if let cardTapUptime, resolvedPagerIDs == nil {
+            LibraryPerformanceLog.mark("detail.card-to-appearance", since: cardTapUptime)
+        }
         let start = ProcessInfo.processInfo.systemUptime
         let ids = loadOrderedRecordIDs()
         let next = ids.contains(activeRecordKey) ? ids : [activeRecordKey]
         if resolvedPagerIDs != next { resolvedPagerIDs = next }
         LibraryPerformanceLog.markIfSlow("detail.pager.order-after-appearance", since: start)
+    }
+
+    private func selectPagedRecord(_ id: String) {
+        guard id != activeRecordKey else { return }
+        if let next = records.first(where: { $0.collection == kind.collection && $0.recordID == id }) {
+            selectedRecord = next
+        }
+        activeRecordKey = id
     }
 
     private var detailPageContent: some View {
@@ -795,7 +820,6 @@ struct LibraryRecordDetailView: View {
                 }
             }
             .disabled(displaysPreviousQuestionSnapshot)
-            .allowsHitTesting(!displaysPreviousQuestionSnapshot)
             .padding(.horizontal, 16)
             .padding(.top, 5)
             .padding(.bottom, 14)
@@ -988,9 +1012,9 @@ struct LibraryRecordDetailView: View {
 
             doodleToolbarButton
                 .frame(width: 44, height: 44)
-                .opacity(doodleSession.isPresented ? 0 : 1)
-                .disabled(doodleSession.isPresented || !canOpenDoodle)
-                .accessibilityHidden(doodleSession.isPresented)
+                .opacity(doodleSession.showsInteractionOverlay ? 0 : 1)
+                .disabled(doodleSession.showsInteractionOverlay || !canOpenDoodle)
+                .accessibilityHidden(doodleSession.showsInteractionOverlay)
 
             ZStack {
                 let showsMenu = isQuestionActionsMenuVisible && toolbarSaveProgress == nil
@@ -1021,7 +1045,7 @@ struct LibraryRecordDetailView: View {
     }
 
     private var isQuestionActionsMenuVisible: Bool {
-        !doodleSession.isPresented
+        !doodleSession.showsInteractionOverlay
     }
 
     private var toolbarSaveProgress: String? {
@@ -1069,6 +1093,7 @@ struct LibraryRecordDetailView: View {
             } label: {
                 Label("删除错题", systemImage: "trash")
             }
+            .disabled(doodleSession.isDismissing)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .semibold))
@@ -1081,11 +1106,12 @@ struct LibraryRecordDetailView: View {
     }
 
     private func requestEdit() {
-        guard pendingEditorRequestID == nil, !doodleSession.isPresented else { return }
+        guard pendingEditorRequestID == nil else { return }
         if doodleSession.isDismissing, doodleSession.targetRecordID == activeRecordID {
             pendingDoodleExitRequest = LibraryDoodleExitRequest(recordID: activeRecordID, action: .edit)
             return
         }
+        guard !doodleSession.isPresented else { return }
         let requestID = activeRecordKey
         if noteSession.isRestoringDraft {
             guard pendingDraftRestoreEditorRequestID != requestID else { return }
@@ -2860,11 +2886,12 @@ struct LibraryRecordDetailView: View {
     }
 
     private func openDoodle() {
-        guard canOpenDoodle, !doodleSession.isPresented else { return }
+        guard canOpenDoodle else { return }
         if doodleSession.isDismissing {
             pendingDoodleExitRequest = LibraryDoodleExitRequest(recordID: activeRecordID, action: .reopen)
             return
         }
+        guard !doodleSession.isPresented else { return }
         cancelPendingEditorRequest()
         let openStart = ProcessInfo.processInfo.systemUptime
         LibraryPerformanceLog.event("doodle.tap id=\(LibraryPerformanceLog.shortIdentifier(activeRecordID))")
@@ -3032,6 +3059,16 @@ struct LibraryRecordDetailView: View {
         guard loadedPayloadKey == previousKey,
               let key = activePayloadKey,
               key.recordID == previousKey.recordID else { return }
+        // Same-day ink saves update the editor's data without replacing the reading host.
+        if let previousDate = previousKey.updatedAt, let currentDate = key.updatedAt,
+           Calendar.current.isDate(previousDate, inSameDayAs: currentDate) {
+            let readingKey = doodleReadingVersion.flatMap {
+                $0.committedKey == previousKey ? $0.readingKey : nil
+            } ?? previousKey
+            doodleReadingVersion = (key, readingKey)
+        } else {
+            doodleReadingVersion = nil
+        }
         loadedPayloadObject = payload.object
         loadedPayloadKey = key
         payloadLoadState = .loaded(key: key)
@@ -3264,7 +3301,11 @@ struct LibraryRecordDetailView: View {
     }
 
     private var record: StoredRecord? {
-        records.first { $0.collection == kind.collection && $0.recordID == activeRecordKey }
+        if selectedRecord.recordID == activeRecordKey,
+           selectedRecord.modelContext != nil, !selectedRecord.isDeleted {
+            return selectedRecord
+        }
+        return records.first { $0.collection == kind.collection && $0.recordID == activeRecordKey && !$0.isDeleted }
     }
 
     private var object: [String: Any] {

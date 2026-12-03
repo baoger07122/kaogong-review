@@ -139,6 +139,7 @@ final class LibraryDoodleSession: ObservableObject {
 
     var canRetryCloseSave: Bool { failedCloseSave != nil }
     var waitsForCloseFeedback: Bool { !exitsBeforeEncoding }
+    var showsInteractionOverlay: Bool { isPresented && !(isDismissing && exitsBeforeEncoding) }
 
     func present(
         targetRecordID: String,
@@ -585,6 +586,9 @@ final class LibraryDoodleSession: ObservableObject {
         let backgroundTask = exitsBeforeEncoding && (hasUnsavedDrawingChanges || needsCapture)
             ? LibraryDoodleRecoveryBackgroundTask() : nil
         isDismissing = true
+        if !showsInteractionOverlay {
+            LibraryPerformanceLog.mark("doodle.close-to-touch-release", since: closeStart)
+        }
         saveError = nil
         let handler = saveHandler
         let dismissalGeneration = presentationGeneration
@@ -854,7 +858,7 @@ struct LibraryDoodleOverlay: View {
             .animation(.easeInOut(duration: 0.16), value: controller.showSettings)
         }
         .ignoresSafeArea()
-        .allowsHitTesting(session.isPresented)
+        .allowsHitTesting(session.showsInteractionOverlay)
         .task(id: session.isPresented) {
             await updateDelayedLoadingIndicator(for: session.isPresented)
         }
@@ -1018,8 +1022,9 @@ struct LibraryDoodleContentLayer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .frame(minHeight: minimumCanvasHeight)
                 .contentShape(Rectangle())
-                .opacity(session.isPresented ? 1 : 0)
-                .allowsHitTesting(session.isPresented && session.isCanvasActivationReady)
+                .opacity(session.showsInteractionOverlay ? 1 : 0)
+                .allowsHitTesting(session.showsInteractionOverlay && session.isCanvasActivationReady)
+                .accessibilityHidden(!session.showsInteractionOverlay)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("library-doodle-content-layer-\(targetRecordID)")
             }
@@ -1119,9 +1124,9 @@ struct LibraryDoodleSplitContentLayer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .frame(minHeight: minimumCanvasHeight)
                 .contentShape(Rectangle())
-                .opacity(isActiveTarget ? 1 : 0)
-                .allowsHitTesting(isActiveTarget)
-                .accessibilityHidden(!isActiveTarget)
+                .opacity(isActiveTarget && session.showsInteractionOverlay ? 1 : 0)
+                .allowsHitTesting(isActiveTarget && session.showsInteractionOverlay)
+                .accessibilityHidden(!isActiveTarget || !session.showsInteractionOverlay)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("library-doodle-split-layer-\(pane.rawValue)-\(targetRecordID)")
                 .onAppear { session.noteSplitCanvasMounted(canvasHostID) }

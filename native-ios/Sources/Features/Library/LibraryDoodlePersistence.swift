@@ -211,7 +211,9 @@ enum LibraryDoodlePersistence {
                     object.removeValue(forKey: "drawingData")
                     object.removeValue(forKey: "drawingDataURL")
                     if savesPreviewTogether {
-                        let preview = PencilDrawingCompatibility.previewDataURL(encodedData: drawingData)
+                        let preview = PencilDrawingCompatibility.previewDataURL(
+                            encodedData: drawingData, maximumPixelDimension: 2048
+                        )
                         if !preview.isEmpty {
                             object["drawingPreview"] = preview
                             object["doodle"] = preview

@@ -136,6 +136,27 @@ final class LibraryDoodleExitSessionTests: XCTestCase {
         XCTAssertFalse(session.isDismissing)
     }
 
+    func testFallbackCloseReleasesOverlayWithoutDiscardingMountedCanvas() {
+        let session = LibraryDoodleSession()
+        let host = "doodle-host"
+        let recordID = "errors:original"
+        session.present(
+            targetRecordID: recordID, drawingData: "", legacyPreviewDataURL: "", source: "test",
+            canvasHostID: host, exitsBeforeEncoding: true
+        ) { _, _, _, _ in nil }
+        session.noteCanvasHostMounted(host)
+        session.canvas.controller.undo()
+        XCTAssertTrue(session.showsInteractionOverlay)
+
+        // This controller has no fast capture handler, so it must wait for the canvas commit.
+        session.dismiss()
+
+        XCTAssertTrue(session.isDismissing)
+        XCTAssertTrue(session.isPresented)
+        XCTAssertFalse(session.showsInteractionOverlay)
+        XCTAssertTrue(session.shouldMountCanvas(for: recordID, hostID: host))
+    }
+
     func testFailedCloseRetriesOriginalDrawingWithoutReopeningPage() async {
         let session = LibraryDoodleSession()
         let failed = expectation(description: "first write fails")

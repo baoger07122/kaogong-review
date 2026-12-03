@@ -12,9 +12,16 @@ private struct ExamScoreEntry {
     let date: Date
 }
 
-private struct ExamAccuracyEntry {
+private struct ExamStatisticsEntry {
     let record: StoredRecord
-    let accuracy: Double
+    let date: Date
+    let name: String
+    let score: String
+    let maximum: String
+    let metrics: ExamDerivedMetrics
+    let counts: (total: Int, correct: Int)?
+
+    var accuracy: Double { counts.map { Double($0.correct) / Double($0.total) } ?? -1 }
 }
 
 private enum ExamDisplayFormatting {
@@ -50,40 +57,20 @@ struct ExamsView: View {
     @State private var selectedSort: ExamSort = .latest
     @State private var showNewExam = false
     @State private var attemptTarget: ExamRecordTarget?
-    @State private var expandedNotes: Set<String> = []
     @State private var reviewDrafts = ExamReviewNoteDrafts()
 
-    private var statisticsExams: [StoredRecord] {
-        records.filter(matchesSelectedType)
-    }
-    private var exams: [StoredRecord] {
-        if selectedSort == .latest {
-            return statisticsExams.sorted { examDate($0) > examDate($1) }
-        }
-        return accuracySortedExams
-    }
-
-    private var accuracySortedExams: [StoredRecord] {
-        let entries = statisticsExams.map { record in
-            let accuracy = questionCounts(in: record).map { counts in
-                Double(counts.correct) / Double(counts.total)
-            } ?? -1
-            return ExamAccuracyEntry(record: record, accuracy: accuracy)
-        }
-        return entries.sorted(by: compareAccuracy).map(\.record)
-    }
-
-    private func compareAccuracy(_ lhs: ExamAccuracyEntry, _ rhs: ExamAccuracyEntry) -> Bool {
+    private func compare(_ lhs: ExamStatisticsEntry, _ rhs: ExamStatisticsEntry) -> Bool {
         switch selectedSort {
+        case .latest:
+            return lhs.date > rhs.date
         case .accuracyHigh:
             return lhs.accuracy > rhs.accuracy
-        case .accuracyLow, .latest:
+        case .accuracyLow:
             return lhs.accuracy < rhs.accuracy
         }
     }
 
-    private func matchesSelectedType(_ record: StoredRecord) -> Bool {
-        let type = LibraryReviewSource.explicitValue(in: record.indexObject ?? [:]) ?? .pending
+    private func matchesSelectedType(_ type: LibraryReviewSource) -> Bool {
         switch selectedType {
         case .all: return true
         case .real: return type == .real
@@ -92,12 +79,13 @@ struct ExamsView: View {
     }
 
     var body: some View {
-        let visibleExams = exams
-        let comparableScores = comparableScoreEntries
+        let entries = records.compactMap(statisticsEntry)
+        let visibleExams = entries.sorted(by: compare)
+        let comparableScores = comparableScoreEntries(entries)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 listFilters
-                statisticsOverview(comparableScores)
+                statisticsOverview(entries, scores: comparableScores)
                 if visibleExams.isEmpty {
                     NativeStatusCard(title: "暂无套卷", detail: "点「记录套卷」添加一次考试", systemImage: "doc.text", color: AppTheme.accent)
                 } else {
@@ -111,7 +99,7 @@ struct ExamsView: View {
                         }
                     }
                     LazyVStack(alignment: .leading, spacing: 9) {
-                        ForEach(visibleExams, id: \.recordID) { exam in
+                        ForEach(visibleExams, id: \.record.recordID) { exam in
                             examCard(exam)
                         }
                     }
@@ -143,13 +131,13 @@ struct ExamsView: View {
         }
     }
 
-    private func statisticsOverview(_ scores: [ExamScoreEntry]) -> some View {
+    private func statisticsOverview(_ entries: [ExamStatisticsEntry], scores: [ExamScoreEntry]) -> some View {
         let recent = Array(scores.suffix(5))
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                metric("套卷次数", "\(statisticsExams.count)")
+                metric("套卷次数", "\(entries.count)")
                 metric("平均得分", averageScoreText(scores), emphasized: true)
-                metric("总体正确率", overallAccuracyText)
+                metric("总体正确率", overallAccuracyText(entries))
             }
             if !recent.isEmpty {
                 HStack {
@@ -222,24 +210,21 @@ struct ExamsView: View {
         .background(Color.primary.opacity(0.055), in: Capsule())
     }
 
-    private func examCard(_ exam: StoredRecord) -> some View {
-        let object = exam.indexObject ?? [:]
-        let examDraft = ExamDraft(record: exam)
-        let score = ExamDisplayFormatting.score(object["score"]).nilIfEmpty ?? "—"
-        let date = examDate(exam)
-        let metrics = examDraft.metrics
+    private func examCard(_ exam: ExamStatisticsEntry) -> some View {
+        let score = ExamDisplayFormatting.score(exam.score).nilIfEmpty ?? "—"
+        let date = exam.date
+        let metrics = exam.metrics
         let correctCount = metrics.correctCount.map(String.init) ?? "—"
         let resultCount = metrics.totalQuestions.map(String.init) ?? "—"
         let accuracy = metrics.accuracyPercent.map { String(format: "%.2f%%", $0) } ?? "—"
         let duration = metrics.totalTimeSeconds.map(ExamDisplayFormatting.compactDuration) ?? "—"
-        let note = ExamReviewNote(in: examDraft.original)
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                attemptTarget = ExamRecordTarget(recordID: exam.recordID)
-            } label: {
+        return Button {
+            attemptTarget = ExamRecordTarget(recordID: exam.record.recordID)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(examDraft.name.nilIfEmpty ?? "未命名套卷")
+                        Text(exam.name)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -262,55 +247,22 @@ struct ExamsView: View {
                         .accessibilityLabel("得分 \(score)")
                 }
                 .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("exam-open-\(exam.recordID)")
-            if date != .distantPast {
-                Text(date, format: .dateTime.year().month().day())
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            if showsReviewNotes, let summary = note.summary {
-                notePreview(note, summary: summary, recordID: exam.recordID)
-            }
-        }
-        .nativeCard(padding: 13)
-    }
-
-    private func notePreview(_ note: ExamReviewNote, summary: String, recordID: String) -> some View {
-        let expanded = expandedNotes.contains(recordID)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if expanded { expandedNotes.remove(recordID) }
-                else { expandedNotes.insert(recordID) }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "note.text")
-                        .foregroundStyle(AppTheme.accent)
-                    Text(summary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                if date != .distantPast {
+                    Text(date, format: .dateTime.year().month().day())
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .padding(.top, 6)
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                if showsReviewNotes {
+                    ExamReviewNoteListContent(record: exam.record)
+                        .allowsHitTesting(false)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("备注，\(summary)")
-            .accessibilityValue(expanded ? "已展开" : "已收起")
-            .accessibilityIdentifier("exam-review-preview-\(recordID)")
-            if expanded {
-                ExamReviewNoteContent(note: note)
-                    .padding(.bottom, 8)
-            }
+            .nativeCard(padding: 13)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 8)
-        .background(AppTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("exam-open-\(exam.record.recordID)")
     }
 
     private func metric(_ title: String, _ value: String, emphasized: Bool = false) -> some View {
@@ -352,19 +304,18 @@ struct ExamsView: View {
         }
     }
 
-    private var overallAccuracyText: String {
-        let rows = statisticsExams.compactMap(questionCounts)
+    private func overallAccuracyText(_ entries: [ExamStatisticsEntry]) -> String {
+        let rows = entries.compactMap(\.counts)
         let total = rows.reduce(0.0) { $0 + Double($1.total) }
         guard total > 0 else { return "—" }
         let correct = rows.reduce(0.0) { $0 + Double($1.correct) }
         return String(format: "%.2f%%", correct * 100 / total)
     }
-    private var comparableScoreEntries: [ExamScoreEntry] {
-        let scored = statisticsExams.compactMap { record -> ExamScoreEntry? in
-            let object = record.indexObject ?? [:]
-            guard let score = Double(numberText(object["score"])), score.isFinite,
-                  let maximum = Double(numberText(object["maximumScore"])), maximum.isFinite, maximum > 0 else { return nil }
-            return ExamScoreEntry(id: record.recordID, score: score, maximum: maximum, date: examDate(record))
+    private func comparableScoreEntries(_ entries: [ExamStatisticsEntry]) -> [ExamScoreEntry] {
+        let scored = entries.compactMap { exam -> ExamScoreEntry? in
+            guard let score = Double(exam.score), score.isFinite,
+                  let maximum = Double(exam.maximum), maximum.isFinite, maximum > 0 else { return nil }
+            return ExamScoreEntry(id: exam.record.recordID, score: score, maximum: maximum, date: exam.date)
         }
         .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
         guard let latest = scored.last else { return [] }
@@ -376,22 +327,28 @@ struct ExamsView: View {
         return formatNumber(average)
     }
 
-    private func questionCounts(in record: StoredRecord) -> (total: Int, correct: Int)? {
-        guard let object = record.indexObject else { return nil }
-        let rows = ExamDraft.moduleResults(in: object)
-        if !rows.isEmpty {
-            let metrics = ExamReportParser.metrics(for: rows)
-            guard let total = metrics.totalQuestions, let correct = metrics.correctCount else { return nil }
-            return (total, correct)
+    private func statisticsEntry(_ record: StoredRecord) -> ExamStatisticsEntry? {
+        let object = record.indexObject ?? [:]
+        let type = LibraryReviewSource.explicitValue(in: object) ?? .pending
+        guard matchesSelectedType(type) else { return nil }
+        let modules = ExamDraft.moduleResults(in: object)
+        let metrics = ExamReportParser.metrics(for: modules)
+        let counts: (total: Int, correct: Int)?
+        let total = modules.isEmpty ? intValue(object["totalQuestions"]) : metrics.totalQuestions
+        let correct = modules.isEmpty ? intValue(object["correctCount"]) : metrics.correctCount
+        if let total, let correct, total > 0, (0...total).contains(correct) {
+            counts = (total, correct)
+        } else {
+            counts = nil
         }
-        guard let total = intValue(object["totalQuestions"]),
-              let correct = intValue(object["correctCount"]),
-              total > 0, correct >= 0, correct <= total else { return nil }
-        return (total, correct)
-    }
-    private func examDate(_ record: StoredRecord) -> Date {
-        guard let value = record.indexObject?["examDate"] as? String else { return record.createdAt ?? .distantPast }
-        return ExamDraft.dayFormatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) ?? record.createdAt ?? .distantPast
+        let date = (object["examDate"] as? String).flatMap { value in
+            ExamDraft.dayFormatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        } ?? record.createdAt ?? .distantPast
+        return ExamStatisticsEntry(
+            record: record, date: date, name: (object["name"] as? String)?.nilIfEmpty ?? "未命名套卷",
+            score: numberText(object["score"]), maximum: numberText(object["maximumScore"]),
+            metrics: metrics, counts: counts
+        )
     }
     private func numberText(_ value: Any?) -> String {
         guard let value, !(value is NSNull) else { return "" }
@@ -524,8 +481,9 @@ private struct ExamAttemptDetailView: View {
     private let foldableSubjects = ["言语理解与表达", "判断推理"]
 
     private var record: StoredRecord? { records.first { $0.collection == "exams" && $0.recordID == recordID } }
-    private var draft: ExamDraft { ExamDraft(record: record) }
     private var object: [String: Any] { record?.indexObject ?? [:] }
+    private var moduleResults: [ExamModuleResult] { ExamDraft.moduleResults(in: object) }
+    private var metrics: ExamDerivedMetrics { ExamReportParser.metrics(for: moduleResults) }
     private var type: LibraryReviewSource { record.flatMap { LibraryReviewSource.explicitValue(in: $0.indexObject ?? [:]) } ?? .pending }
     private var linkedErrors: [StoredRecord] {
         records.filter { error in
@@ -547,8 +505,7 @@ private struct ExamAttemptDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         summaryCard(padding: cardPadding, columns: contentWidth >= 380 ? 4 : 2)
                         ExamReviewNoteCard(
-                            record: record, note: ExamReviewNote(in: record.jsonObject ?? [:]),
-                            padding: cardPadding, drafts: reviewDrafts
+                            record: record, padding: cardPadding, drafts: reviewDrafts
                         )
                         resultCard(availableWidth: contentWidth, padding: cardPadding)
                         linkedErrorsCard(padding: cardPadding)
@@ -643,7 +600,7 @@ private struct ExamAttemptDetailView: View {
     }
 
     private var summaryMetrics: [ExamSummaryMetric] {
-        let metrics = draft.metrics
+        let metrics = self.metrics
         let correct = metrics.correctCount.map(String.init) ?? "—"
         let total = metrics.totalQuestions.map(String.init) ?? "—"
         return [
@@ -659,7 +616,7 @@ private struct ExamAttemptDetailView: View {
 
     private func resultCard(availableWidth: CGFloat, padding: CGFloat) -> some View {
         let rows = visibleModuleRows
-        let metrics = draft.metrics
+        let metrics = self.metrics
 
         return VStack(alignment: .leading, spacing: 8) {
             Text("模块成绩").font(AppTheme.sectionTitleFont)
@@ -801,7 +758,7 @@ private struct ExamAttemptDetailView: View {
                 .accessibilityValue(isExpanded(row.parentSubject) ? "已展开" : "已收起")
                 .accessibilityHint("轻点切换子模块显示")
             } else {
-                content
+                content.accessibilityElement(children: .combine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,7 +794,7 @@ private struct ExamAttemptDetailView: View {
     }
 
     private var moduleDisplayRows: [ExamModuleDisplayRow] {
-        let lines = draft.moduleResults.filter { $0.subject != ExamModuleCatalog.placeholderSubject }
+        let lines = moduleResults.filter { $0.subject != ExamModuleCatalog.placeholderSubject }
         var orderedParents: [String] = []
         for line in lines where !orderedParents.contains(line.parentSubject) {
             orderedParents.append(line.parentSubject)
@@ -947,7 +904,7 @@ private struct ExamAttemptDetailView: View {
     }
 
     private func linkedErrorHeader(count: Int) -> some View {
-        let wrongCount = draft.metrics.wrongCount.map(String.init) ?? "—"
+        let wrongCount = metrics.wrongCount.map(String.init) ?? "—"
         return VStack(alignment: .leading, spacing: 5) {
             Text("关联错题")
                 .font(AppTheme.sectionTitleFont)

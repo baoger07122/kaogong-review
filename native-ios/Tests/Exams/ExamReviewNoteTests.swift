@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class ExamReviewNoteTests: XCTestCase {
-    func testLegacyNoteAndIndependentSavePreserveOtherPayloadFields() throws {
+    func testLegacyNoteAndIndependentSavePreserveOtherPayloadFields() async throws {
         let (container, record) = try savedExam()
         defer { withExtendedLifetime(container) {} }
         let context = container.mainContext
@@ -14,27 +14,42 @@ final class ExamReviewNoteTests: XCTestCase {
         XCTAssertEqual(original.nextAction, "")
 
         let note = ExamReviewNote(html: original.html, nextAction: "先做资料分析\n保留十分钟检查")
-        try ExamRepository.saveReviewNote(note, replacing: original, in: record, context: context)
+        try await ExamRepository.saveReviewNote(note, replacing: original, in: record, context: context)
 
         let object = try XCTUnwrap(record.jsonObject)
         XCTAssertEqual(ExamReviewNote(in: object), note)
         XCTAssertEqual(note.summary, "先做资料分析")
+        XCTAssertEqual(note.bodyPreview, "保留原来的富文本")
+        XCTAssertEqual(note.actionPreview, "先做资料分析")
+        XCTAssertNil(record.indexObject?["reviewNote"])
+        XCTAssertNil(record.indexObject?["reviewNextAction"])
+        XCTAssertEqual(record.indexObject?["score"] as? Int, 65)
         XCTAssertEqual(object["score"] as? Int, 65)
         XCTAssertEqual(object["linkedErrorIds"] as? [String], ["error-1"])
         XCTAssertEqual(object["legacyExtra"] as? String, "保留")
+
+        let verificationContext = ModelContext(container)
+        let persisted = try XCTUnwrap(verificationContext.fetch(FetchDescriptor<StoredRecord>()).first)
+        let reopenedNote = await ExamReviewNote.read(from: persisted.payload)
+        XCTAssertEqual(reopenedNote, note)
     }
 
-    func testStaleDraftCannotReplaceNewerNotesAndScoreEditRetainsThem() throws {
+    func testStaleDraftCannotReplaceNewerNotesAndScoreEditRetainsThem() async throws {
         let (container, record) = try savedExam()
         defer { withExtendedLifetime(container) {} }
         let context = container.mainContext
         let scoreDraft = ExamDraft(record: record)
         let original = ExamReviewNote(in: try XCTUnwrap(record.jsonObject))
         let latest = ExamReviewNote(html: "<p>新备注</p>", nextAction: "重新安排限时")
-        try ExamRepository.saveReviewNote(latest, replacing: original, in: record, context: context)
+        try await ExamRepository.saveReviewNote(latest, replacing: original, in: record, context: context)
 
         let stale = ExamReviewNote(html: "", nextAction: "旧草稿")
-        XCTAssertThrowsError(try ExamRepository.saveReviewNote(stale, replacing: original, in: record, context: context))
+        do {
+            try await ExamRepository.saveReviewNote(stale, replacing: original, in: record, context: context)
+            XCTFail("A stale note draft must not overwrite a newer note.")
+        } catch {
+            XCTAssertEqual(ExamReviewNote(in: try XCTUnwrap(record.jsonObject)), latest)
+        }
 
         scoreDraft.score = "70"
         _ = try ExamRepository.save(scoreDraft, records: [record], context: context)

@@ -9,7 +9,7 @@ struct ExamSubjectScore: Identifiable, Equatable {
     var id: String { subject }
 }
 
-struct ExamReviewNote: Equatable {
+struct ExamReviewNote: Equatable, Sendable {
     var html: String
     var nextAction: String
 
@@ -19,10 +19,21 @@ struct ExamReviewNote: Equatable {
     }
 
     init(in object: [String: Any]) {
-        self.init(
-            html: object["reviewNote"] as? String ?? "",
-            nextAction: object["reviewNextAction"] as? String ?? ""
-        )
+        html = (object["reviewNote"] as? String) ?? ""
+        nextAction = (object["reviewNextAction"] as? String) ?? ""
+    }
+
+    static func read(from payload: Data, priority: TaskPriority = .userInitiated) async -> ExamReviewNote? {
+        let worker = Task.detached(priority: priority) { () -> ExamReviewNote? in
+            guard !Task.isCancelled else { return nil }
+            guard let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return nil }
+            return ExamReviewNote(in: object)
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     var bodyPreview: String? {
@@ -36,7 +47,7 @@ struct ExamReviewNote: Equatable {
                 hasAttachment = true
             }
         }
-        for line in excerpts.joined().split(whereSeparator: \.isNewline) {
+        for line in excerpts.joined().split(whereSeparator: { $0.isNewline }) {
             let text = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             if !text.isEmpty { return text }
         }
@@ -44,10 +55,21 @@ struct ExamReviewNote: Equatable {
     }
 
     var summary: String? {
-        let action = nextAction.split(whereSeparator: \.isNewline).first {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return action.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? bodyPreview
+        actionPreview ?? bodyPreview
+    }
+
+    var actionPreview: String? {
+        nextAction.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    var hasBody: Bool {
+        html.utf8.count > 512 || bodyPreview != nil
+    }
+
+    var hasContent: Bool {
+        hasBody || actionPreview != nil
     }
 }
 
@@ -139,40 +161,57 @@ final class ExamDraft {
 }
 
 enum ExamRepository {
+    private struct PreparedReviewNote: Sendable {
+        let payload: Data
+        let index: Data?
+    }
+
     @MainActor
+    @discardableResult
     static func saveReviewNote(
         _ note: ExamReviewNote,
         replacing original: ExamReviewNote,
         in record: StoredRecord,
         context: ModelContext
-    ) throws {
-        guard record.collection == "exams", record.modelContext != nil, !record.isDeleted,
-              var object = record.jsonObject else {
-            throw ExamReviewNoteSaveError.unavailable
-        }
-        let stored = ExamReviewNote(in: object)
-        guard note != stored else { return }
-        guard stored == original else { throw ExamReviewNoteSaveError.changed }
-
-        let previousPayload = record.payload
-        let previousIndex = record.indexPayload
-        let previousDate = record.updatedAt
-        let now = Date()
-        object["reviewNote"] = note.html
-        object["reviewNextAction"] = note.nextAction
-        object["updatedAt"] = ISO8601DateFormatter().string(from: now)
-        let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        let index = StoredRecord.makeIndexPayload(from: object, collection: record.collection)
-        do {
-            try context.transaction {
-                record.replacePayload(payload, indexPayload: index)
-                record.updatedAt = now
+    ) async throws -> Data {
+        for _ in 0..<3 {
+            guard record.collection == "exams", record.modelContext != nil, !record.isDeleted else {
+                throw ExamReviewNoteSaveError.unavailable
             }
-        } catch {
-            record.replacePayload(previousPayload, indexPayload: previousIndex)
-            record.updatedAt = previousDate
-            throw error
+            let previousPayload = record.payload
+            let previousDate = record.updatedAt
+            let now = Date()
+            let prepared = try await Task.detached(priority: .userInitiated) { () throws -> PreparedReviewNote? in
+                guard var object = (try? JSONSerialization.jsonObject(with: previousPayload)) as? [String: Any] else {
+                    throw ExamReviewNoteSaveError.unavailable
+                }
+                let stored = ExamReviewNote(in: object)
+                guard note != stored else { return nil }
+                guard stored == original else { throw ExamReviewNoteSaveError.changed }
+                object["reviewNote"] = note.html
+                object["reviewNextAction"] = note.nextAction
+                object["updatedAt"] = ISO8601DateFormatter().string(from: now)
+                let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                return PreparedReviewNote(payload: payload, index: StoredRecord.makeIndexPayload(from: object, collection: "exams"))
+            }.value
+
+            guard record.modelContext != nil, !record.isDeleted else { throw ExamReviewNoteSaveError.unavailable }
+            guard record.payload == previousPayload, record.updatedAt == previousDate else { continue }
+            guard let prepared else { return previousPayload }
+            let previousIndex = record.indexPayload
+            do {
+                try context.transaction {
+                    record.replacePayload(prepared.payload, indexPayload: prepared.index)
+                    record.updatedAt = now
+                }
+            } catch {
+                record.replacePayload(previousPayload, indexPayload: previousIndex)
+                record.updatedAt = previousDate
+                throw error
+            }
+            return prepared.payload
         }
+        throw ExamReviewNoteSaveError.changed
     }
 
     static func save(

@@ -1244,12 +1244,15 @@ private final class InteractivePencilCanvasView: PKCanvasView {
 }
 
 enum PencilDrawingCompatibility {
-    static func previewDataURL(encodedData: String) -> String {
+    static func previewDataURL(encodedData: String, maximumPixelDimension: CGFloat? = nil) -> String {
         guard let data = Data(base64Encoded: encodedData),
               let drawing = try? PKDrawing(data: data),
               !drawing.bounds.isEmpty else { return "" }
         let bounds = drawing.bounds.insetBy(dx: -18, dy: -18)
-        let image = drawing.image(from: bounds, scale: 2)
+        let longestEdge = max(bounds.width, bounds.height)
+        guard longestEdge.isFinite, longestEdge > 0 else { return "" }
+        let scale = maximumPixelDimension.map { min(2, $0 / longestEdge) } ?? 2
+        let image = drawing.image(from: bounds, scale: scale)
         guard let png = image.pngData() else { return "" }
         return "data:image/png;base64,\(png.base64EncodedString())"
     }
