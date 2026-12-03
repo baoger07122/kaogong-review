@@ -5,6 +5,7 @@ enum AppRoute: Hashable {
     case studyReport
     case wordReview
     case wordReviewWordDetail(String)
+    case politicalTheoryReview
     case speedPractice
     case exams
     case currentAffairs

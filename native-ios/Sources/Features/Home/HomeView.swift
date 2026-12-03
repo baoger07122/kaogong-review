@@ -44,6 +44,7 @@ struct HomeView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query(filter: #Predicate<StoredRecord> { record in
         record.collection == "todos"
             || record.collection == "daily_todo_rules"
@@ -77,9 +78,10 @@ struct HomeView: View {
     @State private var dailyTodoNoteTarget: DailyTodoNoteTarget?
     @State private var dailyRuleSortMode: EditMode = .inactive
     @State private var showsCompletedTodos = false
-    @State private var wordReviewDay = Calendar.current.startOfDay(for: .now)
+    @State private var reviewDay = Calendar.current.startOfDay(for: .now)
     @State private var wordReviewRestoreGeneration = 0
     @State private var wordReviewBadge: WordReviewHomeBadgeSnapshot?
+    @AppStorage(PoliticalReviewDeck.progressKey) private var politicalReviewProgress = Data()
     @AppStorage("native.home.todoTimersRemoved.11.17.3") private var didStopLegacyTodoTimers = false
 
     private var todos: [HomeTodo] { HomeRecordRepository.todos(from: records) }
@@ -97,7 +99,7 @@ struct HomeView: View {
         }
         return WordReviewHomeBadgeKey(
             revision: hasher.finalize(),
-            reviewDay: wordReviewDay,
+            reviewDay: reviewDay,
             restoreGeneration: wordReviewRestoreGeneration
         )
     }
@@ -272,8 +274,15 @@ struct HomeView: View {
     }
 
     private var featureGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
+        let columnCount = horizontalSizeClass == .compact ? 3 : HomeFeature.all.count
+        let politicalDueCount = PoliticalReviewDeck.dueCards(progress: politicalReviewProgress, on: reviewDay).count
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount), spacing: 10) {
             ForEach(HomeFeature.all) { feature in
+                let badgeCount: Int? = switch feature.route {
+                case .wordReview: currentWordReviewBadgeCount
+                case .politicalTheoryReview: politicalDueCount
+                default: nil
+                }
                 NavigationLink(value: feature.route) {
                     VStack(spacing: 8) {
                         ZStack(alignment: .topTrailing) {
@@ -281,9 +290,7 @@ struct HomeView: View {
                                 .font(.system(size: 23, weight: .semibold))
                                 .foregroundStyle(feature.color)
                                 .frame(width: 56, height: 56)
-                            if feature.id == "word-review",
-                               let count = currentWordReviewBadgeCount,
-                               count > 0 {
+                            if let count = badgeCount, count > 0 {
                                 Text("\(count)")
                                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
@@ -309,9 +316,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(NativePressButtonStyle())
                 .accessibilityIdentifier("home-shortcut-\(feature.id)")
-                .accessibilityLabel(feature.id == "word-review"
-                    ? (currentWordReviewBadgeCount.map { "词语复习，待复习 \($0) 项" } ?? "词语复习")
-                    : feature.title)
+                .accessibilityLabel(badgeCount.map { "\(feature.title)，待复习 \($0) 项" } ?? feature.title)
             }
         }
     }
@@ -938,7 +943,7 @@ struct HomeView: View {
     @MainActor
     private func maintainDailyTodoInstancesWhileActive() async {
         guard scenePhase == .active else { return }
-        refreshWordReviewDay()
+        refreshReviewDay()
         refreshDailyTodoInstances()
         while !Task.isCancelled {
             var calendar = Calendar.current
@@ -952,15 +957,15 @@ struct HomeView: View {
             let delay = max(1, nextMidnight.timeIntervalSince(now) + 1)
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, scenePhase == .active else { return }
-            refreshWordReviewDay()
+            refreshReviewDay()
             refreshDailyTodoInstances()
         }
     }
 
-    private func refreshWordReviewDay() {
+    private func refreshReviewDay() {
         let today = Calendar.current.startOfDay(for: .now)
-        guard wordReviewDay != today else { return }
-        wordReviewDay = today
+        guard reviewDay != today else { return }
+        reviewDay = today
     }
 
     private func prepareWordReviewBadge(for key: WordReviewHomeBadgeKey) async {

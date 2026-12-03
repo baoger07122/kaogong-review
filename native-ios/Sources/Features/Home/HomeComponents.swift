@@ -10,6 +10,7 @@ struct HomeFeature: Identifiable {
     static let all: [HomeFeature] = [
         .init(id: "todo", title: "待办统计", systemImage: "calendar", color: Color(red: 0.29, green: 0.56, blue: 0.89), route: .todoStats),
         .init(id: "word-review", title: "词语复习", systemImage: "character.book.closed.fill", color: AppTheme.report, route: .wordReview),
+        .init(id: "political-theory", title: "政治理论", systemImage: "books.vertical.fill", color: Color(red: 0.71, green: 0.28, blue: 0.22), route: .politicalTheoryReview),
         .init(id: "speed", title: "速算练习", systemImage: "number.square.fill", color: AppTheme.warning, route: .speedPractice),
         .init(id: "exams", title: "套卷记录", systemImage: "doc.text.fill", color: Color(red: 0.96, green: 0.73, blue: 0.12), route: .exams),
         .init(id: "points", title: "标签管理", systemImage: "square.grid.2x2.fill", color: AppTheme.success, route: .knowledgePoints)

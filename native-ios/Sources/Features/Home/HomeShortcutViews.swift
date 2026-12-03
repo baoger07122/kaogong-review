@@ -13,6 +13,8 @@ struct HomeShortcutView: View {
             StudyReportView()
         case .wordReview:
             WordReviewView()
+        case .politicalTheoryReview:
+            PoliticalTheoryReviewView()
         case let .wordReviewWordDetail(recordID):
             WordReviewWordDetailDestination(recordID: recordID)
         case let .errorDetail(recordID):
