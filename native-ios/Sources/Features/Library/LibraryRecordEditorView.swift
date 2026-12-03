@@ -420,6 +420,7 @@ struct LibraryRecordEditorView: View {
                         .font(AppTheme.auxiliaryFont)
                         .foregroundStyle(AppTheme.danger)
                         .padding(.horizontal, 4)
+                        .accessibilityIdentifier("library-record-save-error")
                 }
                 recordKindFields
             }

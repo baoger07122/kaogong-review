@@ -217,7 +217,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
                        "题干输入尚未同步到编辑表单")
         let save = app.buttons["library-record-save"].firstMatch
         let saveEnabled = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isEnabled == true"),
+            predicate: NSPredicate(format: "exists == true AND isEnabled == true AND hittable == true"),
             object: save
         )
         XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 10), .completed,
@@ -225,7 +225,21 @@ final class InlineNoteInteractionUITests: XCTestCase {
         save.tap()
 
         let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
-        XCTAssertTrue(scroll.waitForExistence(timeout: 15), "保存后未出现错题详情阅读区")
+        if !scroll.waitForExistence(timeout: 15) {
+            let saveError = app.descendants(matching: .any).matching(identifier: "library-record-save-error").firstMatch
+            let attachment = XCTAttachment(string: app.debugDescription)
+            attachment.name = "Library screen after saving a new question"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            if saveError.exists {
+                XCTFail("保存后表单报错：\(saveError.label)")
+            } else if save.exists {
+                XCTFail("点击保存后仍停留在新增错题表单（\(save.label)）")
+            } else {
+                XCTFail("已离开新增表单，但未出现错题详情阅读区")
+            }
+            return app
+        }
         let stem = scroll.textViews["library-record-detail-stem"].firstMatch
         XCTAssertTrue(stem.waitForExistence(timeout: 15), "保存后详情未加载题干")
         XCTAssertEqual(stem.value as? String, "模拟排查题干", "保存后应打开刚录入的错题")

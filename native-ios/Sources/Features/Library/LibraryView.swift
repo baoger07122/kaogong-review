@@ -264,7 +264,7 @@ struct LibraryView: View {
         case let .editor(kind, recordID):
             editorDestination(kind: kind, recordID: recordID)
         case let .detail(kind, recordID, cardEntry):
-            if let record = records.first(where: { $0.collection == kind.collection && $0.recordID == recordID }) {
+            if let record = detailRecord(kind: kind, recordID: recordID) {
                 if kind == .words {
                     WordLibraryRecordDetailView(
                         record: record,
@@ -323,6 +323,24 @@ struct LibraryView: View {
                 NativeStatusCard(title: "记录不存在", detail: "这条记录可能已经被删除", systemImage: "exclamationmark.triangle", color: .secondary)
                     .padding(20)
             }
+        }
+    }
+
+    private func detailRecord(kind: LibraryContentKind, recordID: String) -> StoredRecord? {
+        let collection = kind.collection
+        if let record = records.first(where: { $0.collection == collection && $0.recordID == recordID }) {
+            return record
+        }
+        // After a new record is saved, navigation can resolve before @Query publishes the insertion.
+        var descriptor = FetchDescriptor<StoredRecord>(predicate: #Predicate {
+            $0.collection == collection && $0.recordID == recordID
+        })
+        descriptor.fetchLimit = 1
+        do {
+            return try modelContext.fetch(descriptor).first
+        } catch {
+            LibraryPerformanceLog.event("record.detail.lookup-failed collection=\(collection)", minimumInterval: 0)
+            return nil
         }
     }
 
@@ -385,8 +403,9 @@ struct LibraryView: View {
                 guard recordID == nil, kind == .errors || kind == .words else { return }
                 Task { @MainActor in
                     await Task.yield()
-                    guard !navigationPath.isEmpty else { return }
-                    navigationPath[navigationPath.count - 1] = .detail(kind: kind, recordID: savedID)
+                    guard navigationPath.last == .editor(kind: kind, recordID: nil) else { return }
+                    replaceCurrentRoute(with: .detail(kind: kind, recordID: savedID))
+                    LibraryPerformanceLog.event("record.save.open-detail collection=\(kind.collection)", minimumInterval: 0)
                 }
             }
         )
