@@ -5,6 +5,18 @@ final class InlineNoteInteractionUITests: XCTestCase {
     func testOneCharacterDoneAndTopAlignedEditor() throws {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()
+        let back = app.buttons["library-error-detail-back"].firstMatch
+        let mode = app.buttons["library-detail-reading-mode"].firstMatch
+        let doodle = app.buttons["library-detail-doodle"].firstMatch
+        let menu = app.buttons["library-record-actions"].firstMatch
+        let headerButtons = [back, mode, doodle, menu]
+        for button in headerButtons {
+            XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isHittable,
+                          "错题详情顶栏按钮不可用：\(button.identifier)")
+            XCTAssertEqual(button.frame.midY, back.frame.midY, accuracy: 2)
+        }
+        let headerCenters = headerButtons.map { $0.frame.midX }
+
         let placeholder = emptyNoteButton(in: app)
         let firstLineY = placeholder.frame.minY
         placeholder.tap()
@@ -28,9 +40,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(detailTitle.waitForExistence(timeout: 5),
                       "Detail must survive saving a nonempty inline note")
+        for (button, center) in zip(headerButtons, headerCenters) {
+            XCTAssertEqual(button.frame.midX, center, accuracy: 2, "保存笔记后顶栏按钮不应横移")
+        }
 
-        let back = app.navigationBars.firstMatch.buttons["library-error-detail-back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable, "导航栏返回键不可点")
+        XCTAssertTrue(back.exists && back.isHittable, "详情顶栏返回键不可点")
         let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.15, thenDragTo: outside)

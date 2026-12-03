@@ -11,7 +11,8 @@ private struct HomeTodoEditorDraft {
 
 private struct HomeDailyTodoEditorDraft {
     var title = ""
-    var note = ""
+    var ruleNote = ""
+    var todayNote = ""
     var type = "yanyu"
     var startDate = Date.now
 }
@@ -726,7 +727,8 @@ struct HomeView: View {
         }
         dailyTodoEditorInitialDraft = HomeDailyTodoEditorDraft(
             title: rule?.title ?? "",
-            note: instance?.note ?? "",
+            ruleNote: rule?.note ?? "",
+            todayNote: instance?.note ?? "",
             type: rule?.type ?? "yanyu",
             startDate: rule?.startDate ?? .now
         )
@@ -773,6 +775,7 @@ struct HomeView: View {
         if draft.repeatsDaily {
             var rule = HomeRecordRepository.makeDailyRule(title: title, type: draft.type, startAndTime: draft.scheduleDate)
             rule.scheduledTime = Calendar.current.startOfDay(for: draft.scheduleDate)
+            rule.note = draft.note
             do {
                 try HomeRecordRepository.saveDailyRuleAndReconcileToday(rule: rule, context: modelContext)
                 completeSave()
@@ -796,6 +799,7 @@ struct HomeView: View {
         guard !title.isEmpty else { return }
         let prior = id.flatMap { key in dailyRules.first(where: { $0.id == key }) }
         var rule = HomeRecordRepository.makeDailyRule(title: title, type: draft.type, startAndTime: draft.startDate, id: id)
+        rule.note = draft.ruleNote
         if let prior {
             rule.scheduledTime = prior.scheduledTime
             rule.createdAt = prior.createdAt
@@ -810,7 +814,7 @@ struct HomeView: View {
                     instanceID: $0.instanceID,
                     ruleID: $0.ruleID,
                     dailyDate: $0.dailyDate,
-                    note: draft.note
+                    note: draft.todayNote
                 )
             }
             try HomeRecordRepository.saveDailyRuleAndReconcileToday(
@@ -1107,34 +1111,28 @@ private struct HomeTodoEditorForm: View {
             onClose: onClose,
             onSave: { onSave(draft) }
         ) {
-            VStack(alignment: .leading, spacing: 12) {
-                NativeFieldLabel(title: "待办内容")
-                TextField("准备完成什么？", text: $draft.title)
-                    .textFieldStyle(NativeTextFieldStyle())
-                if id == nil {
-                    Toggle("每天重复", isOn: $draft.repeatsDaily)
-                        .font(AppTheme.inputFont)
-                        .tint(AppTheme.accent)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    NativeFieldLabel(title: "待办内容")
+                    TextField("准备完成什么？", text: $draft.title)
+                        .textFieldStyle(NativeTextFieldStyle())
+                    if id == nil {
+                        Toggle("每天重复", isOn: $draft.repeatsDaily)
+                            .font(AppTheme.inputFont)
+                            .tint(AppTheme.accent)
+                    }
+                    HomeTodoNoteField(title: draft.repeatsDaily ? "循环备注" : "备注", text: $draft.note)
+                    DatePicker(
+                        draft.repeatsDaily ? "开始日期" : "计划日期",
+                        selection: $draft.scheduleDate,
+                        displayedComponents: .date
+                    )
+                    NativeFieldLabel(title: "科目")
+                    HomeTodoTypePicker(selection: $draft.type)
                 }
-                if !draft.repeatsDaily {
-                    NativeFieldLabel(title: "备注")
-                    TextEditor(text: $draft.note)
-                        .modifier(NativeDirectionalTextFieldNavigation())
-                        .font(AppTheme.inputFont)
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
-                        .frame(minHeight: 64, maxHeight: 88)
-                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 0.6) }
-                }
-                DatePicker(
-                    draft.repeatsDaily ? "开始日期" : "计划日期",
-                    selection: $draft.scheduleDate,
-                    displayedComponents: .date
-                )
-                NativeFieldLabel(title: "科目")
-                HomeTodoTypePicker(selection: $draft.type)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 320)
             .font(AppTheme.inputFont)
             .environment(\.locale, Locale(identifier: "zh_CN"))
         }
@@ -1169,27 +1167,44 @@ private struct HomeDailyTodoEditorForm: View {
             onClose: onClose,
             onSave: { onSave(draft) }
         ) {
-            VStack(alignment: .leading, spacing: 12) {
-                NativeFieldLabel(title: "待办内容")
-                TextField("准备每天完成什么？", text: $draft.title)
-                    .textFieldStyle(NativeTextFieldStyle())
-                if showsTodayNote {
-                    NativeFieldLabel(title: "今日备注（选填）")
-                    TextEditor(text: $draft.note)
-                        .modifier(NativeDirectionalTextFieldNavigation())
-                        .font(AppTheme.inputFont)
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
-                        .frame(minHeight: 64, maxHeight: 88)
-                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 0.6) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    NativeFieldLabel(title: "待办内容")
+                    TextField("准备每天完成什么？", text: $draft.title)
+                        .textFieldStyle(NativeTextFieldStyle())
+                    HomeTodoNoteField(title: "循环备注", text: $draft.ruleNote)
+                    if showsTodayNote {
+                        HomeTodoNoteField(title: "今日备注（选填）", text: $draft.todayNote)
+                    }
+                    DatePicker("开始日期", selection: $draft.startDate, displayedComponents: .date)
+                    NativeFieldLabel(title: "科目")
+                    HomeTodoTypePicker(selection: $draft.type)
                 }
-                DatePicker("开始日期", selection: $draft.startDate, displayedComponents: .date)
-                NativeFieldLabel(title: "科目")
-                HomeTodoTypePicker(selection: $draft.type)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: showsTodayNote ? 420 : 320)
             .font(AppTheme.inputFont)
             .environment(\.locale, Locale(identifier: "zh_CN"))
+        }
+    }
+}
+
+private struct HomeTodoNoteField: View {
+    let title: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NativeFieldLabel(title: title)
+            TextEditor(text: $text)
+                .accessibilityLabel(title)
+                .modifier(NativeDirectionalTextFieldNavigation())
+                .font(AppTheme.inputFont)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(minHeight: 64, maxHeight: 88)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 0.6) }
         }
     }
 }

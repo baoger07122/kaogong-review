@@ -397,7 +397,10 @@ private struct LibraryErrorRecordCard: View {
                 memoryCardContent
             } else {
                 regularCardContent
-                if snapshot.errorEntryDate != nil || !linkedNoteTitles.isEmpty {
+                if let linkedNoteTitle = linkedNoteTitles.first {
+                    linkedNotePreview(linkedNoteTitle)
+                }
+                if snapshot.errorEntryDate != nil || !snapshot.cardSourceTitle.isEmpty {
                     cardFooter
                 }
             }
@@ -417,33 +420,40 @@ private struct LibraryErrorRecordCard: View {
         .shadow(color: Color.black.opacity(0.04), radius: 6, y: 3)
     }
 
+    private func linkedNotePreview(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "doc.text")
+                .accessibilityHidden(true)
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if linkedNoteTitles.count > 1 {
+                Text("+\(linkedNoteTitles.count - 1)")
+                    .monospacedDigit()
+                    .fixedSize()
+                    .accessibilityLabel("另有 \(linkedNoteTitles.count - 1) 篇")
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
     private var cardFooter: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let title = linkedNoteTitles.first {
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.text")
-                        .accessibilityHidden(true)
-                    Text(title)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if linkedNoteTitles.count > 1 {
-                        Text("+\(linkedNoteTitles.count - 1)")
-                            .monospacedDigit()
-                            .fixedSize()
-                            .accessibilityLabel("另有 \(linkedNoteTitles.count - 1) 篇")
-                    }
-                }
-                .accessibilityElement(children: .combine)
+            if !snapshot.cardSourceTitle.isEmpty {
+                Text(snapshot.cardSourceTitle)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             Spacer(minLength: 0)
             if let entryDate = snapshot.errorEntryDate {
                 Text(Self.entryDateFormatter.string(from: entryDate))
-                    .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .font(.system(size: 11))
+        .font(.system(size: 11).monospacedDigit())
         .foregroundStyle(.secondary)
     }
 
@@ -1465,7 +1475,10 @@ struct LibraryMasonryGrid: View {
         if !metadataRows.isEmpty {
             sections.append(metadataRows.reduce(0, +) + CGFloat(metadataRows.count - 1) * 4)
         }
-        if record.errorEntryDate != nil || record.linkedNoteIDs.contains(where: { noteTitlesByID[$0] != nil }) {
+        if record.linkedNoteIDs.contains(where: { noteTitlesByID[$0] != nil }) {
+            sections.append(14)
+        }
+        if record.errorEntryDate != nil || !record.cardSourceTitle.isEmpty {
             sections.append(14)
         }
 

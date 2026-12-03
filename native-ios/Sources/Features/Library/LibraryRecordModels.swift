@@ -329,6 +329,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let reviewSource: LibraryReviewSource
     let sourceExamID: String
     let sourceExamTitle: String
+    let cardSourceTitle: String
 
     var id: String { record.compoundID }
 
@@ -539,13 +540,20 @@ struct LibraryRecordSnapshot: Identifiable {
         } else {
             logicComparisonGroups = []
         }
-        questionSource = Self.firstText(in: object, keys: ["questionSource", "source"])
-            .map(Self.plainText) ?? ""
+        let rawSource = Self.firstText(in: object, keys: ["questionSource", "source"]) ?? ""
+        questionSource = Self.plainText(rawSource)
         questionNumber = Self.firstText(in: object, keys: ["questionNumber"])
             .map(Self.plainText) ?? ""
         self.reviewSource = reviewSource
         sourceExamID = Self.firstText(in: object, keys: ["sourceExamId"]) ?? ""
         sourceExamTitle = sourceExamTitlesByID[sourceExamID] ?? ""
+        if record.collection != "errors" {
+            cardSourceTitle = ""
+        } else if reviewSource == .mock, !sourceExamTitle.isEmpty {
+            cardSourceTitle = Self.plainText(sourceExamTitle)
+        } else {
+            cardSourceTitle = Self.cardSourceName(in: rawSource, questionNumber: questionNumber)
+        }
 
         var values: [String] = []
         if record.collection == "words" {
@@ -640,6 +648,26 @@ struct LibraryRecordSnapshot: Identifiable {
         case (true, false): return questionNumber
         case (true, true): return ""
         }
+    }
+
+    private static func cardSourceName(in rawSource: String, questionNumber: String) -> String {
+        guard !rawSource.isEmpty else { return "" }
+        let number = questionNumber.replacingOccurrences(of: #"^(?:原)?第\s*|\s*题$"#, with: "", options: .regularExpression)
+        for row in rawSource.components(separatedBy: .newlines) {
+            var source = plainText(row).replacingOccurrences(
+                of: #"[\s·／/、，,：:—–-]*(?:原)?第\s*\d+\s*题$|(?:^|[\s·／/、，,：:—–-]+)\d+\s*题$"#,
+                with: "",
+                options: .regularExpression
+            )
+            if !number.isEmpty, number.allSatisfy(\.isNumber) {
+                let suffix = #"[\s·／/、，,：:—–-]+"# + NSRegularExpression.escapedPattern(for: number) + "$"
+                source = source.replacingOccurrences(of: suffix, with: "", options: .regularExpression)
+            }
+            guard !source.isEmpty, source != number,
+                  !(source.count <= 3 && source.allSatisfy(\.isNumber)) else { continue }
+            return source
+        }
+        return ""
     }
 
     private static func abbreviatedMockExamTitle(_ title: String) -> String? {

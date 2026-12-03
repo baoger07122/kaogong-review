@@ -76,6 +76,33 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertEqual(LibraryRecordSnapshot(record: try record("数量关系", "工程问题")).cardQuestionType, "工程问题")
     }
 
+    func testErrorCardUsesSourceNameWithoutQuestionNumber() throws {
+        func snapshot(
+            _ fields: [String: String], reviewSource: LibraryReviewSource = .real
+        ) throws -> LibraryRecordSnapshot {
+            let payload = try JSONSerialization.data(withJSONObject: fields)
+            let record = StoredRecord(collection: "errors", recordID: "source-preview", payload: payload)
+            return LibraryRecordSnapshot(
+                record: record,
+                sourceExamTitlesByID: ["paper": "2027国考模考大赛（第41季）"],
+                reviewSource: reviewSource
+            )
+        }
+
+        let real = try snapshot([
+            "questionSource": "2027国考（地市）·第111题\n2026年国考·第103题", "questionNumber": "111"
+        ])
+        XCTAssertEqual(real.cardSourceTitle, "2027国考（地市）")
+        XCTAssertEqual(real.questionNumber, "111")
+        XCTAssertEqual(try snapshot(["source": "2027国考-111", "questionNumber": "第111题"]).cardSourceTitle, "2027国考")
+        XCTAssertEqual(try snapshot(["questionSource": "2027国考精选100题"]).cardSourceTitle, "2027国考精选100题")
+        XCTAssertEqual(try snapshot(["questionNumber": "99"]).cardSourceTitle, "")
+        XCTAssertEqual(try snapshot(["source": "第99题"]).cardSourceTitle, "")
+        XCTAssertEqual(try snapshot([
+            "sourceExamId": "paper", "questionSource": "旧来源", "questionNumber": "105"
+        ], reviewSource: .mock).cardSourceTitle, "2027国考模考大赛（第41季）")
+    }
+
     func testAnalysisOptionImageWidthsSurviveDraftAndRecordSave() async throws {
         let container = try ModelContainer(
             for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)

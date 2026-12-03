@@ -8,12 +8,14 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
     var blocked = false
     var localBack: (() -> Void)? = nil
     var preservesInteractivePopWithCustomBack = false
+    var onPageDidAppear: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> Probe { Probe() }
     func updateUIViewController(_ probe: Probe, context: Context) {
         probe.blocked = blocked
         probe.localBack = localBack
         probe.preservesInteractivePopWithCustomBack = preservesInteractivePopWithCustomBack
+        probe.onPageDidAppear = onPageDidAppear
         probe.synchronize()
     }
 
@@ -21,6 +23,7 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
         var blocked = false
         var localBack: (() -> Void)?
         var preservesInteractivePopWithCustomBack = false
+        var onPageDidAppear: (() -> Void)?
         private weak var installedNavigation: UINavigationController?
         private var edgeGesture: UIScreenEdgePanGestureRecognizer?
         private weak var customBackGesture: UIGestureRecognizer?
@@ -33,6 +36,13 @@ struct NativeNavigationInteraction: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             synchronize()
+            guard onPageDidAppear != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.viewIfLoaded?.window != nil,
+                      let navigation = self.navigationController,
+                      self.belongsToTopPage(of: navigation) else { return }
+                self.onPageDidAppear?()
+            }
         }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)

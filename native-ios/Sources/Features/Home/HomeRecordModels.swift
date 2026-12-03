@@ -15,6 +15,7 @@ struct HomeTodo: Identifiable, Hashable {
     var dailyTimes: [String: Double]
     var dailyRuleID: String? = nil
     var dailyDate: Date? = nil
+    var dailyRuleNote = ""
     var isSkipped = false
     var isDeletedForDay = false
 
@@ -136,6 +137,7 @@ struct HomeDailyTodoRule: Identifiable, Hashable {
     var createdAt: Date
     var updatedAt: Date
     var sortOrder: Int?
+    var note = ""
 
     var typeName: String {
         HomeRecordRepository.todoTypes.first(where: { $0.key == type })?.title ?? "言语"
@@ -178,6 +180,7 @@ enum HomeRecordRepository {
                 dailyTimes: numberDictionary(object["dailyTimes"]),
                 dailyRuleID: string(object["dailyRuleID"]),
                 dailyDate: date(object["dailyDate"]),
+                dailyRuleNote: string(object["dailyRuleNote"]) ?? "",
                 isSkipped: bool(object["isSkipped"]),
                 isDeletedForDay: bool(object["isDeletedForDay"])
             )
@@ -203,7 +206,8 @@ enum HomeRecordRepository {
                 isPaused: bool(object["isPaused"]),
                 createdAt: createdAt,
                 updatedAt: date(object["updatedAt"]) ?? record.updatedAt ?? createdAt,
-                sortOrder: (object["sortOrder"] as? NSNumber)?.intValue
+                sortOrder: (object["sortOrder"] as? NSNumber)?.intValue,
+                note: string(object["note"]) ?? ""
             )
         }
         let order = HomeDailyTodoPolicy.orderedRuleIDs(parsed.map {
@@ -308,9 +312,11 @@ enum HomeRecordRepository {
             on: today,
             calendar: calendar
         )
+        let ruleNote = rule.note.trimmingCharacters(in: .whitespacesAndNewlines)
         var ruleObject = ruleRecord?.jsonObject ?? [:]
         ruleObject["id"] = rule.id
         ruleObject["title"] = rule.title
+        ruleObject["note"] = ruleNote
         ruleObject["type"] = rule.type
         ruleObject["startDate"] = isoString(rule.startDate)
         ruleObject["scheduleTime"] = isoString(rule.scheduledTime)
@@ -358,6 +364,10 @@ enum HomeRecordRepository {
                         needsWrite = true
                     }
                 }
+                if !storedTodo.isDeletedForDay && updated.dailyRuleNote != ruleNote {
+                    updated.dailyRuleNote = ruleNote
+                    needsWrite = true
+                }
                 if needsWrite {
                     let todoRecord = noteEditRecord ?? existingInstance
                     let object = todoObject(updated, existing: todoRecord, updatedAt: now)
@@ -392,6 +402,7 @@ enum HomeRecordRepository {
                     dailyTimes: [:],
                     dailyRuleID: rule.id,
                     dailyDate: today,
+                    dailyRuleNote: ruleNote,
                     isSkipped: false
                 )
                 let object = todoObject(todo, existing: nil, updatedAt: now)
@@ -478,6 +489,7 @@ enum HomeRecordRepository {
         var object = record?.jsonObject ?? [:]
         object["id"] = rule.id
         object["title"] = rule.title
+        object["note"] = rule.note.trimmingCharacters(in: .whitespacesAndNewlines)
         object["type"] = rule.type
         object["startDate"] = isoString(rule.startDate)
         object["scheduleTime"] = isoString(rule.scheduledTime)
@@ -583,6 +595,7 @@ enum HomeRecordRepository {
                 dailyTimes: [:],
                 dailyRuleID: rule.id,
                 dailyDate: today,
+                dailyRuleNote: rule.note,
                 isSkipped: false
             )
             try save(todo: todo, records: stored, context: context)
@@ -830,9 +843,11 @@ enum HomeRecordRepository {
         if let dailyRuleID = todo.dailyRuleID {
             object["dailyRuleID"] = dailyRuleID
             object["dailyDate"] = todo.dailyDate.map(isoString) ?? isoString(Calendar.current.startOfDay(for: todo.scheduledAt))
+            object["dailyRuleNote"] = todo.dailyRuleNote
         } else {
             object.removeValue(forKey: "dailyRuleID")
             object.removeValue(forKey: "dailyDate")
+            object.removeValue(forKey: "dailyRuleNote")
         }
         return object
     }

@@ -125,7 +125,10 @@ struct HomeTodoRow: View {
         }
     }
 
-    private var displayedNote: String { todo.note.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var displayedNote: String {
+        let note = todo.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? todo.dailyRuleNote : note
+    }
 }
 
 struct HomeDailyTodoRuleRow: View {
@@ -134,6 +137,7 @@ struct HomeDailyTodoRuleRow: View {
     let onTogglePause: () -> Void
     let onDelete: () -> Void
     var isReordering = false
+    @ScaledMetric(relativeTo: .body) private var noteFontSize: CGFloat = 12
 
     var body: some View {
         HStack(spacing: 10) {
@@ -169,6 +173,12 @@ struct HomeDailyTodoRuleRow: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            if !rule.note.isEmpty {
+                Text(rule.note)
+                    .font(.system(size: noteFontSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

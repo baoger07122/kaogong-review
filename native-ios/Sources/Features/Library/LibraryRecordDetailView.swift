@@ -160,11 +160,13 @@ struct LibraryRecordDetailView: View {
     let onDelete: (String) -> Void
     var onCancelEditRequest: (String) -> Void = { _ in }
     var orderedRecordIDs: [String] = []
+    private let loadOrderedRecordIDs: (() -> [String])?
     var onOpenLinkedWord: ((String) -> Void)? = nil
     var onOpenLinkedNote: ((String) -> Void)? = nil
     var onOpenLinkedError: ((String) -> Void)? = nil
 
     @State private var activeRecordKey: String
+    @State private var resolvedPagerIDs: [String]?
     @State private var loadedPayloadObject: [String: Any]
     @State private var redoActionsAvailable = false
     @State private var redoActionsRecordID: String?
@@ -229,6 +231,7 @@ struct LibraryRecordDetailView: View {
         onDelete: @escaping (String) -> Void,
         onCancelEditRequest: @escaping (String) -> Void = { _ in },
         orderedRecordIDs: [String] = [],
+        loadOrderedRecordIDs: (() -> [String])? = nil,
         onOpenLinkedWord: ((String) -> Void)? = nil,
         onOpenLinkedNote: ((String) -> Void)? = nil,
         onOpenLinkedError: ((String) -> Void)? = nil
@@ -240,6 +243,7 @@ struct LibraryRecordDetailView: View {
         self.onDelete = onDelete
         self.onCancelEditRequest = onCancelEditRequest
         self.orderedRecordIDs = orderedRecordIDs
+        self.loadOrderedRecordIDs = loadOrderedRecordIDs
         self.onOpenLinkedWord = onOpenLinkedWord
         self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenLinkedError = onOpenLinkedError
@@ -365,7 +369,7 @@ struct LibraryRecordDetailView: View {
     }
 
     private var detailSheets: some View {
-        detailToolbarContainer
+        detailNavigationContainer
             .sheet(isPresented: $showLinkedWordCreation) {
                 NavigationStack {
                     LibraryRecordEditorView(
@@ -389,37 +393,29 @@ struct LibraryRecordDetailView: View {
             }
     }
 
-    private var detailToolbarContainer: some View {
-        detailNavigationContainer
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    detailToolbar
-                }
-                .documentToolbarBackground()
-            }
-    }
-
     private var detailNavigationContainer: some View {
         detailContent
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if kind == .errors { errorDetailHeader }
+            }
             .navigationTitle(detailNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(kind == .errors)
             .toolbar {
-                if kind == .errors {
-                    ToolbarItem(placement: .topBarLeading) {
-                        LibraryErrorDetailBackButton(isBlocked: doodleSession.isPresented) { dismiss() }
+                if kind != .errors {
+                    ToolbarItem(placement: .principal) { detailPrincipalTitle }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        detailToolbar
                     }
                     .documentToolbarBackground()
-                }
-                ToolbarItem(placement: .principal) {
-                    detailPrincipalTitle
                 }
             }
             .background(NativeNavigationInteraction(
                 blocked: doodleSession.isPresented,
-                preservesInteractivePopWithCustomBack: kind == .errors
+                preservesInteractivePopWithCustomBack: kind == .errors,
+                onPageDidAppear: loadOrderedRecordIDs == nil ? nil : resolvePagerOrder
             ))
-            .toolbar(.visible, for: .navigationBar)
+            .toolbar(kind == .errors ? .hidden : .visible, for: .navigationBar)
             .onAppear {
                 resetEditorRequestAfterReturn()
             }
@@ -458,6 +454,24 @@ struct LibraryRecordDetailView: View {
             } message: {
                 Text(splitDoodleErrorMessage ?? editorTransitionErrorMessage ?? "")
             }
+    }
+
+    private var errorDetailHeader: some View {
+        HStack(spacing: 8) {
+            LibraryErrorDetailBackButton(isBlocked: doodleSession.isPresented) { dismiss() }
+            detailPrincipalTitle
+            detailToolbar
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(height: 44)
+        .padding(.leading, errorDetailHeaderLeadingInset)
+        .padding(.trailing, 12)
+        .background(Color.white)
+    }
+
+    private var errorDetailHeaderLeadingInset: CGFloat {
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .pad { return 60 }
+        return 12
     }
 
     private var detailNavigationTitle: String {
@@ -524,11 +538,13 @@ struct LibraryRecordDetailView: View {
     @ViewBuilder
     private var detailContent: some View {
         let activeRecordKeyBinding = $activeRecordKey
-        if kind == .errors, orderedRecordIDs.count > 1, orderedRecordIDs.contains(activeRecordKey) {
+        let pagerIDs = resolvedPagerIDs ?? orderedRecordIDs
+        if kind == .errors, (loadOrderedRecordIDs != nil || pagerIDs.count > 1), pagerIDs.contains(activeRecordKey) {
             LibraryHorizontalRecordPager(
-                recordIDs: orderedRecordIDs,
+                recordIDs: pagerIDs,
                 currentRecordID: $activeRecordKey,
-                isPagingEnabled: !doodleSession.isPresented
+                isPagingEnabled: pagerIDs.count > 1
+                    && !doodleSession.isPresented
                     && !noteSession.isEditing
                     && !noteSession.hasPendingChanges
                     && !hasActiveQuestionTextSelection
@@ -550,6 +566,15 @@ struct LibraryRecordDetailView: View {
         } else {
             detailPageContent
         }
+    }
+
+    private func resolvePagerOrder() {
+        guard let loadOrderedRecordIDs else { return }
+        let start = ProcessInfo.processInfo.systemUptime
+        let ids = loadOrderedRecordIDs()
+        let next = ids.contains(activeRecordKey) ? ids : [activeRecordKey]
+        if resolvedPagerIDs != next { resolvedPagerIDs = next }
+        LibraryPerformanceLog.markIfSlow("detail.pager.order-after-appearance", since: start)
     }
 
     private var detailPageContent: some View {
@@ -959,47 +984,33 @@ struct LibraryRecordDetailView: View {
                 isEnabled: supportsRedoMode && !isPayloadLoading && !payloadDecodeFailed,
                 placement: .detail
             )
+            .accessibilityIdentifier("library-detail-reading-mode")
 
             doodleToolbarButton
+                .frame(width: 44, height: 44)
                 .opacity(doodleSession.isPresented ? 0 : 1)
                 .disabled(doodleSession.isPresented || !canOpenDoodle)
                 .accessibilityHidden(doodleSession.isPresented)
 
             ZStack {
-                if (showsNoteSaveProgress || pendingDoodleExitRequest?.action == .edit) && !doodleSession.isPresented {
-                    Label {
-                        Text(pendingDoodleExitRequest?.action == .edit ? "正在保存涂鸦…" : "正在保存笔记…")
-                            .font(.system(size: 11, weight: .medium))
-                    } icon: {
-                        ProgressView().controlSize(.small)
-                    }
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 44)
-                    .accessibilityElement(children: .combine)
-                } else {
-                    questionActionsMenu
-                        .opacity(isQuestionActionsMenuVisible ? 1 : 0)
-                        .disabled(!isQuestionActionsMenuVisible || pendingEditorRequestID != nil
-                            || displaysPreviousQuestionSnapshot)
-                        .accessibilityHidden(!isQuestionActionsMenuVisible)
+                let showsMenu = isQuestionActionsMenuVisible && toolbarSaveProgress == nil
+                questionActionsMenu
+                    .opacity(showsMenu ? 1 : 0)
+                    .disabled(!showsMenu || pendingEditorRequestID != nil || displaysPreviousQuestionSnapshot)
+                    .accessibilityHidden(!showsMenu)
+                if let toolbarSaveProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(toolbarSaveProgress)
                 }
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .overlay {
-                if !isQuestionActionsMenuVisible {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .accessibilityHidden(true)
-                }
-            }
+            .frame(width: 44, height: 44)
         }
         .frame(minHeight: 44)
         .onAppear {
             LibraryPerformanceLog.event(
-                "detail.toolbar-mounted id=\(LibraryPerformanceLog.shortIdentifier(activeRecordID))"
+                "detail.toolbar-mounted id=\(LibraryPerformanceLog.shortIdentifier(activeRecordID))",
+                minimumInterval: 0
             )
         }
         .onDisappear {
@@ -1013,21 +1024,33 @@ struct LibraryRecordDetailView: View {
         !doodleSession.isPresented
     }
 
+    private var toolbarSaveProgress: String? {
+        guard isQuestionActionsMenuVisible else { return nil }
+        if pendingDoodleExitRequest?.action == .edit { return "正在保存涂鸦" }
+        return showsNoteSaveProgress ? "正在保存笔记" : nil
+    }
+
     private var canOpenDoodle: Bool {
         !isPayloadLoading && !payloadDecodeFailed && !doodleSession.canRetryCloseSave
     }
 
     private var doodleToolbarButton: some View {
         Button(action: openDoodle) {
-            if pendingDoodleExitRequest?.action == .reopen {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "pencil.and.scribble")
+            ZStack {
+                if pendingDoodleExitRequest?.action == .reopen {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "pencil.and.scribble")
+                        .font(.system(size: 19, weight: .medium))
+                }
             }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
             .foregroundStyle(AppTheme.accent)
             .buttonStyle(NativeToolbarPressStyle(highlightDiameter: 30))
             .accessibilityLabel("涂鸦")
+        .accessibilityIdentifier("library-detail-doodle")
             .disabled(!canOpenDoodle)
     }
 
@@ -1048,6 +1071,9 @@ struct LibraryRecordDetailView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("题目操作")
         .accessibilityIdentifier("library-record-actions")
