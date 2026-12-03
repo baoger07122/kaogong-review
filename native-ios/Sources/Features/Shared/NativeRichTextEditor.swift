@@ -1606,9 +1606,79 @@ struct NativeRichTextDisplayRenderResult {
     let usedSafeFallback: Bool
 }
 
+enum NativeRichTextNoteBody {
+    case plain(String)
+    case formatted(NativeRichTextDisplayRenderResult)
+}
+
 @MainActor
 enum NativeRichTextDisplayRenderer {
     private static let maximumImportedHTMLBytes = 512 * 1024
+
+    static func compactNoteBody(
+        from render: NativeRichTextDisplayRenderResult,
+        fontSize: CGFloat
+    ) -> NativeRichTextNoteBody? {
+        let text = render.attributedText.string
+        guard let start = text.firstIndex(where: { !$0.isWhitespace }),
+              let end = text.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+        let content = render.attributedText.attributedSubstring(from: NSRange(start...end, in: text))
+        let fullRange = NSRange(location: 0, length: content.length)
+        let ordinaryKeys: Set<NSAttributedString.Key> = [.font, .foregroundColor, .paragraphStyle]
+        var preservesFormatting = false
+        content.enumerateAttributes(in: fullRange) { attributes, _, stop in
+            let style = attributes[.paragraphStyle] as? NSParagraphStyle ?? .default
+            let color = (attributes[.foregroundColor] as? UIColor) ?? .label
+            let font = attributes[.font] as? UIFont
+            let traits = font?.fontDescriptor.symbolicTraits ?? []
+            if attributes.keys.contains(where: { !ordinaryKeys.contains($0) })
+                || !color.isEqual(UIColor.label)
+                || style.headIndent != 0 || style.firstLineHeadIndent != 0 || style.tailIndent != 0
+                || (style.alignment != .natural && style.alignment != .left) || !style.textLists.isEmpty
+                || (font?.pointSize ?? 0) > RichTextMetrics.bodySize
+                || traits.contains(.traitBold) || traits.contains(.traitItalic) {
+                preservesFormatting = true
+                stop.pointee = true
+            }
+        }
+
+        if !preservesFormatting {
+            return content.string.contains { !$0.isWhitespace && $0 != "\u{200B}" } ? .plain(content.string) : nil
+        }
+
+        let compact = NSMutableAttributedString(attributedString: content)
+        content.enumerateAttribute(.font, in: fullRange) { value, range, _ in
+            guard let font = value as? UIFont else { return }
+            let size = max(fontSize, font.pointSize * fontSize / RichTextMetrics.bodySize)
+            compact.addAttribute(.font, value: font.withSize(size), range: range)
+        }
+
+        RichTextTextView.enumerateParagraphRanges(in: content.string) { paragraph, _ in
+            let attributes = content.attributes(at: paragraph.location, effectiveRange: nil)
+            guard NativeRichTextNoteFormatting.block(in: attributes) == nil,
+                  attributes[NativeRichTextNoteFormatting.listKey] == nil else { return }
+            var hasAttachment = false
+            content.enumerateAttribute(.attachment, in: paragraph) { value, _, stop in
+                guard value != nil else { return }
+                hasAttachment = true
+                stop.pointee = true
+            }
+            guard !hasAttachment else { return }
+            let original = attributes[.paragraphStyle] as? NSParagraphStyle ?? .default
+            let style = (original.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.paragraphSpacingBefore = 0
+            style.paragraphSpacing = NSMaxRange(paragraph) == content.length ? 0 : min(4, max(0, original.paragraphSpacing))
+            style.lineSpacing = 4
+            style.minimumLineHeight = 0
+            style.maximumLineHeight = 0
+            style.lineHeightMultiple = 0
+            compact.addAttribute(.paragraphStyle, value: style, range: paragraph)
+        }
+
+        return .formatted(NativeRichTextDisplayRenderResult(
+            attributedText: compact, usedSafeFallback: render.usedSafeFallback
+        ))
+    }
 
     static func render(
         _ html: String,

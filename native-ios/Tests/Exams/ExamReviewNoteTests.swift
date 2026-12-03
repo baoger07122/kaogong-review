@@ -1,10 +1,55 @@
 import Foundation
 import SwiftData
+import UIKit
 import XCTest
 @testable import KaogongReviewNative
 
 @MainActor
 final class ExamReviewNoteTests: XCTestCase {
+    func testListBodyRemovesOuterBlankLinesAndUsesNativeTextForSavedParagraphSpacing() throws {
+        let html = """
+        <p><br></p><p data-note-layout-version="1" data-note-spacing-before="64" data-note-spacing-after="60" data-note-line-spacing="4"><span style="font-size:12pt">需要重点提升的模块</span></p><p><br></p><p>政治理论</p><p><br></p>
+        """
+        let runs = try XCTUnwrap(NativeRichTextFallbackParser.parseForEditing(html))
+        let attributed = try XCTUnwrap(NativeRichTextDisplayRenderer.editableNoteSnapshot(from: runs, sourceHTML: html))
+        let render = NativeRichTextDisplayRenderResult(attributedText: attributed, usedSafeFallback: false)
+
+        guard case .plain(let text)? = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: 14) else {
+            return XCTFail("Plain exam notes should use the same text layout as the next action.")
+        }
+        XCTAssertEqual(text, "需要重点提升的模块\n\n政治理论")
+    }
+
+    func testListBodyCompactsRichParagraphSpacingWhileKeepingTextAndAttachments() throws {
+        let style = NSMutableParagraphStyle()
+        style.paragraphSpacingBefore = 64
+        style.paragraphSpacing = 60
+        style.minimumLineHeight = 50
+        let text = NSMutableAttributedString(string: "\n需要重点提升\n", attributes: [
+            .font: UIFont.boldSystemFont(ofSize: 12),
+            .paragraphStyle: style
+        ])
+        let attachment = NSTextAttachment()
+        text.append(NSAttributedString(attachment: attachment))
+        text.append(NSAttributedString(string: "\n"))
+        let render = NativeRichTextDisplayRenderResult(attributedText: text, usedSafeFallback: false)
+
+        guard case .formatted(let compact)? = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: 14) else {
+            return XCTFail("The list should retain a formatted snapshot for notes with attachments.")
+        }
+        let result = compact.attributedText
+        XCTAssertEqual(result.string, "需要重点提升\n\u{FFFC}")
+        let font = try XCTUnwrap(result.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        XCTAssertEqual(font.pointSize, 14)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+        let compactStyle = try XCTUnwrap(result.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(compactStyle.paragraphSpacingBefore, 0)
+        XCTAssertEqual(compactStyle.paragraphSpacing, 4)
+        XCTAssertEqual(compactStyle.minimumLineHeight, 0)
+        XCTAssertTrue(result.attribute(.attachment, at: result.length - 1, effectiveRange: nil) as? NSTextAttachment === attachment)
+        XCTAssertEqual(text.string, "\n需要重点提升\n\u{FFFC}\n")
+    }
+
     func testLegacyNoteAndIndependentSavePreserveOtherPayloadFields() async throws {
         let (container, record) = try savedExam()
         defer { withExtendedLifetime(container) {} }

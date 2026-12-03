@@ -17,14 +17,16 @@ struct ExamReviewNoteContent: View {
 
     let note: ExamReviewNote
     var placement: Placement = .detail
-    @State private var prepared: (html: String, render: NativeRichTextDisplayRenderResult, hasContent: Bool)?
+    @State private var prepared: (html: String, body: NativeRichTextNoteBody?)?
+
+    private let listBodySize: CGFloat = 14
 
     var body: some View {
         let isListCard = placement == .listCard
         let hasBody = note.hasBody
         let showsAction = note.actionPreview != nil
         let current = prepared.flatMap { $0.html == note.html ? $0 : nil }
-        let showsBody = hasBody && (current?.hasContent ?? true)
+        let showsBody = hasBody && (current == nil || current?.body != nil)
 
         VStack(alignment: .leading, spacing: isListCard ? 9 : 12) {
             if !isListCard || !hasBody || current != nil {
@@ -32,16 +34,8 @@ struct ExamReviewNoteContent: View {
                 if showsBody {
                     VStack(alignment: .leading, spacing: 6) {
                         if !isListCard { sectionLabel("本套表现") }
-                        if let current {
-                            NativeRichTextDisplay(
-                                html: note.html, preparedSnapshot: current.render,
-                                renderVersion: isListCard ? "exam-review-card" : "exam-review",
-                                tableAppearance: .libraryContent,
-                                accessibilityIdentifier: isListCard ? nil : "exam-review-note-full-body",
-                                noteFormatting: true, requiresPreparedSnapshot: true
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if let body = current?.body {
+                            noteBody(body, isListCard: isListCard)
                         } else {
                             ProgressView("正在读取备注…").font(AppTheme.auxiliaryFont)
                         }
@@ -52,9 +46,9 @@ struct ExamReviewNoteContent: View {
                     VStack(alignment: .leading, spacing: isListCard ? 4 : 6) {
                         sectionLabel("下次怎么改")
                         if isListCard {
-                            nextActionText(fontSize: 13)
+                            noteText(note.nextAction, fontSize: listBodySize)
                         } else {
-                            nextActionText(fontSize: 15)
+                            noteText(note.nextAction, fontSize: 15)
                                 .textSelection(.enabled)
                                 .accessibilityIdentifier("exam-review-note-full-next-action")
                         }
@@ -89,8 +83,13 @@ struct ExamReviewNoteContent: View {
                     parsed.runs, sourceHTML: html, tableAppearance: .libraryContent, noteFormatting: true
                 )
             }
-            let hasContent = render.attributedText.string.contains { !$0.isWhitespace }
-            prepared = (html, isListCard && hasContent ? compactRender(render) : render, hasContent)
+            let body: NativeRichTextNoteBody?
+            if isListCard {
+                body = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: listBodySize)
+            } else {
+                body = render.attributedText.string.contains { !$0.isWhitespace } ? .formatted(render) : nil
+            }
+            prepared = (html, body)
         }
     }
 
@@ -101,22 +100,30 @@ struct ExamReviewNoteContent: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func nextActionText(fontSize: CGFloat) -> some View {
-        Text(note.nextAction)
+    private func noteText(_ text: String, fontSize: CGFloat) -> some View {
+        Text(verbatim: text)
             .font(.system(size: fontSize))
             .foregroundStyle(.primary)
             .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func compactRender(_ render: NativeRichTextDisplayRenderResult) -> NativeRichTextDisplayRenderResult {
-        let original = render.attributedText
-        let resized = NSMutableAttributedString(attributedString: original)
-        original.enumerateAttribute(.font, in: NSRange(location: 0, length: original.length)) { value, range, _ in
-            guard let font = value as? UIFont else { return }
-            resized.addAttribute(.font, value: font.withSize(font.pointSize * (13.0 / 16.0)), range: range)
+    @ViewBuilder
+    private func noteBody(_ body: NativeRichTextNoteBody, isListCard: Bool) -> some View {
+        switch body {
+        case .plain(let text):
+            noteText(text, fontSize: listBodySize)
+        case .formatted(let render):
+            NativeRichTextDisplay(
+                html: note.html, preparedSnapshot: render,
+                renderVersion: isListCard ? "exam-review-card" : "exam-review",
+                tableAppearance: .libraryContent,
+                accessibilityIdentifier: isListCard ? nil : "exam-review-note-full-body",
+                noteFormatting: true, requiresPreparedSnapshot: true
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: !isListCard)
         }
-        return NativeRichTextDisplayRenderResult(attributedText: resized, usedSafeFallback: render.usedSafeFallback)
     }
 }
 
