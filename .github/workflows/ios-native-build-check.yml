@@ -1,6 +1,9 @@
 name: Check native iOS build
 
 on:
+  push:
+    branches:
+      - codex/political-theory-review-check
   workflow_dispatch:
   workflow_call:
 
@@ -37,6 +40,47 @@ jobs:
       - name: Generate Xcode project
         working-directory: native-ios
         run: xcodegen generate
+
+      - name: Run review date and persistence checks
+        run: |
+          SMOKE_DIR=$(mktemp -d)
+          cat > "$SMOKE_DIR/main.swift" <<'SWIFT'
+          import Foundation
+
+          var calendar = Calendar(identifier: .gregorian)
+          calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+          let night = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 23, minute: 59))!
+          let tomorrow = calendar.startOfDay(for: night.addingTimeInterval(60))
+          let dayAfterTomorrow = calendar.date(byAdding: .day, value: 1, to: tomorrow)!
+          let thirdDay = calendar.date(byAdding: .day, value: 2, to: tomorrow)!
+          let cards = PoliticalReviewDeck.cards
+          let empty = Data()
+          precondition(cards.count == 4 && Set(cards.map(\.id)).count == cards.count)
+          precondition(PoliticalReviewDeck.dueCards(progress: empty, on: night, calendar: calendar).count == 4)
+          var progress = try PoliticalReviewDeck.record(.forgot, for: cards[0], in: empty, on: night, calendar: calendar)
+          progress = try PoliticalReviewDeck.record(.remembered, for: cards[1], in: progress, on: night, calendar: calendar)
+          precondition(PoliticalReviewDeck.dueCards(progress: progress, on: night, calendar: calendar).map(\.id) == [cards[2].id, cards[3].id])
+          precondition(PoliticalReviewDeck.dueCards(progress: progress, on: tomorrow, calendar: calendar).map(\.id) == [cards[0].id, cards[2].id, cards[3].id])
+          precondition(PoliticalReviewDeck.dueCards(progress: progress, on: dayAfterTomorrow, calendar: calendar).count == 3)
+          precondition(PoliticalReviewDeck.dueCards(progress: progress, on: thirdDay, calendar: calendar).count == 4)
+          print("Political review deck: fresh state, independent card progress and local-day boundaries passed.")
+          SWIFT
+          swiftc native-ios/Sources/Features/Home/PoliticalReviewDeck.swift "$SMOKE_DIR/main.swift" -o "$SMOKE_DIR/deck-check"
+          "$SMOKE_DIR/deck-check"
+
+      - name: Run political review on an iPad simulator
+        timeout-minutes: 40
+        run: |
+          SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(d["udid"] for runtime,devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for d in devices if "iPad" in d["name"]))')
+          xcrun simctl boot "$SIMULATOR_ID" || true
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          xcodebuild test \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -parallel-testing-enabled NO \
+            -only-testing:SpeedInteractionUITests/PoliticalTheoryReviewSmokeTests \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic
 
       - name: Compile native App without packaging
         run: |
