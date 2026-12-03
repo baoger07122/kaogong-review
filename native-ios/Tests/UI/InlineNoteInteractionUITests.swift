@@ -209,8 +209,19 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(question.waitForExistence(timeout: 30), "错题编辑题干未加载")
         question.tap()
         question.typeText("模拟排查题干")
+        let questionUpdated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "模拟排查题干"),
+            object: question
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [questionUpdated], timeout: 10), .completed,
+                       "题干输入尚未同步到编辑表单")
         let save = app.buttons["library-record-save"].firstMatch
-        XCTAssertTrue(save.isEnabled)
+        let saveEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isEnabled == true"),
+            object: save
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 10), .completed,
+                       "题干已输入，但错题保存仍未启用")
         save.tap()
 
         let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
