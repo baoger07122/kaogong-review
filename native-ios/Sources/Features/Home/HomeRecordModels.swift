@@ -105,7 +105,7 @@ enum HomeErrorStatsRepository {
             do {
                 try context.save()
             } catch {
-                NativePerformanceLog.event("home stats cache write failed")
+                await NativePerformanceLog.event("home stats cache write failed")
             }
             return stats
         }
