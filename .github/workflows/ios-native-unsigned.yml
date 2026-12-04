@@ -7,21 +7,31 @@ on:
     paths:
       - native-ios/**
       - .github/workflows/ios-native-unsigned.yml
+      - .github/actions/prepare-native-ios/**
   workflow_dispatch:
     inputs:
       run_simulator_tests:
-        description: Run the focused iOS simulator test groups for this build
+        description: Run the full simulator regression instead of selecting checks by release changes
         required: false
         default: false
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-native-ios:
-    runs-on: macos-15-intel
-
+  plan-native-ios:
+    runs-on: ubuntu-latest
+    outputs:
+      base_sha: ${{ steps.scope.outputs.base_sha }}
+      full: ${{ steps.scope.outputs.full }}
+      run: ${{ steps.scope.outputs.run }}
+      question_bank: ${{ steps.scope.outputs.question_bank }}
+      navigation: ${{ steps.scope.outputs.navigation }}
+      contracts: ${{ steps.scope.outputs.contracts }}
+      shenlun: ${{ steps.scope.outputs.shenlun }}
+      library: ${{ steps.scope.outputs.library }}
+      library_ui: ${{ steps.scope.outputs.library_ui }}
     steps:
       - name: Checkout native branch
         uses: actions/checkout@v5
@@ -33,7 +43,6 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
-          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           VERSION=$(awk '/MARKETING_VERSION:/ { gsub(/"/, "", $2); print $2; exit }' native-ios/project.yml)
           if [[ ! "$VERSION" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[1-9][0-9]*$ ]]; then
@@ -63,218 +72,36 @@ jobs:
 
           echo "Validated native version: $VERSION"
 
-      - name: Select Xcode 26
-        shell: bash
-        run: |
-          XCODE_PATH=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -n 1)
-          if [ -z "$XCODE_PATH" ]; then
-            echo "Xcode 26 was not found on this runner"
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_PATH"
-          xcodebuild -version
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Prepare native app icon
-        run: |
-          ICON_SET="native-ios/Resources/Assets.xcassets/AppIcon.appiconset"
-          mkdir -p "$ICON_SET"
-          sips -z 1024 1024 native-ios/Resources/NativeAppIcon.png --out "$ICON_SET/AppIcon-1024.png"
-
-      - name: Generate Xcode project
-        working-directory: native-ios
-        run: xcodegen generate
-
-      - name: Run native domain behavior checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Exams/ExamReportParser.swift \
-            native-ios/Sources/Features/Library/LibraryReviewSourcePolicy.swift \
-            native-ios/Tests/ExamDomainBehavior.swift \
-            -o "$RUNNER_TEMP/exam-domain-behavior"
-          "$RUNNER_TEMP/exam-domain-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryRelationCandidateScope.swift \
-            native-ios/Tests/LibraryRelationCandidateBehavior.swift \
-            -o "$RUNNER_TEMP/library-relation-candidate-behavior"
-          "$RUNNER_TEMP/library-relation-candidate-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryQuantityTypeSelectionPolicy.swift \
-            native-ios/Tests/LibraryQuantityTypeSelectionBehavior.swift \
-            -o "$RUNNER_TEMP/library-quantity-type-selection-behavior"
-          "$RUNNER_TEMP/library-quantity-type-selection-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryDataAnalysisCauseLayout.swift \
-            native-ios/Sources/Features/Library/LibraryQuantityErrorCauseCompatibility.swift \
-            native-ios/Tests/LibraryQuantityErrorCauseCompatibilityBehavior.swift \
-            -o "$RUNNER_TEMP/library-quantity-error-cause-compatibility-behavior"
-          "$RUNNER_TEMP/library-quantity-error-cause-compatibility-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Shared/NativeRichTextFallbackParser.swift \
-            native-ios/Tests/NativeRichTextFallbackBehavior.swift \
-            -o "$RUNNER_TEMP/native-rich-text-fallback-behavior"
-          "$RUNNER_TEMP/native-rich-text-fallback-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Shared/NativeRichTextMarkdown.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextFallbackParser.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextTablePasteParser.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextPastePolicy.swift \
-            native-ios/Tests/NativeRichTextPasteBehavior.swift \
-            -o "$RUNNER_TEMP/native-rich-text-paste-behavior"
-          "$RUNNER_TEMP/native-rich-text-paste-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/ShenlunAnswerGridLayout.swift \
-            native-ios/Sources/Features/Library/ShenlunMaterialTextFormatter.swift \
-            native-ios/Sources/Features/Library/ShenlunPaperPasteParser.swift \
-            native-ios/Tests/ShenlunWorkspaceBehavior.swift \
-            -o "$RUNNER_TEMP/shenlun-workspace-behavior"
-          "$RUNNER_TEMP/shenlun-workspace-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryDataAnalysisCauseLayout.swift \
-            native-ios/Tests/LibraryDataAnalysisCauseLayoutBehavior.swift \
-            -o "$RUNNER_TEMP/library-data-analysis-cause-layout-behavior"
-          "$RUNNER_TEMP/library-data-analysis-cause-layout-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryWordErrorAssociationPolicy.swift \
-            native-ios/Tests/LibraryWordErrorAssociationBehavior.swift \
-            -o "$RUNNER_TEMP/library-word-error-association-behavior"
-          "$RUNNER_TEMP/library-word-error-association-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Speed/SpeedGrowthPresentation.swift \
-            native-ios/Tests/SpeedGrowthPresentationBehavior.swift \
-            -o "$RUNNER_TEMP/speed-growth-presentation-behavior"
-          "$RUNNER_TEMP/speed-growth-presentation-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Home/WordReviewSchedulingPolicy.swift \
-            native-ios/Sources/Data/Legacy/LegacyWordReviewRestorePolicy.swift \
-            native-ios/Tests/WordReviewDomainBehavior.swift \
-            -o "$RUNNER_TEMP/word-review-domain-behavior"
-          "$RUNNER_TEMP/word-review-domain-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryDataAnalysisMaterialLayout.swift \
-            native-ios/Tests/LibraryDataAnalysisMaterialLayoutBehavior.swift \
-            -o "$RUNNER_TEMP/library-data-analysis-material-layout-behavior"
-          "$RUNNER_TEMP/library-data-analysis-material-layout-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Home/HomeDailyTodoPolicy.swift \
-            native-ios/Tests/HomeDailyTodoBehavior.swift \
-            -o "$RUNNER_TEMP/home-daily-todo-behavior"
-          "$RUNNER_TEMP/home-daily-todo-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Home/KnowledgePointNameSorter.swift \
-            native-ios/Tests/KnowledgePointNameSorterBehavior.swift \
-            -o "$RUNNER_TEMP/knowledge-point-name-sorter-behavior"
-          "$RUNNER_TEMP/knowledge-point-name-sorter-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Home/WordReviewSchedulingPolicy.swift \
-            native-ios/Sources/Features/Home/WordReviewEnrollmentPolicy.swift \
-            native-ios/Tests/WordReviewEnrollmentBehavior.swift \
-            -o "$RUNNER_TEMP/word-review-enrollment-behavior"
-          "$RUNNER_TEMP/word-review-enrollment-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Speed/SpeedModels.swift \
-            native-ios/Sources/Features/Speed/SpeedHistoryModels.swift \
-            native-ios/Sources/Features/Speed/SpeedEstimateRules.swift \
-            native-ios/Tests/SpeedStatisticsBehavior.swift \
-            -o "$RUNNER_TEMP/speed-statistics-behavior"
-          "$RUNNER_TEMP/speed-statistics-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryInlineNoteFinishPolicy.swift \
-            native-ios/Tests/LibraryInlineNoteFinishPolicyBehavior.swift \
-            -o "$RUNNER_TEMP/inline-note-finish-policy-behavior"
-          "$RUNNER_TEMP/inline-note-finish-policy-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Shared/NativeRichTextFallbackParser.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextNoteInlineHTMLPolicy.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextNoteListHTMLPolicy.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextNoteParagraphHTMLPolicy.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextTablePasteParser.swift \
-            native-ios/Sources/Features/Shared/NativeRichTextTableModel.swift \
-            native-ios/Tests/NativeRichTextNoteBehavior.swift \
-            -o "$RUNNER_TEMP/native-rich-text-note-behavior"
-          "$RUNNER_TEMP/native-rich-text-note-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryKnowledgePointReference.swift \
-            native-ios/Sources/Features/Home/VerbalReasoningKnowledgePointLibraryPolicy.swift \
-            native-ios/Tests/LibraryKnowledgePointReferenceBehavior.swift \
-            -o "$RUNNER_TEMP/library-knowledge-point-reference-behavior"
-          "$RUNNER_TEMP/library-knowledge-point-reference-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryKnowledgePointReference.swift \
-            native-ios/Sources/Features/Library/LibraryKnowledgePointPolicy.swift \
-            native-ios/Sources/Features/Home/VerbalLegacyKnowledgePointMigrationPolicy.swift \
-            native-ios/Tests/LibraryKnowledgePointPolicyBehavior.swift \
-            -o "$RUNNER_TEMP/library-knowledge-point-policy-behavior"
-          "$RUNNER_TEMP/library-knowledge-point-policy-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryKnowledgePointTagLayoutPolicy.swift \
-            native-ios/Tests/LibraryKnowledgePointTagLayoutBehavior.swift \
-            -o "$RUNNER_TEMP/library-knowledge-point-tag-layout-behavior"
-          "$RUNNER_TEMP/library-knowledge-point-tag-layout-behavior"
-          swiftc -parse-as-library \
-            native-ios/Sources/Features/Library/LibraryPayloadDecodeCoordinator.swift \
-            native-ios/Tests/LibraryPreparedWriteBehavior.swift \
-            -o "$RUNNER_TEMP/library-prepared-write-behavior"
-          "$RUNNER_TEMP/library-prepared-write-behavior"
-
-      - name: Detect simulator test scope
-        id: simulator_scope
+      - name: Detect release test scope
+        id: scope
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-          RUN_SIMULATOR_TESTS: ${{ inputs.run_simulator_tests }}
-        run: |
-          RUN_SIMULATOR=false
-          RUN_QUESTION_BANK=false
-          RUN_NAVIGATION=false
-          RUN_CONTRACTS=false
-          RUN_SHENLUN=false
-          RUN_LIBRARY=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$RUN_SIMULATOR_TESTS" = "true" ]; then
-            RUN_SIMULATOR=true
-            RUN_QUESTION_BANK=true
-            RUN_NAVIGATION=true
-            RUN_CONTRACTS=true
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [[ ! "$BEFORE_SHA" =~ ^0+$ ]]; then
-            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- \
-              'native-ios/Sources/Features/Library/Shenlun*.swift' \
-              native-ios/Tests/Shenlun \
-              native-ios/Tests/ShenlunWorkspaceBehavior.swift \
-              native-ios/Tests/UI/ShenlunReaderInteractionUITests.swift; then
-              RUN_SIMULATOR=true
-              RUN_SHENLUN=true
-            fi
-            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- \
-              'native-ios/Sources/Features/Library/Library*.swift' \
-              'native-ios/Sources/Features/Shared/NativeRichText*.swift' \
-              native-ios/Tests/Library \
-              native-ios/Tests/UI/InlineNoteInteractionUITests.swift; then
-              RUN_SIMULATOR=true
-              RUN_LIBRARY=true
-            fi
-            if ! git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- .github/workflows/ios-native-unsigned.yml; then
-              RUN_SIMULATOR=true
-              RUN_LIBRARY=true
-              RUN_SHENLUN=true
-            fi
-          else
-            echo "Simulator builds and tests are disabled for this run."
-          fi
-          echo "run=$RUN_SIMULATOR" >> "$GITHUB_OUTPUT"
-          echo "question_bank=$RUN_QUESTION_BANK" >> "$GITHUB_OUTPUT"
-          echo "navigation=$RUN_NAVIGATION" >> "$GITHUB_OUTPUT"
-          echo "contracts=$RUN_CONTRACTS" >> "$GITHUB_OUTPUT"
-          echo "shenlun=$RUN_SHENLUN" >> "$GITHUB_OUTPUT"
-          echo "library=$RUN_LIBRARY" >> "$GITHUB_OUTPUT"
-          echo "Run focused simulator tests: $RUN_SIMULATOR"
+          FULL_REGRESSION: ${{ inputs.run_simulator_tests || false }}
+        run: bash native-ios/scripts/native-release-test-scope.sh "$GITHUB_SHA" "$FULL_REGRESSION" >> "$GITHUB_OUTPUT"
+
+  validate-native-ios:
+    needs: plan-native-ios
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout native branch
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Prepare native iOS project
+        uses: ./.github/actions/prepare-native-ios
+        with:
+          generate_project: ${{ needs.plan-native-ios.outputs.run }}
+
+      - name: Run affected native domain behavior checks
+        shell: bash
+        env:
+          BASE_RELEASE_SHA: ${{ needs.plan-native-ios.outputs.base_sha }}
+          FULL_REGRESSION: ${{ needs.plan-native-ios.outputs.full }}
+        run: bash native-ios/scripts/native-release-domain-checks.sh "$BASE_RELEASE_SHA" "$GITHUB_SHA" "$FULL_REGRESSION"
 
       - name: Test native keypad geometry
-        if: steps.simulator_scope.outputs.contracts == 'true'
+        if: needs.plan-native-ios.outputs.contracts == 'true'
         run: |
           node native-ios/Tests/speed-feedback-contracts.cjs
           node native-ios/Tests/document-form-contracts.cjs
@@ -291,7 +118,7 @@ jobs:
           "$RUNNER_TEMP/history-model-tests"
 
       - name: Resolve native test simulator
-        if: steps.simulator_scope.outputs.run == 'true'
+        if: needs.plan-native-ios.outputs.run == 'true'
         shell: bash
         run: |
           SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(d["udid"] for runtime,devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for d in devices if "iPad" in d["name"]))')
@@ -299,7 +126,7 @@ jobs:
 
       - name: Compute tab bar baseline proof key
         id: baseline_key
-        if: steps.simulator_scope.outputs.navigation == 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true'
         shell: bash
         run: |
           BASELINE_COMMIT=$(git rev-parse 'native-v10.5.4^{commit}')
@@ -321,7 +148,7 @@ jobs:
 
       - name: Restore tab bar baseline proof
         id: baseline_cache
-        if: steps.simulator_scope.outputs.navigation == 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true'
         uses: actions/cache/restore@v4
         with:
           path: build/native-tabbar-baseline-proof
@@ -329,7 +156,7 @@ jobs:
 
       - name: Verify tab bar baseline proof
         id: baseline_proof
-        if: steps.simulator_scope.outputs.navigation == 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true'
         shell: bash
         env:
           CACHE_HIT: ${{ steps.baseline_cache.outputs.cache-hit }}
@@ -361,88 +188,61 @@ jobs:
             echo 'No exact passing baseline proof; the baseline test will run after compilation.'
           fi
 
-      - name: Compile native App and focused tests
-        if: steps.simulator_scope.outputs.run == 'true'
+      - name: Compile question-bank test schemes
+        if: needs.plan-native-ios.outputs.question_bank == 'true'
         timeout-minutes: 15
         shell: bash
-        env:
-          RUN_QUESTION_BANK: ${{ steps.simulator_scope.outputs.question_bank }}
-          RUN_NAVIGATION: ${{ steps.simulator_scope.outputs.navigation }}
-          RUN_SHENLUN: ${{ steps.simulator_scope.outputs.shenlun }}
-          RUN_LIBRARY: ${{ steps.simulator_scope.outputs.library }}
         run: |
-          if [ "$RUN_QUESTION_BANK" = "true" ]; then
-            # Hosted test schemes stage their bundles under the app PlugIns directory;
-            # isolate DerivedData so a later scheme build cannot remove an earlier bundle.
-            mkdir -p build
-            if ! xcodebuild build-for-testing \
-                -project native-ios/KaogongReviewNative.xcodeproj \
-                -scheme QuestionBankImport \
-                -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-                -derivedDataPath build/QuestionBankImportDerivedData \
-                -parallel-testing-enabled NO \
-                CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic \
-                2>&1 | tee build/QuestionBankImportBuild.log; then
-                (grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/QuestionBankImportBuild.log | tail -n 40 || true) \
-                  | while IFS= read -r diagnostic; do printf '::error title=QuestionBankImport build diagnostic::%s\n' "$diagnostic"; done
-                exit 1
-            fi
-            if ! xcodebuild build-for-testing \
+          # Hosted test schemes stage their bundles under the app PlugIns directory;
+          # isolate DerivedData so a later scheme build cannot remove an earlier bundle.
+          mkdir -p build
+          if ! xcodebuild build-for-testing \
               -project native-ios/KaogongReviewNative.xcodeproj \
-              -scheme QuestionBankReaderInteraction \
+              -scheme QuestionBankImport \
               -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-              -derivedDataPath build/QuestionBankReaderInteractionDerivedData \
+              -derivedDataPath build/QuestionBankImportDerivedData \
               -parallel-testing-enabled NO \
               CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic \
-              2>&1 | tee build/QuestionBankReaderInteractionBuild.log; then
-              (grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/QuestionBankReaderInteractionBuild.log | tail -n 40 || true) \
-                | while IFS= read -r diagnostic; do printf '::error title=QuestionBankReaderInteraction build diagnostic::%s\n' "$diagnostic"; done
+              2>&1 | tee build/QuestionBankImportBuild.log; then
+              (grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/QuestionBankImportBuild.log | tail -n 40 || true) \
+                | while IFS= read -r diagnostic; do printf '::error title=QuestionBankImport build diagnostic::%s\n' "$diagnostic"; done
               exit 1
-            fi
           fi
-          if [ "$RUN_NAVIGATION" = "true" ]; then
-            mkdir -p build
-            xcodebuild build-for-testing \
-              -project native-ios/KaogongReviewNative.xcodeproj \
-              -scheme KaogongReviewNative \
-              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-              -derivedDataPath build/NativeTestDerivedData \
-              -parallel-testing-enabled NO \
-              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic
-          fi
-          if [ "$RUN_SHENLUN" = "true" ]; then
-            mkdir -p build
-            xcodebuild build-for-testing \
-              -project native-ios/KaogongReviewNative.xcodeproj \
-              -scheme KaogongReviewNative \
-              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-              -derivedDataPath build/ShenlunTestDerivedData \
-              -parallel-testing-enabled NO \
-              -only-testing:SpeedAnimationTests/ShenlunPaperRepositoryTests \
-              -only-testing:SpeedAnimationTests/ShenlunWorkspacePaperLayoutTests \
-              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testPinchZoomKeepsAnnotationCanvasAlignedWithPaper \
-              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testAnswerAndReviewTabsSaveTheirOwnFields \
-              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic
-          fi
-          if [ "$RUN_LIBRARY" = "true" ]; then
-            mkdir -p build
-            xcodebuild build-for-testing \
-              -project native-ios/KaogongReviewNative.xcodeproj \
-              -scheme KaogongReviewNative \
-              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-              -derivedDataPath build/NativeTestDerivedData \
-              -parallel-testing-enabled NO \
-              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic
+          if ! xcodebuild build-for-testing \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme QuestionBankReaderInteraction \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/QuestionBankReaderInteractionDerivedData \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic \
+            2>&1 | tee build/QuestionBankReaderInteractionBuild.log; then
+            (grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/QuestionBankReaderInteractionBuild.log | tail -n 40 || true) \
+              | while IFS= read -r diagnostic; do printf '::error title=QuestionBankReaderInteraction build diagnostic::%s\n' "$diagnostic"; done
+            exit 1
           fi
 
+      - name: Compile native App and focused tests
+        if: needs.plan-native-ios.outputs.run == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          mkdir -p build
+          xcodebuild build-for-testing \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NativeTestDerivedData \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic
+
       - name: Measure released tab bar geometry after compilation
-        if: steps.simulator_scope.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
         timeout-minutes: 25
         shell: bash
         run: bash native-ios/scripts/run-tabbar-baseline.sh
 
       - name: Record passing tab bar baseline proof
-        if: steps.simulator_scope.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
         shell: bash
         run: |
           mkdir -p build/native-tabbar-baseline-proof
@@ -466,124 +266,131 @@ jobs:
           PY
 
       - name: Save passing tab bar baseline proof
-        if: steps.simulator_scope.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true' && steps.baseline_proof.outputs.valid != 'true'
         uses: actions/cache/save@v4
         with:
           path: build/native-tabbar-baseline-proof
           key: native-tabbar-baseline-${{ steps.baseline_key.outputs.digest }}
 
       - name: Run selected simulator tests
-        if: steps.simulator_scope.outputs.run == 'true'
-        # Inline-note UI cases launch the full library detail flow; the prior
-        # validation run measured one case at roughly 234 seconds before the
-        # remaining cases could start, so keep the focused batch within a
-        # bounded but realistic window.
+        if: needs.plan-native-ios.outputs.run == 'true'
         timeout-minutes: 20
         shell: bash
         env:
-          RUN_QUESTION_BANK: ${{ steps.simulator_scope.outputs.question_bank }}
-          RUN_SHENLUN: ${{ steps.simulator_scope.outputs.shenlun }}
-          RUN_LIBRARY: ${{ steps.simulator_scope.outputs.library }}
+          RUN_SHENLUN: ${{ needs.plan-native-ios.outputs.shenlun }}
+          RUN_LIBRARY: ${{ needs.plan-native-ios.outputs.library }}
+          FULL_REGRESSION: ${{ needs.plan-native-ios.outputs.full }}
         run: |
           xcrun simctl boot "$SIMULATOR_ID" || true
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
-          TEST_SCHEME=KaogongReviewNative
-          RESULT_PATH=build/SpeedInteraction.xcresult
-          DERIVED_DATA_PATH=build/NativeTestDerivedData
-          if [ "$RUN_LIBRARY" = "true" ]; then
-            TEST_ARGS=(
-              -only-testing:SpeedAnimationTests/LibraryDoodleExitSessionTests
-              -only-testing:SpeedAnimationTests/LibraryErrorEditAndNoteTests
-              -only-testing:SpeedAnimationTests/JudgmentReasoningModuleTests
-              -only-testing:SpeedAnimationTests/LibraryTagDisplayPreferencesTests
-              -only-testing:SpeedAnimationTests/ExamReviewNoteTests
-            )
-          elif [ "$RUN_QUESTION_BANK" = "true" ]; then
-            TEST_SCHEME=QuestionBankImport
-            RESULT_PATH=build/QuestionBankImport.xcresult
-            DERIVED_DATA_PATH=build/QuestionBankImportDerivedData
-            TEST_ARGS=(
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDidPickThenDismissKeepsSelectionAndStartsOnce
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDismissThenDidPickAcceptsLateCallback
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDuplicateCallbackIsIgnoredWithoutResettingPreparation
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerExplicitCancellationRejectsLateSelection
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerInvalidResultsAreDistinctAndAllowReselection
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testAssetPathResolverRejectsTraversalAndSymlinkEscape
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testReadingSequenceGroupsSharedMaterialsOnceAndKeepsQuestionOrder
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankReaderLayoutModesAndOptionDisplay
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexUsesExplicitLabelsAndKeepsUnknownsVisible
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexMatchesNumberedValidationSampleModuleCounts
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankMetadataUpdatePreservesUnknownPayloadAndUpdatesIndexedFields
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankMissingAnswerUpdatePreservesQuestionAndRejectsOverwrite
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testCanonicalJSONV1ProvenanceImportsAndPersistsWithoutChangingQuestions
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testCanonicalJSONV1RejectsIncompleteSourceAndPageMappings
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPaperDeletionLeavesOtherPaperAssetsAndReviewNotesUntouched
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPaperDeletionRefusesBatchReferencedPaperWithoutChangingBatchOrPaper
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHorizontalSwipeRequiresHorizontalIntentAndMinimumDistance
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPageTransitionMovesInDirectionOfNavigation
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankQuestionHeadingHidesInternalClassificationAndKeepsMeaningfulLabels
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testMultiBlankOptionTextAcceptsCanonicalAndRecognizedLegacySeparators
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testMultiBlankOptionTextRejectsGuessedOrMalformedBoundaries
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSourceDisplayKeepsOnlyCleanFileName
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankReferenceAccuracyIsOptionalAndAcceptsLegacyPercentText
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testBatchQuestionMergePreservesLocalReferenceAccuracy
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexStoreRebuildsOnlyForRecordRevisionChanges
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOrganizationDefaultsToCurrentPaperOrderAndResetsAfterManualReorder
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOverviewKeepsReaderIDOrderAndShowsModuleTitleOnlyAtModuleStart
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testOverviewAnswerStatusOnlyMarksConfirmedSelections
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testImportPreviewRequiresManualWordGroupsBeforeCorrectingGluedOptions
-              -only-testing:QuestionBankImportTests/LibraryDraftStoreTests/testWordCardPreviewKeepsParagraphsBreaksAndActualNewlines
-              -only-testing:QuestionBankImportTests/LibraryDraftStoreTests/testWordComparisonTermsPersistByCategoryAndScopeWithoutTitle
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPresentationSwitchPreservesCurrentQuestionAndReadingMode
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSingleQuestionNavigationStopsAtModuleBoundaries
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPresentationModeSelectsOnlyTheCurrentVisibleQuestion
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOverviewSelectionUsesSingleModeAndKeepsSplitMaterialSafe
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSelectedOptionsPersistByStableQuestionID
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankRevealedAnswersPersistByStableQuestionID
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodleToolbarTargetFollowsVisibleQuestionAndMaterial
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodleMemoryCacheIsBoundedAndInvalidated
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPencilDrawingControllerReusesOnlyMatchingDecodedDrawingAndReloadsOnPresentation
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodlesRoundTripThroughGenericKeyValueBackup
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionNumberFilterTargetsOwningModuleAndQuestion
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testTypeMappingUsesExistingSpecializedLibraryBranchesAndPreservesUnknownLabels
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testSourceRowsStripRecallEditionAndPDFWithoutShowingAuditMetadata
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testQuestionAnalysisWritesBackToQuestionPayloadAndOnlySyncsExplicitLinkedError
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testMissingExplicitErrorLinkDoesNotCreateStoredRecordOrChangeQuestion
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testMultiBlankQuestionEditRejectsConcatenatedOptionUntilItsBoundaryIsExplicit
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testReferenceAccuracyWritesAndClearsWithoutAcceptingOutOfRangeValues
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testQuestionBankErrorRecordIdentityIsStableAndSeparatesCategories
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testOneTapErrorBookAddPreservesQuestionAssetsAndIsIdempotent
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testSavingNoteDoesNotRejectOrRewriteLegacyConcatenatedMultiBlankOptions
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testRichQuestionNoteSurvivesClosingAndReopeningTheSwiftDataStore
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testRichTextDisplayRendersFormattedTextAndSafelyFallsBackForOversizedMarkup
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testEditingAnExplicitlyLinkedErrorWritesBackToTheTrueQuestionInOneSave
-              -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testStaleQuestionBankLinkDoesNotBlockEditingOrDeletingWrongQuestion
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testSingleJSONPickerCallbackReachesPreviewAndConfirmedCommit
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testShenlunAdaptationBacksUpExactPayloadAndWritesOnce
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testInvalidShenlunAdaptationLeavesPayloadAndBackupUntouched
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testJSONV1PreservesVerifiedQuestionsAndPersistsWithoutBase64Payloads
-              -only-testing:QuestionBankImportTests/QuestionBankImportTests/testValidationPackageImportsAtomicallyAndPersistsAcrossContainerReopen
-            )
-          elif [ "$RUN_SHENLUN" = "true" ]; then
-            RESULT_PATH=build/ShenlunWorkspace.xcresult
-            DERIVED_DATA_PATH=build/ShenlunTestDerivedData
-            TEST_ARGS=(
-              -only-testing:SpeedAnimationTests/ShenlunPaperRepositoryTests
-              -only-testing:SpeedAnimationTests/ShenlunWorkspacePaperLayoutTests
-            )
+
+          TEST_ARGS=()
+          if [ "$FULL_REGRESSION" = "true" ]; then
+            TEST_ARGS=(-only-testing:SpeedAnimationTests)
           else
-            TEST_ARGS=(
-              -only-testing:SpeedInteractionUITests/SpeedInteractionUITests/testBlankStartAreaAndSingleDispatchForKeys
-              -only-testing:SpeedInteractionUITests/SpeedInteractionUITests/testNavigationEdgeAndPageOwnedTabBar
-              -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor
-              -only-testing:SpeedAnimationTests
-            )
+            if [ "$RUN_LIBRARY" = "true" ]; then
+              TEST_ARGS+=(
+                -only-testing:SpeedAnimationTests/LibraryDoodleExitSessionTests
+                -only-testing:SpeedAnimationTests/LibraryErrorEditAndNoteTests
+                -only-testing:SpeedAnimationTests/JudgmentReasoningModuleTests
+                -only-testing:SpeedAnimationTests/LibraryTagDisplayPreferencesTests
+                -only-testing:SpeedAnimationTests/ExamReviewNoteTests
+              )
+            fi
+            if [ "$RUN_SHENLUN" = "true" ]; then
+              TEST_ARGS+=(
+                -only-testing:SpeedAnimationTests/ShenlunPaperRepositoryTests
+                -only-testing:SpeedAnimationTests/ShenlunWorkspacePaperLayoutTests
+              )
+            fi
           fi
+          RESULT_PATH=build/NativeModelTests.xcresult
           if ! xcodebuild test-without-building \
             -project native-ios/KaogongReviewNative.xcodeproj \
-            -scheme "$TEST_SCHEME" \
+            -scheme KaogongReviewNative \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -derivedDataPath build/NativeTestDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            "${TEST_ARGS[@]}" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Run question-bank model tests
+        if: needs.plan-native-ios.outputs.question_bank == 'true'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          TEST_ARGS=(
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDidPickThenDismissKeepsSelectionAndStartsOnce
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDismissThenDidPickAcceptsLateCallback
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerDuplicateCallbackIsIgnoredWithoutResettingPreparation
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerExplicitCancellationRejectsLateSelection
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPickerInvalidResultsAreDistinctAndAllowReselection
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testAssetPathResolverRejectsTraversalAndSymlinkEscape
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testReadingSequenceGroupsSharedMaterialsOnceAndKeepsQuestionOrder
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankReaderLayoutModesAndOptionDisplay
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexUsesExplicitLabelsAndKeepsUnknownsVisible
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexMatchesNumberedValidationSampleModuleCounts
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankMetadataUpdatePreservesUnknownPayloadAndUpdatesIndexedFields
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankMissingAnswerUpdatePreservesQuestionAndRejectsOverwrite
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testCanonicalJSONV1ProvenanceImportsAndPersistsWithoutChangingQuestions
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testCanonicalJSONV1RejectsIncompleteSourceAndPageMappings
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPaperDeletionLeavesOtherPaperAssetsAndReviewNotesUntouched
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPaperDeletionRefusesBatchReferencedPaperWithoutChangingBatchOrPaper
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHorizontalSwipeRequiresHorizontalIntentAndMinimumDistance
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPageTransitionMovesInDirectionOfNavigation
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankQuestionHeadingHidesInternalClassificationAndKeepsMeaningfulLabels
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testMultiBlankOptionTextAcceptsCanonicalAndRecognizedLegacySeparators
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testMultiBlankOptionTextRejectsGuessedOrMalformedBoundaries
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSourceDisplayKeepsOnlyCleanFileName
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankReferenceAccuracyIsOptionalAndAcceptsLegacyPercentText
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testBatchQuestionMergePreservesLocalReferenceAccuracy
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankHomeIndexStoreRebuildsOnlyForRecordRevisionChanges
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOrganizationDefaultsToCurrentPaperOrderAndResetsAfterManualReorder
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOverviewKeepsReaderIDOrderAndShowsModuleTitleOnlyAtModuleStart
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testOverviewAnswerStatusOnlyMarksConfirmedSelections
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testImportPreviewRequiresManualWordGroupsBeforeCorrectingGluedOptions
+            -only-testing:QuestionBankImportTests/LibraryDraftStoreTests/testWordCardPreviewKeepsParagraphsBreaksAndActualNewlines
+            -only-testing:QuestionBankImportTests/LibraryDraftStoreTests/testWordComparisonTermsPersistByCategoryAndScopeWithoutTitle
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPresentationSwitchPreservesCurrentQuestionAndReadingMode
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSingleQuestionNavigationStopsAtModuleBoundaries
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankPresentationModeSelectsOnlyTheCurrentVisibleQuestion
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankOverviewSelectionUsesSingleModeAndKeepsSplitMaterialSafe
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankSelectedOptionsPersistByStableQuestionID
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankRevealedAnswersPersistByStableQuestionID
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodleToolbarTargetFollowsVisibleQuestionAndMaterial
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodleMemoryCacheIsBoundedAndInvalidated
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testPencilDrawingControllerReusesOnlyMatchingDecodedDrawingAndReloadsOnPresentation
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionBankDoodlesRoundTripThroughGenericKeyValueBackup
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testQuestionNumberFilterTargetsOwningModuleAndQuestion
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testTypeMappingUsesExistingSpecializedLibraryBranchesAndPreservesUnknownLabels
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testSourceRowsStripRecallEditionAndPDFWithoutShowingAuditMetadata
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testQuestionAnalysisWritesBackToQuestionPayloadAndOnlySyncsExplicitLinkedError
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testMissingExplicitErrorLinkDoesNotCreateStoredRecordOrChangeQuestion
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testMultiBlankQuestionEditRejectsConcatenatedOptionUntilItsBoundaryIsExplicit
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testReferenceAccuracyWritesAndClearsWithoutAcceptingOutOfRangeValues
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testQuestionBankErrorRecordIdentityIsStableAndSeparatesCategories
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testOneTapErrorBookAddPreservesQuestionAssetsAndIsIdempotent
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testSavingNoteDoesNotRejectOrRewriteLegacyConcatenatedMultiBlankOptions
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testRichQuestionNoteSurvivesClosingAndReopeningTheSwiftDataStore
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testRichTextDisplayRendersFormattedTextAndSafelyFallsBackForOversizedMarkup
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testEditingAnExplicitlyLinkedErrorWritesBackToTheTrueQuestionInOneSave
+            -only-testing:QuestionBankImportTests/QuestionBankAnalysisAdapterTests/testStaleQuestionBankLinkDoesNotBlockEditingOrDeletingWrongQuestion
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testSingleJSONPickerCallbackReachesPreviewAndConfirmedCommit
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testShenlunAdaptationBacksUpExactPayloadAndWritesOnce
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testInvalidShenlunAdaptationLeavesPayloadAndBackupUntouched
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testJSONV1PreservesVerifiedQuestionsAndPersistsWithoutBase64Payloads
+            -only-testing:QuestionBankImportTests/QuestionBankImportTests/testValidationPackageImportsAtomicallyAndPersistsAcrossContainerReopen
+          )
+          RESULT_PATH=build/QuestionBankImport.xcresult
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme QuestionBankImport \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/QuestionBankImportDerivedData \
             -parallel-testing-enabled NO \
             -resultBundlePath "$RESULT_PATH" \
             "${TEST_ARGS[@]}" \
@@ -593,7 +400,7 @@ jobs:
           fi
 
       - name: Test focused library editor interaction
-        if: steps.simulator_scope.outputs.library == 'true'
+        if: needs.plan-native-ios.outputs.library_ui == 'true'
         timeout-minutes: 15
         shell: bash
         run: |
@@ -616,7 +423,7 @@ jobs:
           fi
 
       - name: Test question-bank reader interactions
-        if: steps.simulator_scope.outputs.question_bank == 'true'
+        if: needs.plan-native-ios.outputs.question_bank == 'true'
         timeout-minutes: 30
         shell: bash
         run: |
@@ -637,7 +444,7 @@ jobs:
           fi
 
       - name: Test Shenlun reader interactions
-        if: steps.simulator_scope.outputs.shenlun == 'true'
+        if: needs.plan-native-ios.outputs.shenlun == 'true'
         # The latest run completed all four cases in sequence, including a
         # 475 s answer-edit interaction, but xcodebuild hit this step's 20 min
         # cap before returning. Allow 25 min for runner teardown while keeping
@@ -655,7 +462,7 @@ jobs:
             -project native-ios/KaogongReviewNative.xcodeproj \
             -scheme KaogongReviewNative \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -derivedDataPath build/ShenlunTestDerivedData \
+            -derivedDataPath build/NativeTestDerivedData \
             -parallel-testing-enabled NO \
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testPinchZoomKeepsAnnotationCanvasAlignedWithPaper \
@@ -668,7 +475,7 @@ jobs:
           fi
 
       - name: Export doodle overlay simulator screenshot
-        if: steps.simulator_scope.outputs.question_bank == 'true'
+        if: needs.plan-native-ios.outputs.question_bank == 'true'
         shell: bash
         run: |
           RESULT_PATH=build/QuestionBankReaderInteraction.xcresult
@@ -681,16 +488,17 @@ jobs:
           fi
 
       - name: Upload doodle overlay simulator screenshot
-        if: steps.simulator_scope.outputs.question_bank == 'true'
+        if: needs.plan-native-ios.outputs.question_bank == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: question-bank-doodle-overlay-screenshot
           path: build/QuestionBankReaderDoodleScreenshot
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
 
       - name: Measure primary tab bar geometry and preserve hidden secondary pages
-        if: steps.simulator_scope.outputs.navigation == 'true'
+        if: needs.plan-native-ios.outputs.navigation == 'true'
         timeout-minutes: 10
         shell: bash
         run: |
@@ -713,7 +521,7 @@ jobs:
           fi
 
       - name: Save failed simulator test diagnostics
-        if: failure() && steps.simulator_scope.outputs.run == 'true'
+        if: failure() && needs.plan-native-ios.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: native-focused-test-diagnostics
@@ -722,6 +530,22 @@ jobs:
             build/*Build.log
           if-no-files-found: ignore
           retention-days: 7
+          overwrite: true
+
+  archive-native-ios:
+    needs: plan-native-ios
+    runs-on: macos-15-intel
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      ipa_name: ${{ steps.package.outputs.ipa_name }}
+    steps:
+      - name: Checkout native branch
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Prepare native iOS project
+        uses: ./.github/actions/prepare-native-ios
 
       - name: Archive native App
         shell: bash
@@ -794,6 +618,7 @@ jobs:
           path: build/native-dsym/
           if-no-files-found: error
           retention-days: 90
+          overwrite: true
 
       - name: Verify native App resources
         shell: bash
@@ -833,6 +658,7 @@ jobs:
           echo "Verified version ${APP_VERSION} (${APP_BUILD}), scene lifecycle, iPad-only window configuration, executable, Info.plist, Assets.car, and AppIcon metadata"
 
       - name: Package native unsigned IPA
+        id: package
         shell: bash
         run: |
           VERSION=$(awk '/MARKETING_VERSION:/ { gsub(/"/, "", $2); print $2; exit }' native-ios/project.yml)
@@ -841,18 +667,46 @@ jobs:
           cp -R build/native-ios/KaogongReviewNative.xcarchive/Products/Applications/KaogongReviewNative.app build/native-ipa/Payload/
           cd build/native-ipa
           zip -qry "$IPA_NAME" Payload
-          echo "NATIVE_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload native unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.ipa_name }}
+          path: build/native-ipa/${{ steps.package.outputs.ipa_name }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  publish-native-ios:
+    needs: [plan-native-ios, validate-native-ios, archive-native-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout native branch
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Retrieve the IPA from this workflow run
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.archive-native-ios.outputs.ipa_name }}
+          path: build/native-ipa
 
       - name: Publish native IPA to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          IPA_NAME: ${{ env.IPA_NAME }}
-          NATIVE_VERSION: ${{ env.NATIVE_VERSION }}
-          RUN_SHENLUN_TESTS: ${{ steps.simulator_scope.outputs.shenlun }}
-          RUN_SHENLUN_UI_TESTS: ${{ steps.simulator_scope.outputs.shenlun }}
+          IPA_NAME: ${{ needs.archive-native-ios.outputs.ipa_name }}
+          NATIVE_VERSION: ${{ needs.archive-native-ios.outputs.version }}
+          RUN_SHENLUN_TESTS: ${{ needs.plan-native-ios.outputs.shenlun }}
+          RUN_LIBRARY_UI_TESTS: ${{ needs.plan-native-ios.outputs.library_ui }}
         run: |
+          test -s "build/native-ipa/${IPA_NAME}"
           TAG="native-v${NATIVE_VERSION}"
           BUILD_NUMBER=$(awk '/CURRENT_PROJECT_VERSION:/ { gsub(/"/, "", $2); print $2; exit }' native-ios/project.yml)
           RELEASE_DATE=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
@@ -893,12 +747,17 @@ jobs:
           else
             SIMULATOR_TEST_LINE="- iPad simulator model tests: not run for this source change."
           fi
-          if [ "$RUN_SHENLUN_UI_TESTS" = "true" ]; then
-            UI_TEST_LINE="- iPad simulator interaction tests: paper pinch zoom, zoom control, doodle-to-paper geometry, and independent answer/review saves passed."
+          if [ "$RUN_SHENLUN_TESTS" = "true" ]; then
+            UI_TEST_LINE="- Shenlun simulator interaction tests: paper pinch zoom, drawing persistence, answer/review saves, and editing and deleting doubts passed."
             INTERACTION_LINE="- Physical iPad interaction remains to be confirmed, including Pencil input and split-window behavior. Simulator tests do not substitute for device acceptance."
           else
-            UI_TEST_LINE="- iPad simulator interaction tests: not run for this source change."
+            UI_TEST_LINE="- Shenlun simulator interaction tests: not run for this source change."
             INTERACTION_LINE="- Interactive acceptance remains to be confirmed on an iPad. See the implementation specifications for the relevant scenarios."
+          fi
+          if [ "$RUN_LIBRARY_UI_TESTS" = "true" ]; then
+            LIBRARY_UI_TEST_LINE="- Library simulator interaction: save-to-detail and inline note editing passed."
+          else
+            LIBRARY_UI_TEST_LINE="- Library simulator interaction: not selected for this source change."
           fi
           RECORD_PATH="docs/native-rewrite/deliveries/${NATIVE_VERSION}.md"
           mkdir -p "$(dirname "$RECORD_PATH")"
@@ -912,9 +771,10 @@ jobs:
           - IPA asset: [${IPA_NAME}](${DOWNLOAD_URL})
           - CI/package result: successful; this record is written only after the configured checks, iOS archive, resource/version checks, and IPA upload have succeeded.
           - Local source check: git diff --check passed before the release push. The Windows host has no local Xcode toolchain; the GitHub workflow supplies the iOS archive.
-          - Workflow checks: this workflow runs its fixed domain behavior check batch on every push; some checks cover areas outside this release's changes.
+          - Workflow checks: affected domain and simulator checks were selected from the previous released source. Archive and validation ran as separate jobs.
           ${SIMULATOR_TEST_LINE}
           ${UI_TEST_LINE}
+          ${LIBRARY_UI_TEST_LINE}
           ${INTERACTION_LINE}
 
           ## Implementation record
@@ -939,11 +799,3 @@ jobs:
             git commit -m "chore: record native ${NATIVE_VERSION} release [skip ci]"
             git push origin HEAD:codex/ios-native-rewrite
           fi
-
-      - name: Upload native unsigned IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.IPA_NAME }}
-          path: build/native-ipa/${{ env.IPA_NAME }}
-          if-no-files-found: error
-          retention-days: 14

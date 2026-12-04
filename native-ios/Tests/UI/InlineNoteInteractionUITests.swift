@@ -207,6 +207,10 @@ final class InlineNoteInteractionUITests: XCTestCase {
 
         let question = app.textViews["library-error-question"]
         XCTAssertTrue(question.waitForExistence(timeout: 30), "错题编辑题干未加载")
+        let sourcePicker = app.segmentedControls["library-error-source-segmented-control"]
+        let simulatedSource = sourcePicker.buttons["模拟题"]
+        XCTAssertTrue(simulatedSource.waitForExistence(timeout: 10), "错题来源选项未加载")
+        simulatedSource.tap()
         question.tap()
         question.typeText("模拟排查题干")
         let questionUpdated = XCTNSPredicateExpectation(
