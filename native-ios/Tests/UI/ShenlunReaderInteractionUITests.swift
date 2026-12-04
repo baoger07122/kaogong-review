@@ -222,6 +222,42 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         scoreSummary.tap()
         XCTAssertTrue(score.waitForExistence(timeout: 5))
         XCTAssertEqual(score.value as? String, "18")
+        app.buttons["保存成绩"].tap()
+
+        let editAnswer = app.buttons["shenlun-edit-completed-answer"].firstMatch
+        let answerEditor = app.textViews["shenlun-completed-answer-editor"].firstMatch
+        let cancelAnswer = app.buttons["shenlun-cancel-completed-answer"].firstMatch
+        let saveAnswer = app.buttons["shenlun-save-completed-answer"].firstMatch
+        XCTAssertTrue(editAnswer.waitForExistence(timeout: 10))
+        editAnswer.tap()
+        XCTAssertTrue(answerEditor.waitForExistence(timeout: 5))
+        XCTAssertEqual(answerEditor.value as? String, "Answer after zoom")
+        answerEditor.typeText(" discarded")
+        cancelAnswer.tap()
+        editAnswer.tap()
+        XCTAssertTrue(answerEditor.waitForExistence(timeout: 5))
+        XCTAssertEqual(answerEditor.value as? String, "Answer after zoom")
+        answerEditor.typeText(" revised")
+        let canSaveAnswer = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == YES AND enabled == YES AND hittable == YES"),
+            object: saveAnswer
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [canSaveAnswer], timeout: 10), .completed)
+        saveAnswer.tap()
+        XCTAssertTrue(editAnswer.waitForExistence(timeout: 10))
+
+        app.buttons["shenlun-review-section-history"].firstMatch.tap()
+        let firstAttempt = app.buttons.containing(.staticText, identifier: "第 1 次作答").firstMatch
+        XCTAssertTrue(firstAttempt.waitForExistence(timeout: 10))
+        firstAttempt.tap()
+        XCTAssertTrue(editAnswer.waitForExistence(timeout: 10))
+        editAnswer.tap()
+        XCTAssertTrue(answerEditor.waitForExistence(timeout: 5))
+        XCTAssertEqual(answerEditor.value as? String, "Answer after zoom revised")
+        cancelAnswer.tap()
+        scoreSummary.tap()
+        XCTAssertTrue(score.waitForExistence(timeout: 5))
+        XCTAssertEqual(score.value as? String, "18")
     }
 
     @MainActor

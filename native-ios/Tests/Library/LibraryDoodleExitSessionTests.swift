@@ -1,10 +1,65 @@
 import Foundation
 import Combine
+import SwiftData
 import XCTest
 @testable import KaogongReviewNative
 
 @MainActor
 final class LibraryDoodleExitSessionTests: XCTestCase {
+    func testOrdinaryAndSplitDoodleWritesHandOffTheExactCurrentDetail() async throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: StoredRecord.self, configurations: [configuration])
+        let context = container.mainContext
+        let cache = LibraryErrorDetailWarmCache.preparedDoodleWrite
+        cache.reset()
+        defer { cache.reset() }
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "question": "错题正文",
+            "status": "未掌握",
+            "knowledgePoints": ["平移"]
+        ], options: [.sortedKeys])
+        let record = StoredRecord(collection: "errors", recordID: "doodle-handoff", payload: payload)
+        context.insert(record)
+        try context.save()
+
+        var previous = LibraryDetailPayloadKey(record: record)
+        var handoffs = 0
+        let observer: LibraryDoodlePersistence.CommitObserver = { oldKey, newKey, _ in
+            XCTAssertEqual(oldKey, previous)
+            XCTAssertEqual(newKey, LibraryDetailPayloadKey(record: record))
+            let prepared = cache.prepared(for: record)
+            XCTAssertEqual(prepared?.key, newKey)
+            XCTAssertEqual(prepared?.object["status"] as? String, "未掌握")
+            XCTAssertEqual(prepared?.object["knowledgePoints"] as? [String], ["平移"])
+            previous = newKey
+            handoffs += 1
+        }
+
+        let ordinaryError = await LibraryDoodlePersistence.save(
+            record: record, context: context, drawingData: "stroke", legacyPreviewCleared: false,
+            savesPreviewTogether: true, onCommitted: observer
+        )
+        XCTAssertNil(ordinaryError)
+        let key = LibraryDoodleSession.splitDrawingStorageKey(pane: .question, layout: .vertical)
+        let splitError = await LibraryDoodlePersistence.saveSplitDrawings(
+            record: record, context: context, drawingValues: [key: "split stroke"], onCommitted: observer
+        )
+        XCTAssertNil(splitError)
+        XCTAssertEqual(handoffs, 2)
+        var updated = try XCTUnwrap(record.jsonObject)
+        XCTAssertEqual(updated["pencilKitData"] as? String, "stroke")
+        let splitDrawings = updated["splitDoodleDrawings"] as? [String: [String: String]]
+        XCTAssertEqual(splitDrawings?["vertical"]?["question"], "split stroke")
+
+        // A same-size metadata edit must invalidate the cached snapshot even if the timestamp has not changed.
+        updated["status"] = "已掌握"
+        let editedPayload = try JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys])
+        XCTAssertEqual(editedPayload.count, record.payload.count)
+        record.replacePayload(editedPayload)
+        XCTAssertEqual(LibraryDetailPayloadKey(record: record), previous)
+        XCTAssertNil(cache.prepared(for: record))
+    }
+
     func testSplitToolSwitchPublishesOneChangePerCanvasAndSkipsRepeatedSelection() throws {
         let suite = "test.doodle-tools.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

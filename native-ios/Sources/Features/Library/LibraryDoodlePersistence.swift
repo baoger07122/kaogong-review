@@ -10,7 +10,7 @@ private struct LibraryDoodlePreparedWrite: Sendable {
 
 @MainActor
 enum LibraryDoodlePersistence {
-    typealias CommitObserver = @MainActor (LibraryDetailPayloadKey, LibraryDecodedJSONPayload) -> Void
+    typealias CommitObserver = @MainActor (LibraryDetailPayloadKey, LibraryDetailPayloadKey, LibraryDecodedJSONPayload) -> Void
 
     nonisolated static let flashcardDrawingsKey = "flashcardDoodleDrawings"
 
@@ -140,6 +140,15 @@ enum LibraryDoodlePersistence {
         let previousKey = LibraryDetailPayloadKey(record: record)
         let previousIndex = record.indexPayload
         let previousVersion = record.updatedAt
+        let nextKey = LibraryDetailPayloadKey(
+            recordID: record.compoundID, updatedAt: updatedAt, payloadCount: write.payload.count
+        )
+        // SwiftData can invalidate the reader as soon as the payload changes.
+        if record.collection == "errors", onCommitted != nil {
+            LibraryErrorDetailWarmCache.preparedDoodleWrite.rememberDoodleWrite(
+                key: nextKey, payload: write.payload, decoded: decoded
+            )
+        }
         record.replacePayload(write.payload, indexPayload: write.indexPayload)
         record.updatedAt = updatedAt
         do {
@@ -151,7 +160,7 @@ enum LibraryDoodlePersistence {
             record.updatedAt = previousVersion
             throw error
         }
-        onCommitted?(previousKey, decoded)
+        onCommitted?(previousKey, nextKey, decoded)
         return true
     }
 

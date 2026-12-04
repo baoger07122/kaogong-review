@@ -18,6 +18,11 @@ private struct HomeDailyTodoEditorDraft {
 }
 
 struct HomeView: View {
+    private struct ErrorStatsRefreshKey: Equatable {
+        let weekStart: Date
+        let restoreGeneration: Int
+    }
+
     private enum DailyDeleteTarget: Identifiable {
         case rule(HomeDailyTodoRule)
 
@@ -43,6 +48,7 @@ struct HomeView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.rootTabSelection) private var rootTabSelection
     @Environment(\.scenePhase) private var scenePhase
     @Query(filter: #Predicate<StoredRecord> { record in
         record.collection == "todos"
@@ -71,14 +77,13 @@ struct HomeView: View {
     @State private var stickyPinnedDraft = false
     @State private var stickyFormatSelection = ""
     @State private var errorStats: HomeErrorStats?
-    @State private var didRequestErrorStats = false
     @State private var saveErrorMessage: String?
     @State private var dailyDeleteTarget: DailyDeleteTarget?
     @State private var dailyTodoNoteTarget: DailyTodoNoteTarget?
     @State private var dailyRuleSortMode: EditMode = .inactive
     @State private var showsCompletedTodos = false
-    @State private var wordReviewDay = Calendar.current.startOfDay(for: .now)
-    @State private var wordReviewRestoreGeneration = 0
+    @State private var homeDay = Calendar.current.startOfDay(for: .now)
+    @State private var backupRestoreGeneration = 0
     @State private var wordReviewBadge: WordReviewHomeBadgeSnapshot?
     @AppStorage("native.home.todoTimersRemoved.11.17.3") private var didStopLegacyTodoTimers = false
 
@@ -97,8 +102,8 @@ struct HomeView: View {
         }
         return WordReviewHomeBadgeKey(
             revision: hasher.finalize(),
-            reviewDay: wordReviewDay,
-            restoreGeneration: wordReviewRestoreGeneration
+            reviewDay: homeDay,
+            restoreGeneration: backupRestoreGeneration
         )
     }
 
@@ -109,17 +114,18 @@ struct HomeView: View {
 
     var body: some View {
         let visibleTodos = todayTodos
-        let completedCount = visibleTodos.filter(\.isCompleted).count
         let eligibleTodos = visibleTodos.filter { !$0.isSkipped }
+        let completedCount = eligibleTodos.filter(\.isCompleted).count
+        let pendingCount = eligibleTodos.count - completedCount
         let progress = eligibleTodos.isEmpty
             ? 0
-            : Double(eligibleTodos.filter(\.isCompleted).count) / Double(eligibleTodos.count)
+            : Double(completedCount) / Double(eligibleTodos.count)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
-                hero(completedTodayCount: completedCount, completionProgress: progress)
+                hero(pendingCount: pendingCount, completedCount: completedCount, completionProgress: progress)
                 featureGrid
-                todoSection(todos: visibleTodos, completionProgress: progress)
+                todoSection(todos: visibleTodos, pendingCount: pendingCount, completionProgress: progress)
                 stickySection
             }
             .padding(.horizontal, 20)
@@ -129,14 +135,15 @@ struct HomeView: View {
         .background(Color.white)
         .stableRootNavigationBar()
         .onAppear { NativePerformanceLog.event("home onAppear") }
-        .task {
-            await loadErrorStatsIfNeeded()
-            stopLegacyTodoTimersIfNeeded()
+        .task { stopLegacyTodoTimersIfNeeded() }
+        .task(id: errorStatsRefreshKey) {
+            if let key = errorStatsRefreshKey { await refreshErrorStats(for: key) }
         }
         .task(id: scenePhase) { await maintainDailyTodoInstancesWhileActive() }
         .task(id: wordReviewBadgeKey) { await prepareWordReviewBadge(for: wordReviewBadgeKey) }
         .onReceive(NotificationCenter.default.publisher(for: .legacyBackupRestoreDidComplete)) { _ in
-            wordReviewRestoreGeneration &+= 1
+            errorStats = nil
+            backupRestoreGeneration &+= 1
         }
         .navigationDestination(for: AppRoute.self) { route in
             HomeShortcutView(route: route)
@@ -185,9 +192,9 @@ struct HomeView: View {
         }
     }
 
-    private func hero(completedTodayCount: Int, completionProgress: Double) -> some View {
+    private func hero(pendingCount: Int, completedCount: Int, completionProgress: Double) -> some View {
         HStack(spacing: 0) {
-            heroProgress(completedTodayCount: completedTodayCount, completionProgress: completionProgress)
+            heroProgress(pendingCount: pendingCount, completedCount: completedCount, completionProgress: completionProgress)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Rectangle()
                 .fill(Color.primary.opacity(0.12))
@@ -212,16 +219,27 @@ struct HomeView: View {
         }
     }
 
-    private func heroProgress(completedTodayCount: Int, completionProgress: Double) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private func heroProgress(pendingCount: Int, completedCount: Int, completionProgress: Double) -> some View {
+        let stats = errorStats ?? HomeErrorStatsRepository.cached(from: records)
+        let unmasteredCount = stats.map { String($0.unmastered) } ?? "—"
+        let weekNewCount = errorStats.flatMap { stats in
+            stats.weekStart == errorStatsWeekStart ? String(stats.weekNew) : nil
+        } ?? "—"
+        return VStack(alignment: .leading, spacing: 9) {
             Text("今日待办").font(.system(size: 14, weight: .semibold)).foregroundStyle(AppTheme.accent)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("\(completedTodayCount)")
+                Text("\(pendingCount)")
                     .font(.system(size: 46, weight: .semibold, design: .rounded))
-                Text("项已完成").font(.system(size: 14)).foregroundStyle(.secondary)
+                Text("项待完成").font(.system(size: 14)).foregroundStyle(.secondary)
             }
-            ProgressView(value: completionProgress).tint(AppTheme.accent).scaleEffect(x: 1, y: 1.35)
-            Text("还有 \(unmasteredErrorCount) 道错题待掌握 · 本周新增 \(weekNewErrorCount) 道")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(pendingCount) 项待完成")
+            ProgressView(value: completionProgress)
+                .tint(AppTheme.accent)
+                .scaleEffect(x: 1, y: 1.35)
+                .accessibilityLabel("今日待办进度")
+                .accessibilityValue("已完成 \(completedCount) 项，共 \(pendingCount + completedCount) 项")
+            Text("还有 \(unmasteredCount) 道错题待掌握 · 本周新增 \(weekNewCount) 道")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -316,7 +334,7 @@ struct HomeView: View {
         }
     }
 
-    private func todoSection(todos visibleTodos: [HomeTodo], completionProgress: Double) -> some View {
+    private func todoSection(todos visibleTodos: [HomeTodo], pendingCount: Int, completionProgress: Double) -> some View {
         let unfinishedTodos = visibleTodos.filter { !$0.isCompleted }
         let completedTodos = visibleTodos.filter(\.isCompleted)
         return VStack(alignment: .leading, spacing: 9) {
@@ -324,7 +342,7 @@ struct HomeView: View {
                 Label("今日待办", systemImage: "checkmark.square")
                     .font(AppTheme.sectionTitleFont)
                     .foregroundStyle(.primary)
-                Text("\(visibleTodos.filter { !$0.isCompleted && !$0.isSkipped }.count)")
+                Text("\(pendingCount)")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.accent)
                     .padding(.horizontal, 8)
@@ -667,24 +685,23 @@ struct HomeView: View {
         StickyTagRepository.tags(subject: "", module: "", records: records)
     }
 
-    private var unmasteredErrorCount: Int {
-        (errorStats ?? HomeErrorStatsRepository.cached(from: records) ?? .empty).unmastered
+    private var errorStatsWeekStart: Date {
+        HomeErrorStatsRepository.startOfWeek(for: homeDay)
     }
-    private var weekNewErrorCount: Int {
-        (errorStats ?? HomeErrorStatsRepository.cached(from: records) ?? .empty).weekNew
+
+    private var errorStatsRefreshKey: ErrorStatsRefreshKey? {
+        guard rootTabSelection.wrappedValue == .home, scenePhase == .active else { return nil }
+        return ErrorStatsRefreshKey(weekStart: errorStatsWeekStart, restoreGeneration: backupRestoreGeneration)
     }
 
     @MainActor
-    private func loadErrorStatsIfNeeded() async {
-        guard !didRequestErrorStats else { return }
-        didRequestErrorStats = true
+    private func refreshErrorStats(for key: ErrorStatsRefreshKey) async {
+        guard !Task.isCancelled, key == errorStatsRefreshKey else { return }
+        errorStats = nil
         let started = ProcessInfo.processInfo.systemUptime
-        if let cached = HomeErrorStatsRepository.cached(from: records) {
-            errorStats = cached
-            NativePerformanceLog.mark("home stats cache", since: started)
-            return
-        }
-        errorStats = try? await HomeErrorStatsRepository.rebuild(in: modelContext.container)
+        let stats = try? await HomeErrorStatsRepository.rebuild(in: modelContext.container)
+        guard !Task.isCancelled, key == errorStatsRefreshKey else { return }
+        errorStats = stats
         NativePerformanceLog.mark("home stats background rebuild", since: started)
     }
     private var greeting: String {
@@ -938,7 +955,7 @@ struct HomeView: View {
     @MainActor
     private func maintainDailyTodoInstancesWhileActive() async {
         guard scenePhase == .active else { return }
-        refreshWordReviewDay()
+        refreshHomeDay()
         refreshDailyTodoInstances()
         while !Task.isCancelled {
             var calendar = Calendar.current
@@ -952,15 +969,15 @@ struct HomeView: View {
             let delay = max(1, nextMidnight.timeIntervalSince(now) + 1)
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, scenePhase == .active else { return }
-            refreshWordReviewDay()
+            refreshHomeDay()
             refreshDailyTodoInstances()
         }
     }
 
-    private func refreshWordReviewDay() {
+    private func refreshHomeDay() {
         let today = Calendar.current.startOfDay(for: .now)
-        guard wordReviewDay != today else { return }
-        wordReviewDay = today
+        guard homeDay != today else { return }
+        homeDay = today
     }
 
     private func prepareWordReviewBadge(for key: WordReviewHomeBadgeKey) async {

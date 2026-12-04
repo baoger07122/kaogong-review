@@ -24,9 +24,13 @@ struct LibraryDetailPayloadKey: Equatable {
     let payloadCount: Int
 
     init(record: StoredRecord) {
-        recordID = record.compoundID
-        updatedAt = record.updatedAt
-        payloadCount = record.payload.count
+        self.init(recordID: record.compoundID, updatedAt: record.updatedAt, payloadCount: record.payload.count)
+    }
+
+    init(recordID: String, updatedAt: Date?, payloadCount: Int) {
+        self.recordID = recordID
+        self.updatedAt = updatedAt
+        self.payloadCount = payloadCount
     }
 
     var decodeKey: LibraryPayloadDecodeKey {
@@ -40,15 +44,16 @@ struct LibraryPreparedErrorDetail {
     fileprivate let imageSourceIdentities: [String: LibraryDetailImageSourceIdentity]
 
     @MainActor
-    init(key: LibraryDetailPayloadKey, object: [String: Any]) {
+    init(key: LibraryDetailPayloadKey, object: [String: Any], prepareImages: Bool = true) {
         self.key = key
         self.object = object
-        imageSourceIdentities = LibraryRecordDetailView.makeImageSourceIdentities(for: object)
+        imageSourceIdentities = prepareImages ? LibraryRecordDetailView.makeImageSourceIdentities(for: object) : [:]
     }
 }
 
 final class LibraryErrorDetailWarmCache {
     @MainActor static let committedEdit = LibraryErrorDetailWarmCache()
+    @MainActor static let preparedDoodleWrite = LibraryErrorDetailWarmCache()
 
     private struct Entry {
         let payload: Data
@@ -62,6 +67,12 @@ final class LibraryErrorDetailWarmCache {
     func rememberCommittedEdit(_ record: StoredRecord, decoded: LibraryDecodedJSONPayload) {
         let detail = LibraryPreparedErrorDetail(key: LibraryDetailPayloadKey(record: record), object: decoded.object)
         entries = [Entry(payload: record.payload, detail: detail)]
+    }
+
+    @MainActor
+    func rememberDoodleWrite(key: LibraryDetailPayloadKey, payload: Data, decoded: LibraryDecodedJSONPayload) {
+        let detail = LibraryPreparedErrorDetail(key: key, object: decoded.object, prepareImages: false)
+        entries = [Entry(payload: payload, detail: detail)]
     }
 
     @MainActor
@@ -3020,9 +3031,7 @@ struct LibraryRecordDetailView: View {
         let isErrorDetail = kind == .errors
         let onCommitted: LibraryDoodlePersistence.CommitObserver?
         if isErrorDetail {
-            onCommitted = { previousKey, payload in
-                adoptCommittedDoodle(previousKey, payload)
-            }
+            onCommitted = adoptCommittedDoodle
         } else {
             onCommitted = nil
         }
@@ -3052,15 +3061,23 @@ struct LibraryRecordDetailView: View {
     private var justCommittedDetail: LibraryPreparedErrorDetail? {
         guard kind == .errors, let record,
               loadedPayloadKey != LibraryDetailPayloadKey(record: record) else { return nil }
-        return LibraryErrorDetailWarmCache.committedEdit.prepared(for: record)
+        return preparedDetailWrite(for: record)
     }
 
-    private func adoptCommittedDoodle(_ previousKey: LibraryDetailPayloadKey, _ payload: LibraryDecodedJSONPayload) {
-        guard loadedPayloadKey == previousKey,
-              let key = activePayloadKey,
-              key.recordID == previousKey.recordID else { return }
-        // Same-day ink saves update the editor's data without replacing the reading host.
-        if let previousDate = previousKey.updatedAt, let currentDate = key.updatedAt,
+    private func preparedDetailWrite(for record: StoredRecord) -> LibraryPreparedErrorDetail? {
+        LibraryErrorDetailWarmCache.preparedDoodleWrite.prepared(for: record)
+            ?? LibraryErrorDetailWarmCache.committedEdit.prepared(for: record)
+    }
+
+    private func adoptCommittedDoodle(
+        _ previousKey: LibraryDetailPayloadKey,
+        _ key: LibraryDetailPayloadKey,
+        _ payload: LibraryDecodedJSONPayload
+    ) {
+        guard key == activePayloadKey else { return }
+        let usesBaseSnapshot = loadedPayloadKey == previousKey
+        // Only reuse the reading host if the visible content is already based on this write.
+        if usesBaseSnapshot, let previousDate = previousKey.updatedAt, let currentDate = key.updatedAt,
            Calendar.current.isDate(previousDate, inSameDayAs: currentDate) {
             let readingKey = doodleReadingVersion.flatMap {
                 $0.committedKey == previousKey ? $0.readingKey : nil
@@ -3069,8 +3086,12 @@ struct LibraryRecordDetailView: View {
         } else {
             doodleReadingVersion = nil
         }
-        loadedPayloadObject = payload.object
-        loadedPayloadKey = key
+        if usesBaseSnapshot {
+            loadedPayloadObject = payload.object
+            loadedPayloadKey = key
+        } else {
+            refreshObject(payload.object)
+        }
         payloadLoadState = .loaded(key: key)
     }
 
@@ -3137,7 +3158,7 @@ struct LibraryRecordDetailView: View {
             payloadLoadState = .loaded(key: key)
             return
         }
-        if let committed = LibraryErrorDetailWarmCache.committedEdit.prepared(for: record), kind == .errors {
+        if kind == .errors, let committed = preparedDetailWrite(for: record) {
             payloadDecodeTask?.cancel()
             payloadDecodeTask = nil
             refreshObject(committed.object, preparedImageIdentities: committed.imageSourceIdentities)

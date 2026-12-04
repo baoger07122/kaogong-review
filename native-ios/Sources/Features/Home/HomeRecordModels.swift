@@ -54,46 +54,43 @@ struct HomeErrorStats: Codable, Equatable, Sendable {
     var total: Int
     var unmastered: Int
     var weekNew: Int
-
-    static let empty = HomeErrorStats(total: 0, unmastered: 0, weekNew: 0)
+    var weekStart: Date?
 }
 
 enum HomeErrorStatsRepository {
     static let recordID = "native.home.errorStats"
 
-    static func cached(from records: [StoredRecord]) -> HomeErrorStats? {
-        guard
-            let record = records.first(where: { $0.collection == "keyvalue" && $0.recordID == recordID }),
-            let value = record.jsonObject?["value"]
-        else { return nil }
-        guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value)
-        else { return nil }
-        return try? JSONDecoder().decode(HomeErrorStats.self, from: data)
+    private struct CachedStats: Codable {
+        let key: String
+        let value: HomeErrorStats
     }
 
-    static func rebuild(in container: ModelContainer) async throws -> HomeErrorStats {
-        try await Task.detached(priority: .utility) {
+    static func cached(from records: [StoredRecord]) -> HomeErrorStats? {
+        guard let record = records.first(where: { $0.collection == "keyvalue" && $0.recordID == recordID }) else {
+            return nil
+        }
+        return (try? JSONDecoder().decode(CachedStats.self, from: record.payload))?.value
+    }
+
+    static func rebuild(in container: ModelContainer, now: Date = .now) async throws -> HomeErrorStats {
+        let worker = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
             let context = ModelContext(container)
             context.autosaveEnabled = false
             let descriptor = FetchDescriptor<StoredRecord>(
                 predicate: #Predicate { $0.collection == "errors" }
             )
             let errors = try context.fetch(descriptor)
-            let stats = calculate(from: errors)
-            let value: [String: Any] = [
-                "total": stats.total,
-                "unmastered": stats.unmastered,
-                "weekNew": stats.weekNew
-            ]
-            let payload = try JSONSerialization.data(withJSONObject: [
-                "key": recordID,
-                "value": value
-            ], options: [.sortedKeys])
+            let stats = calculate(from: errors, now: now)
+            try Task.checkCancellation()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let payload = try encoder.encode(CachedStats(key: recordID, value: stats))
             let cachedDescriptor = FetchDescriptor<StoredRecord>(
                 predicate: #Predicate { $0.collection == "keyvalue" && $0.recordID == recordID }
             )
             if let existing = try context.fetch(cachedDescriptor).first {
+                guard existing.payload != payload else { return stats }
                 existing.replacePayload(payload)
                 existing.updatedAt = .now
             } else {
@@ -104,20 +101,54 @@ enum HomeErrorStatsRepository {
                     updatedAt: .now
                 ))
             }
-            try context.save()
+            try Task.checkCancellation()
+            do {
+                try context.save()
+            } catch {
+                NativePerformanceLog.event("home stats cache write failed")
+            }
             return stats
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
-    static func calculate(from records: [StoredRecord], now: Date = .now) -> HomeErrorStats {
-        let weekInterval = Calendar.current.dateInterval(of: .weekOfYear, for: now)
-        var unmastered = 0
-        var weekNew = 0
+    static func startOfWeek(for date: Date, calendar: Calendar = .current) -> Date {
+        var calendar = calendar
+        calendar.firstWeekday = 2
+        return calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
+    }
+
+    static func calculate(from records: [StoredRecord], now: Date = .now, calendar: Calendar = .current) -> HomeErrorStats {
+        let weekStart = startOfWeek(for: now, calendar: calendar)
+        var stats = HomeErrorStats(total: 0, unmastered: 0, weekNew: 0, weekStart: weekStart)
         for record in records where record.collection == "errors" {
-            if (record.jsonObject?["status"] as? String) != "已掌握" { unmastered += 1 }
-            if let createdAt = record.createdAt, weekInterval?.contains(createdAt) == true { weekNew += 1 }
+            stats.total += 1
+            let index = record.indexObject
+            var status = masteryStatus(in: index)
+            var createdAt = record.createdAt ?? HomeRecordRepository.date(index?["createdAt"])
+            // Older indexes may predate one of the fields; inspect the original only when necessary.
+            if record.indexPayload != nil, (status == nil || createdAt == nil) {
+                let original = record.jsonObject
+                status = status ?? masteryStatus(in: original)
+                createdAt = createdAt ?? HomeRecordRepository.date(original?["createdAt"])
+            }
+            if status != "已掌握" { stats.unmastered += 1 }
+            if let createdAt, createdAt >= weekStart, createdAt <= now { stats.weekNew += 1 }
         }
-        return HomeErrorStats(total: records.lazy.filter { $0.collection == "errors" }.count, unmastered: unmastered, weekNew: weekNew)
+        return stats
+    }
+
+    private static func masteryStatus(in object: [String: Any]?) -> String? {
+        for key in ["status", "masteryStatus"] {
+            if let value = (object?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 }
 
@@ -877,7 +908,7 @@ enum HomeRecordRepository {
         return "yanyu"
     }
 
-    private static func date(_ value: Any?) -> Date? {
+    fileprivate static func date(_ value: Any?) -> Date? {
         guard let value else { return nil }
         if let date = value as? Date { return date }
         if let number = value as? NSNumber { return dateFromMilliseconds(number) }

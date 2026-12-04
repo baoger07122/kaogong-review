@@ -5,6 +5,62 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testHomeWeeklyNewErrorsUseEntryDateAndLocalMonday() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let iso = ISO8601DateFormatter()
+        let now = try XCTUnwrap(iso.date(from: "2026-12-04T04:00:00Z"))
+        let monday = try XCTUnwrap(iso.date(from: "2026-11-29T16:00:00Z"))
+        let oldestIndex = try JSONSerialization.data(withJSONObject: ["title": "旧索引"])
+        let legacyCreatedAt = monday.timeIntervalSince1970 * 1_000
+        let legacyPayload = try JSONSerialization.data(withJSONObject: [
+            "createdAt": legacyCreatedAt, "masteryStatus": "已掌握"
+        ] as [String: Any])
+        let records = [
+            StoredRecord(collection: "errors", recordID: "legacy", payload: legacyPayload, precomputedIndexPayload: oldestIndex),
+            StoredRecord(collection: "errors", recordID: "last-week", payload: Data("{}".utf8),
+                         createdAt: monday.addingTimeInterval(-1), updatedAt: now),
+            StoredRecord(collection: "errors", recordID: "now", payload: Data("{}".utf8), createdAt: now),
+            StoredRecord(collection: "errors", recordID: "future", payload: Data("{}".utf8), createdAt: now.addingTimeInterval(1)),
+            StoredRecord(collection: "errors", recordID: "undated", payload: Data("{}".utf8), updatedAt: now),
+            StoredRecord(collection: "notes", recordID: "note", payload: Data("{}".utf8), createdAt: now)
+        ]
+
+        let stats = HomeErrorStatsRepository.calculate(from: records, now: now, calendar: calendar)
+        XCTAssertEqual(stats.weekStart, monday)
+        XCTAssertEqual(stats.weekNew, 2)
+        XCTAssertEqual(stats.total, 5)
+        XCTAssertEqual(stats.unmastered, 4)
+    }
+
+    func testHomeErrorStatsRebuildReplacesOldCacheAndPicksUpNewErrors() async throws {
+        let container = try ModelContainer(
+            for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let now = Date.now
+        let legacy = StoredRecord(collection: "keyvalue", recordID: HomeErrorStatsRepository.recordID, payload: Data(
+            #"{"key":"native.home.errorStats","value":{"total":99,"unmastered":40,"weekNew":0}}"#.utf8
+        ))
+        context.insert(legacy)
+        try context.save()
+        XCTAssertNil(HomeErrorStatsRepository.cached(from: [legacy])?.weekStart)
+
+        context.insert(StoredRecord(collection: "errors", recordID: "first", payload: Data("{}".utf8), createdAt: now))
+        try context.save()
+        let first = try await HomeErrorStatsRepository.rebuild(in: container, now: now)
+        XCTAssertEqual(first.weekNew, 1)
+        XCTAssertEqual(first.total, 1)
+
+        context.insert(StoredRecord(collection: "errors", recordID: "second", payload: Data("{}".utf8), createdAt: now))
+        try context.save()
+        let refreshed = try await HomeErrorStatsRepository.rebuild(in: container, now: now)
+        XCTAssertEqual(refreshed.weekNew, 2)
+        XCTAssertEqual(refreshed.unmastered, 2)
+        let reader = ModelContext(container)
+        XCTAssertEqual(HomeErrorStatsRepository.cached(from: try reader.fetch(FetchDescriptor<StoredRecord>())), refreshed)
+    }
+
     func testTagStarFollowsScopedRenameAndDelete() throws {
         let container = try ModelContainer(
             for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)

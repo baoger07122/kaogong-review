@@ -40,6 +40,15 @@ private struct ShenlunDoubtTarget: Identifiable {
 }
 
 struct ShenlunPracticeDetailView: View {
+    private struct CompletedAnswerEdit {
+        let originalText: String
+        var text: String
+
+        var canSave: Bool {
+            text != originalText && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("native.shenlun.completed-answer.grid") private var showsCompletedAnswerGrid = true
@@ -78,6 +87,8 @@ struct ShenlunPracticeDetailView: View {
     @State private var answerText = ""
     @State private var referenceAnswerDraft = ""
     @State private var answerFocusRequest: UUID?
+    @State private var completedAnswerEdits: [String: CompletedAnswerEdit] = [:]
+    @State private var completedAnswerFocusRequest: UUID?
     @State private var showsAnswerPaper = false
     @State private var readingFocusRequest: UUID?
     @State private var workFocusRequest: UUID?
@@ -1143,7 +1154,10 @@ struct ShenlunPracticeDetailView: View {
                         if section != .answer && isEditingReferenceAnswer {
                             guard saveReferenceAnswer() else { return }
                         }
-                        if section != .answer { isEditingScore = false }
+                        if section != .answer {
+                            isEditingScore = false
+                            completedAnswerFocusRequest = nil
+                        }
                         selectedReviewSection = section
                     }
                     .font(.system(size: 13, weight: selectedReviewSection == section ? .semibold : .regular))
@@ -1179,29 +1193,7 @@ struct ShenlunPracticeDetailView: View {
     private func comparisonSection(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             scoreSection(for: question, answer: answer)
-            reviewCard("我的作答") {
-                if answer.answerText.isEmpty {
-                    Text("这次补录没有作答原文。").font(.system(size: 15)).foregroundStyle(.secondary)
-                } else {
-                    Picker("作答显示方式", selection: $showsCompletedAnswerGrid) {
-                        Text("格子纸").tag(true)
-                        Text("普通").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    if showsCompletedAnswerGrid {
-                        let projection = ShenlunAnswerGridLayout.project(
-                            answerText: answer.answerText,
-                            maximumWordCount: question.maximumWordCount,
-                            isReview: true
-                        )
-                        gridCount(projection)
-                        answerGridPaper(projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil)
-                        gridOverflow(projection)
-                    } else {
-                        Text(answer.answerText).font(.system(size: 15)).textSelection(.enabled)
-                    }
-                }
-            }
+            completedAnswerCard(for: question, answer: answer)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     Text("参考答案").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -1253,6 +1245,102 @@ struct ShenlunPracticeDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    private func completedAnswerCard(for question: ShenlunWorkspaceQuestion, answer: ShenlunWorkspaceAnswer) -> some View {
+        let edit = completedAnswerEdits[answer.id]
+        let title = Text("我的作答").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        return VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    completedAnswerActions(answer, edit: edit).fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    title
+                    completedAnswerActions(answer, edit: edit)
+                }
+            }
+
+            if let edit {
+                ShenlunCommittedTextEditor(
+                    text: Binding(
+                        get: { completedAnswerEdits[answer.id]?.text ?? edit.text },
+                        set: { completedAnswerEdits[answer.id]?.text = $0 }
+                    ),
+                    accessibilityIdentifier: "shenlun-completed-answer-editor",
+                    focusRequest: completedAnswerFocusRequest,
+                    expandsToContent: true
+                )
+                .frame(minHeight: 110)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(AppTheme.accent.opacity(0.25), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            } else if answer.answerText.isEmpty {
+                Text("这次补录没有作答原文。").font(.system(size: 15)).foregroundStyle(.secondary)
+            } else {
+                Picker("作答显示方式", selection: $showsCompletedAnswerGrid) {
+                    Text("格子纸").tag(true)
+                    Text("普通").tag(false)
+                }
+                .pickerStyle(.segmented)
+                if showsCompletedAnswerGrid {
+                    let projection = ShenlunAnswerGridLayout.project(
+                        answerText: answer.answerText,
+                        maximumWordCount: question.maximumWordCount,
+                        isReview: true
+                    )
+                    gridCount(projection)
+                    answerGridPaper(projection, minimumWordCount: practice.kind == .single ? question.minimumWordCount : nil)
+                    gridOverflow(projection)
+                } else {
+                    Text(answer.answerText)
+                        .font(.system(size: 15))
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("shenlun-completed-answer-text")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func completedAnswerActions(_ answer: ShenlunWorkspaceAnswer, edit: CompletedAnswerEdit?) -> some View {
+        HStack(spacing: 12) {
+            if let edit {
+                Button {
+                    finishKeyboardInput()
+                    completedAnswerEdits[answer.id] = nil
+                    completedAnswerFocusRequest = nil
+                } label: {
+                    Text("取消").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("shenlun-cancel-completed-answer")
+                Button {
+                    saveCompletedAnswer(answer.id)
+                } label: {
+                    Text("保存").frame(minHeight: 44)
+                }
+                .disabled(!edit.canSave)
+                .accessibilityIdentifier("shenlun-save-completed-answer")
+            } else {
+                Button {
+                    finishKeyboardInput()
+                    completedAnswerEdits[answer.id] = CompletedAnswerEdit(originalText: answer.answerText, text: answer.answerText)
+                    completedAnswerFocusRequest = UUID()
+                } label: {
+                    Label(answer.answerText.isEmpty ? "补写作答" : "编辑作答", systemImage: "pencil")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("shenlun-edit-completed-answer")
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .tint(AppTheme.accent)
     }
 
     private func localReviewSection(answer: ShenlunWorkspaceAnswer) -> some View {
@@ -1901,6 +1989,7 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func loadQuestionWork(_ id: String) {
+        completedAnswerFocusRequest = nil
         referenceAnswerDraft = questions.first { $0.id == id }?.referenceAnswer ?? ""
         isEditingReferenceAnswer = false
         answerText = histories[id]?.draft?.answerText ?? ""
@@ -1921,6 +2010,7 @@ struct ShenlunPracticeDetailView: View {
     }
 
     private func displayReview(_ answer: ShenlunWorkspaceAnswer) {
+        completedAnswerFocusRequest = nil
         answerFocusRequest = nil
         showsAnswerPaper = false
         answerPaperIndex = 0
@@ -1956,6 +2046,7 @@ struct ShenlunPracticeDetailView: View {
         reviewSaved = false
         isEditingScore = false
         answerText = currentHistory?.draft?.answerText ?? ""
+        completedAnswerFocusRequest = nil
         answerFocusRequest = nil
         showsAnswerPaper = false
         answerPaperIndex = 0
@@ -1984,6 +2075,22 @@ struct ShenlunPracticeDetailView: View {
         answerText = ""
         displayReview(saved)
         workFocusRequest = UUID()
+        onPracticeChanged()
+    }
+
+    private func saveCompletedAnswer(_ id: String) {
+        finishKeyboardInput()
+        guard let answer = reviewAnswer, answer.id == id,
+              let edit = completedAnswerEdits[id], edit.canSave else { return }
+        guard answer.answerText == edit.originalText else {
+            errorMessage = "这次作答的原文已有更新。请先复制当前修改，再重新打开作答。"
+            return
+        }
+        var updated = answer
+        updated.answerText = edit.text
+        guard writeAttempt(updated, replacing: answer, failure: "作答修改保存失败") else { return }
+        completedAnswerEdits[id] = nil
+        completedAnswerFocusRequest = nil
         onPracticeChanged()
     }
 
