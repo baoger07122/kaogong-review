@@ -8,7 +8,7 @@ import XCTest
 final class LibraryDoodleExitSessionTests: XCTestCase {
     func testOrdinaryAndSplitDoodleWritesHandOffTheExactCurrentDetail() async throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: StoredRecord.self, configurations: [configuration])
+        let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
         let context = container.mainContext
         let cache = LibraryErrorDetailWarmCache.preparedDoodleWrite
         cache.reset()
