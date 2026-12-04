@@ -224,6 +224,9 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertEqual(score.value as? String, "18")
         app.buttons["保存成绩"].tap()
 
+        let normalDisplay = app.buttons["普通"].firstMatch
+        XCTAssertTrue(normalDisplay.waitForExistence(timeout: 5))
+        normalDisplay.tap()
         let editAnswer = app.buttons["shenlun-edit-completed-answer"].firstMatch
         let answerEditor = app.textViews["shenlun-completed-answer-editor"].firstMatch
         let cancelAnswer = app.buttons["shenlun-cancel-completed-answer"].firstMatch
@@ -245,6 +248,9 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [canSaveAnswer], timeout: 10), .completed)
         saveAnswer.tap()
         XCTAssertTrue(editAnswer.waitForExistence(timeout: 10))
+        let savedAnswer = app.staticTexts["shenlun-completed-answer-text"].firstMatch
+        XCTAssertTrue(savedAnswer.waitForExistence(timeout: 5))
+        XCTAssertEqual(savedAnswer.label, "Answer after zoom revised")
 
         app.buttons["shenlun-review-section-history"].firstMatch.tap()
         let firstAttempt = app.buttons.containing(.staticText, identifier: "第 1 次作答").firstMatch

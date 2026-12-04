@@ -45,6 +45,8 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         context.insert(legacy)
         try context.save()
         XCTAssertNil(HomeErrorStatsRepository.cached(from: [legacy])?.weekStart)
+        XCTAssertEqual(HomeErrorStatsRepository.cached(from: [legacy])?.total, 99)
+        XCTAssertEqual(HomeErrorStatsRepository.cached(from: [legacy])?.unmastered, 40)
 
         context.insert(StoredRecord(collection: "errors", recordID: "first", payload: Data("{}".utf8), createdAt: now))
         try context.save()
