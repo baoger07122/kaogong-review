@@ -261,6 +261,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(answerEditor.waitForExistence(timeout: 5))
         XCTAssertEqual(answerEditor.value as? String, "Answer after zoom revised")
         cancelAnswer.tap()
+        XCTAssertEqual(savedAnswer.label, "Answer after zoom revised")
         scoreSummary.tap()
         XCTAssertTrue(score.waitForExistence(timeout: 5))
         XCTAssertEqual(score.value as? String, "18")
