@@ -255,6 +255,7 @@ struct LibraryRecordCard: View {
     let kind: LibraryContentKind
     let size: LibraryCardSize
     var hiddenTags: Set<String> = []
+    var noteNumber: Int?
 
     @ViewBuilder
     var body: some View {
@@ -285,11 +286,20 @@ struct LibraryRecordCard: View {
 
     private var noteCard: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: snapshot.title)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let noteNumber {
+                    Text(verbatim: "\(noteNumber).")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .accessibilityLabel("第 \(noteNumber) 条笔记")
+                }
+                Text(verbatim: snapshot.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if !snapshot.noteCardPreview.isEmpty {
                 Text(verbatim: snapshot.noteCardPreview)
@@ -453,6 +463,8 @@ private struct LibraryErrorRecordCard: View {
     let usesMemoryCardPresentation: Bool
     let linkedNoteTitles: [String]
 
+    private var contentWidth: CGFloat { max(1, cardWidth - 2 * Self.contentPadding) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if usesMemoryCardPresentation {
@@ -532,7 +544,7 @@ private struct LibraryErrorRecordCard: View {
     private var memoryCardContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let title = snapshot.cardQuestionType {
-                LibraryCardTypeHeader(title: title, tags: [])
+                LibraryCardTypeHeader(title: title, tags: [], width: contentWidth)
             }
             if !snapshot.imageValues.isEmpty {
                 images(showsImageCountHint: false)
@@ -608,7 +620,7 @@ private struct LibraryErrorRecordCard: View {
                     ? snapshot.quantityErrorCauses
                     : LibraryDataAnalysisCauseLayout.splitLines(snapshot.errorCause)
                 if !causes.isEmpty {
-                    sentenceTagLine(label: "错因", values: causes)
+                    sentenceTagLine(label: ManagedTagKind.errorCause.displayTitle, values: causes)
                 }
 
                 if !snapshot.reminder.isEmpty {
@@ -773,7 +785,7 @@ private struct LibraryErrorRecordCard: View {
     @ViewBuilder
     private var questionKnowledgeHeader: some View {
         if let title = snapshot.cardQuestionType {
-            LibraryCardTypeHeader(title: title, tags: snapshot.cardTopTags)
+            LibraryCardTypeHeader(title: title, tags: snapshot.cardTopTags, width: contentWidth)
         } else if !snapshot.cardTopTags.isEmpty {
             LibraryKnowledgePointTagCloud(cardTags: snapshot.cardTopTags)
         }
@@ -827,30 +839,23 @@ private struct LibraryErrorRecordCard: View {
 private struct LibraryCardTypeHeader: View {
     private static let titleSize: CGFloat = 11
     private static let columnSpacing: CGFloat = 8
-    private static let rowSpacing: CGFloat = 4
     private static let titleInset = LibraryKnowledgePointTagLayout.verticalPadding
 
     let title: String
     let tags: [LibraryCardTopTag]
+    let width: CGFloat
 
     var body: some View {
-        if tags.isEmpty {
-            trailingTitle
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 0) {
-                    LibraryKnowledgePointTagCloud(cardTags: tags)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: Self.columnSpacing)
+        if let first = tags.first {
+            let titleWidth = Self.titleWidth(title, beside: first, in: width)
+            LibraryKnowledgePointTagCloud(cardTags: tags, firstTagTrailingSpace: titleWidth + Self.columnSpacing)
+                .overlay(alignment: .topTrailing) {
                     typeLabel
-                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: titleWidth, alignment: .trailing)
                         .padding(.top, Self.titleInset)
                 }
-                VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                    trailingTitle
-                    LibraryKnowledgePointTagCloud(cardTags: tags)
-                }
-            }
+        } else {
+            typeLabel.frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -863,27 +868,26 @@ private struct LibraryCardTypeHeader: View {
             .accessibilityLabel("题型，\(title)")
     }
 
-    private var trailingTitle: some View {
-        typeLabel.frame(maxWidth: .infinity, alignment: .trailing)
+    private static func titleWidth(_ title: String, beside first: LibraryCardTopTag, in width: CGFloat) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: titleSize)
+        let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        let available = max(1, width - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth - columnSpacing)
+        let tagWidth = LibraryKnowledgePointTagLayout.idealWidth(for: first.text, isStarred: first.isStarred)
+        let wrappingWidth = LibraryKnowledgePointTagLayout.minimumWrappingWidth(isStarred: first.isStarred)
+        let preferredTagWidth = min(tagWidth, wrappingWidth, floor(available / 2))
+        return min(titleWidth, max(1, floor(available - preferredTagWidth)))
     }
 
-    static func estimatedHeight(title: String, tagLabels: [String], starredPoints: Set<String>, width: CGFloat) -> CGFloat {
+    static func estimatedHeight(title: String, tags: [LibraryCardTopTag], width: CGFloat) -> CGFloat {
         let font = UIFont.systemFont(ofSize: titleSize)
         let titleHeight = ceil(font.lineHeight)
-        guard !tagLabels.isEmpty else { return titleHeight }
-        let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
-        let accessoryWidth = LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth
-        let widestTag = tagLabels.map {
-            let starWidth = starredPoints.contains($0) ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0
-            return ceil(($0 as NSString).size(withAttributes: [.font: LibraryKnowledgePointTagLayout.font]).width) + starWidth
-        }.max() ?? 0
-        let sideBySide = widestTag + LibraryKnowledgePointTagLayout.horizontalPadding * 2
-            + accessoryWidth + columnSpacing + titleWidth <= width
+        guard let first = tags.first else { return titleHeight }
+        let trailingSpace = titleWidth(title, beside: first, in: width) + columnSpacing
         let tagHeight = LibraryKnowledgePointTagLayout.estimatedHeight(
-            for: tagLabels, width: width - accessoryWidth - (sideBySide ? columnSpacing + titleWidth : 0),
-            starredPoints: starredPoints
+            for: tags.map(\.text), width: width - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth,
+            starredPoints: Set(tags.filter(\.isStarred).map(\.text)), firstTagTrailingSpace: trailingSpace
         )
-        return sideBySide ? max(tagHeight, titleHeight + titleInset) : tagHeight + rowSpacing + titleHeight
+        return max(tagHeight, titleHeight + titleInset)
     }
 }
 
@@ -1311,6 +1315,12 @@ struct LibraryEditorImagePreview: View {
 }
 
 struct LibraryMasonryGrid: View {
+    private struct Card: Identifiable {
+        let record: LibraryRecordSnapshot
+        let noteNumber: Int?
+        var id: String { record.id }
+    }
+
     let records: [LibraryRecordSnapshot]
     let kind: LibraryContentKind
     let cardSize: LibraryCardSize
@@ -1341,11 +1351,12 @@ struct LibraryMasonryGrid: View {
     }
 
     var body: some View {
+        let groupedCards = columns
         HStack(alignment: .top, spacing: spacing) {
             ForEach(0..<columnCount, id: \.self) { columnIndex in
                 LazyVStack(spacing: spacing) {
-                    ForEach(columns[columnIndex]) { record in
-                        cardLink(record)
+                    ForEach(groupedCards[columnIndex]) { card in
+                        cardLink(card)
                     }
                 }
                 .frame(width: columnWidth, alignment: .top)
@@ -1359,20 +1370,21 @@ struct LibraryMasonryGrid: View {
         .onChange(of: partitionKey) { _, _ in reconcileColumns() }
     }
 
-    private func cardLink(_ record: LibraryRecordSnapshot) -> some View {
+    private func cardLink(_ card: Card) -> some View {
         Group {
             if kind == .stickies {
-                LibrarySwipeDeleteCard(onDelete: { onDelete(record) }) {
-                    openButton(record)
+                LibrarySwipeDeleteCard(onDelete: { onDelete(card.record) }) {
+                    openButton(card)
                 }
             } else {
-                openButton(record)
+                openButton(card)
             }
         }
     }
 
-    private func openButton(_ record: LibraryRecordSnapshot) -> some View {
-        Button { onOpen(record) } label: {
+    private func openButton(_ card: Card) -> some View {
+        let record = card.record
+        return Button { onOpen(record) } label: {
             if kind == .errors {
                 LibraryErrorRecordCard(
                     snapshot: record,
@@ -1382,7 +1394,9 @@ struct LibraryMasonryGrid: View {
                     linkedNoteTitles: record.linkedNoteIDs.compactMap { noteTitlesByID[$0] }
                 )
             } else {
-                LibraryRecordCard(snapshot: record, kind: kind, size: cardSize, hiddenTags: hiddenTags)
+                LibraryRecordCard(
+                    snapshot: record, kind: kind, size: cardSize, hiddenTags: hiddenTags, noteNumber: card.noteNumber
+                )
             }
         }
         .buttonStyle(LibraryCardPressStyle(animated: kind == .errors))
@@ -1392,12 +1406,12 @@ struct LibraryMasonryGrid: View {
         }
     }
 
-    private var columns: [[LibraryRecordSnapshot]] {
+    private var columns: [[Card]] {
         let count = columnCount
-        var result = Array(repeating: [LibraryRecordSnapshot](), count: count)
-        for record in records {
+        var result = Array(repeating: [Card](), count: count)
+        for (offset, record) in records.enumerated() {
             let index = columnAssignments[record.id].flatMap { (0..<count).contains($0) ? $0 : nil } ?? 0
-            result[index].append(record)
+            result[index].append(Card(record: record, noteNumber: kind == .notes ? offset + 1 : nil))
         }
         return result
     }
@@ -1481,18 +1495,15 @@ struct LibraryMasonryGrid: View {
         let titleLineLimit = isLogicFill ? 4 : (isDataAnalysisComposite ? 2 : cardSize.questionLineLimit)
         let titleLines = estimatedLineCount(displayedTitle, width: contentWidth, fontSize: 14, limit: titleLineLimit)
         let tagTextWidth = max(1, contentWidth - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth)
-        let knowledgePointsHeight = LibraryKnowledgePointTagLayout.estimatedHeight(
-            for: record.cardTopTagLabels,
-            width: tagTextWidth,
-            starredPoints: record.cardStarredTagLabels
-        )
         var sections: [CGFloat] = []
         if let title = record.cardQuestionType {
             sections.append(LibraryCardTypeHeader.estimatedHeight(
-                title: title, tagLabels: record.cardTopTagLabels, starredPoints: record.cardStarredTagLabels, width: contentWidth
+                title: title, tags: record.cardTopTags, width: contentWidth
             ))
         } else if !record.cardTopTagLabels.isEmpty {
-            sections.append(knowledgePointsHeight)
+            sections.append(LibraryKnowledgePointTagLayout.estimatedHeight(
+                for: record.cardTopTagLabels, width: tagTextWidth, starredPoints: record.cardStarredTagLabels
+            ))
         }
 
         if isLogicFill {
@@ -1533,7 +1544,7 @@ struct LibraryMasonryGrid: View {
                 : LibraryDataAnalysisCauseLayout.splitLines(record.errorCause)
             if !causes.isEmpty {
                 metadataRows.append(LibraryDataAnalysisCauseLayout.estimatedTagLineHeight(
-                    label: "错因", values: causes, width: contentWidth
+                    label: ManagedTagKind.errorCause.displayTitle, values: causes, width: contentWidth
                 ))
             }
         }
@@ -1560,7 +1571,7 @@ struct LibraryMasonryGrid: View {
         var sections: [CGFloat] = []
         if let title = record.cardQuestionType {
             sections.append(LibraryCardTypeHeader.estimatedHeight(
-                title: title, tagLabels: [], starredPoints: [], width: contentWidth
+                title: title, tags: [], width: contentWidth
             ))
         }
         if imageCount > 0 {

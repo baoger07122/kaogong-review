@@ -140,6 +140,55 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testCalloutContinuesOnSoftLineThenExitsOnEmptyReturn() {
+        continueAfterFailure = false
+        let app = openQuestionWithEmptyNote()
+        emptyNoteButton(in: app).tap()
+        let note = inlineNoteEditor(in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.typeText("上文\n")
+
+        let callout = app.buttons["标注"].firstMatch
+        XCTAssertTrue(callout.waitForExistence(timeout: 5))
+        callout.tap()
+        note.typeText("甲\n乙")
+        func document() -> String? {
+            (note.value as? String)?.replacingOccurrences(of: "\u{200B}", with: "")
+        }
+        XCTAssertEqual(document(), "上文\n甲\u{2028}乙", "首次回车应在同一个标注中另起一行")
+
+        note.typeText("\n\n正文")
+        XCTAssertEqual(document(), "上文\n甲\u{2028}乙\n正文", "空续行的回车应退出标注并保留此前内容")
+    }
+
+    @MainActor
+    func testQuoteUsesShiftReturnAndInsertMenuForContinuation() {
+        continueAfterFailure = false
+        let app = openQuestionWithEmptyNote()
+        emptyNoteButton(in: app).tap()
+        let note = inlineNoteEditor(in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.typeText("上文\n")
+
+        let quote = app.buttons["引用"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        quote.tap()
+        note.typeText("甲")
+        note.typeKey(.return, modifierFlags: .shift)
+        note.typeText("乙")
+
+        app.buttons["插入"].firstMatch.tap()
+        let softBreak = app.buttons["引用内换行"]
+        XCTAssertTrue(softBreak.waitForExistence(timeout: 5))
+        softBreak.tap()
+        note.typeText("丙\n正文\n")
+        quote.tap()
+        note.typeText("\n下一段")
+        let text = (note.value as? String)?.replacingOccurrences(of: "\u{200B}", with: "")
+        XCTAssertEqual(text, "上文\n甲\u{2028}乙\u{2028}丙\n正文\n下一段")
+    }
+
+    @MainActor
     func testSingleTapMovesNoteCaret() {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()

@@ -5,6 +5,155 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testNoteListSeparatesModulesAndKeepsLegacyNotesInSubjectOverview() {
+        let logic = StoredRecord(
+            collection: "notes", recordID: "logic", payload: Data(#"{"reviewSource":"mock"}"#.utf8),
+            subject: "言语理解", module: "逻辑填空"
+        )
+        let comprehension = StoredRecord(
+            collection: "notes", recordID: "comprehension",
+            payload: Data(#"{"subject":"言语理解","module":"中心理解","reviewSource":"real"}"#.utf8)
+        )
+        let unassigned = StoredRecord(
+            collection: "notes", recordID: "unassigned", payload: Data("{}".utf8), subject: "言语理解"
+        )
+        let quantity = StoredRecord(
+            collection: "notes", recordID: "quantity", payload: Data("{}".utf8),
+            subject: "数量关系", module: "工程问题"
+        )
+        let cache = LibraryRecordListCache()
+        func notes(in scope: LibraryScope, quantityType: String = "") -> Set<String> {
+            Set(cache.sortedScopedRecords(
+                records: [logic, comprehension, unassigned, quantity], kind: .notes, scope: scope,
+                selectedQuantityType: quantityType, errorTypeFilter: .all, validErrorTypeIDs: []
+            ).map(\.recordID))
+        }
+        let logicScope = LibraryScope(subject: "言语理解", module: "逻辑填空")
+        XCTAssertEqual(notes(in: logicScope), ["logic"])
+        XCTAssertEqual(notes(in: LibraryScope(subject: "言语理解", module: "中心理解", reviewSource: .mock)), ["comprehension"])
+        XCTAssertEqual(notes(in: LibraryScope(subject: "言语理解")), ["logic", "comprehension", "unassigned"])
+        XCTAssertEqual(notes(in: LibraryScope(subject: "数量关系"), quantityType: "工程问题"), ["quantity"])
+        XCTAssertEqual(notes(in: LibraryScope(subject: "数量关系"), quantityType: "几何问题"), [])
+        XCTAssertEqual(LibraryRecordDraft(kind: .notes, scope: logicScope).module, "逻辑填空")
+        XCTAssertEqual(LibraryRecordDraft(kind: .notes, scope: LibraryScope(subject: "言语理解")).module, "")
+        XCTAssertEqual(LibraryRecordDraft(kind: .notes, scope: logicScope, record: unassigned).module, "")
+    }
+
+    func testNoteEditsKeepOneRecordAndPreserveLegacyBodyUntilItChanges() async throws {
+        let container = try ModelContainer(for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let payload = Data(#"{"title":"旧标题","analysis":"旧正文","subject":"言语理解","module":"中心理解","linkedErrors":["question"],"custom":"keep"}"#.utf8)
+        let record = StoredRecord(collection: "notes", recordID: "note", payload: payload)
+        context.insert(record)
+        try context.save()
+
+        var draft = LibraryRecordDraft(kind: .notes, scope: LibraryScope(), record: record)
+        XCTAssertEqual(draft.content, "旧正文")
+        draft.title = "新标题"
+        draft.module = "逻辑填空"
+        _ = try await LibraryRecordRepository.save(kind: .notes, draft: draft, records: [record], context: context)
+        XCTAssertNil(record.jsonObject?["content"])
+        XCTAssertEqual(record.jsonObject?["analysis"] as? String, "旧正文")
+        XCTAssertEqual(record.module, "逻辑填空")
+
+        draft = LibraryRecordDraft(kind: .notes, scope: LibraryScope(), record: record)
+        draft.content = "<p>更新的正文</p>"
+        _ = try await LibraryRecordRepository.save(kind: .notes, draft: draft, records: [record], context: context)
+        let notes = try context.fetch(FetchDescriptor<StoredRecord>())
+        XCTAssertEqual(notes.map(\.recordID), ["note"])
+        XCTAssertEqual(notes.first?.jsonObject?["content"] as? String, "<p>更新的正文</p>")
+        XCTAssertEqual(notes.first?.jsonObject?["linkedErrors"] as? [String], ["question"])
+        XCTAssertEqual(notes.first?.jsonObject?["custom"] as? String, "keep")
+    }
+
+    func testReadableErrorNotePreviewKeepsTableBoundariesAndBlankParagraph() throws {
+        let encoded = try JSONEncoder().encode(RichTextTable(cells: [["词语", "含义"], ["还原", "恢复原貌"]]))
+            .base64EncodedString()
+        let marker = "[[NATIVE_TABLE:\(encoded)]]"
+        let html = "<p>引入</p><p>\(marker)</p><p>第一段</p><p>第二段</p><p><br></p><p>收尾</p>"
+        let runs: [NativeRichTextFallbackRun] = [
+            .text("引入\n"), .tableWithMarker(encoded: encoded, marker: marker),
+            .text("\n第一段\n第二段\n\n收尾")
+        ]
+        let note = try XCTUnwrap(NativeRichTextDisplayRenderer.editableNoteSnapshot(
+            from: runs, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
+        ))
+        XCTAssertEqual(note.string, "引入\n\u{FFFC}\n第一段\n第二段\n\n收尾")
+        let resized = NativeRichTextDisplayRenderer.applyingTableAppearance(
+            to: note, appearance: .libraryContent, displayWidth: 310
+        )
+        let text = resized.string as NSString
+        func style(_ token: String) throws -> NSParagraphStyle {
+            let range = text.range(of: token)
+            XCTAssertNotEqual(range.location, NSNotFound)
+            guard range.location != NSNotFound else { throw CocoaError(.fileReadCorruptFile) }
+            return try XCTUnwrap(resized.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)
+        }
+        XCTAssertEqual(try style("引入").paragraphSpacing, 12)
+        XCTAssertEqual(try style("\u{FFFC}").paragraphSpacing, 12)
+        XCTAssertEqual(try style("第一段").lineSpacing, 3)
+        XCTAssertEqual(try style("第一段").paragraphSpacing, 13)
+        XCTAssertEqual(try style("第二段").paragraphSpacing, 0)
+        XCTAssertEqual(try style("收尾").paragraphSpacingBefore, 0)
+    }
+
+    func testMultilineTextPastedInsideAQuoteStaysInOneBlock() throws {
+        let formatting = NativeRichTextNoteFormatting.self
+        let note = NSMutableAttributedString(string: "上文\n原文\n下文")
+        let source = note.string as NSString
+        let body = source.range(of: "原文")
+        let paragraph = source.paragraphRange(for: body)
+        let paste = NSMutableAttributedString(string: "第一行\r\n\r\n末行\n")
+        paste.addAttribute(.foregroundColor, value: UIColor.systemRed, range: NSRange(location: 0, length: 3))
+
+        for block in [NativeRichTextNoteBlockKind.quote, .callout, .calloutQuote] {
+            formatting.applyBlock(block, to: note, range: paragraph)
+            let continuation = try XCTUnwrap(formatting.continuingTextBlock(with: paste, in: note, replacing: body))
+            XCTAssertEqual(continuation.string, "第一行\u{2028}\u{2028}末行\u{2028}\u{200B}")
+            let savedLines = NativeRichTextNoteInlineHTMLPolicy.escapingText(
+                continuation.string.replacingOccurrences(of: formatting.placeholder, with: "")
+            )
+            XCTAssertEqual(savedLines, "第一行<br><br>末行<br>")
+            XCTAssertEqual(continuation.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .systemRed)
+            continuation.enumerateAttributes(in: NSRange(location: 0, length: continuation.length)) { attrs, _, _ in
+                XCTAssertEqual(formatting.block(in: attrs), block)
+            }
+        }
+
+        let selectionAcrossBlocks = NSRange(location: body.location, length: body.length + 1)
+        XCTAssertNil(formatting.continuingTextBlock(with: paste, in: note, replacing: selectionAcrossBlocks))
+        let list = NSAttributedString(string: "• 列表", attributes: [formatting.listKey: true])
+        XCTAssertNil(formatting.continuingTextBlock(with: list, in: note, replacing: body))
+        let plainCaret = NSRange(location: note.length, length: 0)
+        XCTAssertNil(formatting.continuingTextBlock(with: paste, in: note, replacing: plainCaret))
+    }
+
+    func testNoteCardPreviewStartsWithProseWithoutDroppingSearchableSections() throws {
+        let title = "具体事例的抽象概括"
+        let content = """
+        <head><style>p { color: black; }</style></head>
+        <p>具体事例的抽象概括</p>
+        <p><strong>一、考点理解</strong></p>
+        <p>[[NATIVE_TABLE:eyJjZWxscyI6W119]]</p>
+        <p>先看<strong>上下文</strong>，再判断作者强调的特点。</p>
+        <h2>二、典型例题</h2>
+        <p>下一节正文</p>
+        """
+        let payload = try JSONSerialization.data(withJSONObject: ["title": title, "content": content])
+        let record = StoredRecord(collection: "notes", recordID: "preview", payload: payload)
+        let snapshot = LibraryRecordSnapshot(record: record)
+        XCTAssertEqual(snapshot.noteCardPreview, "先看上下文，再判断作者强调的特点。")
+        XCTAssertTrue(snapshot.searchableText.contains("典型例题"))
+        XCTAssertTrue(snapshot.searchableText.contains("下一节正文"))
+        XCTAssertEqual(record.payload, payload)
+
+        let attachmentOnly = try JSONSerialization.data(withJSONObject: [
+            "title": title, "content": "<h1>具体事例的抽象概括</h1><p>[[NATIVE_IMAGE:aaaa]]</p>"
+        ])
+        let empty = StoredRecord(collection: "notes", recordID: "attachment", payload: attachmentOnly)
+        XCTAssertEqual(LibraryRecordSnapshot(record: empty).noteCardPreview, "")
+    }
+
     func testDataAnalysisSetSharesMaterialAndRoundTripsWithFiveOrderedQuestions() async throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
@@ -70,63 +219,6 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
             let restoredQuestion = StoredRecord(collection: question.collection, recordID: questionID, payload: question.payload)
             XCTAssertEqual(restoredQuestion.dataAnalysisSetID, id)
         }
-    }
-
-    func testReadableErrorNotePreviewKeepsTableBoundariesAndBlankParagraph() throws {
-        let encoded = try JSONEncoder().encode(RichTextTable(cells: [["词语", "含义"], ["还原", "恢复原貌"]]))
-            .base64EncodedString()
-        let marker = "[[NATIVE_TABLE:\(encoded)]]"
-        let html = "<p>引入</p><p>\(marker)</p><p>第一段</p><p>第二段</p><p><br></p><p>收尾</p>"
-        let runs: [NativeRichTextFallbackRun] = [
-            .text("引入\n"), .tableWithMarker(encoded: encoded, marker: marker),
-            .text("\n第一段\n第二段\n\n收尾")
-        ]
-        let note = try XCTUnwrap(NativeRichTextDisplayRenderer.editableNoteSnapshot(
-            from: runs, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
-        ))
-        XCTAssertEqual(note.string, "引入\n\u{FFFC}\n第一段\n第二段\n\n收尾")
-        let resized = NativeRichTextDisplayRenderer.applyingTableAppearance(
-            to: note, appearance: .libraryContent, displayWidth: 310
-        )
-        let text = resized.string as NSString
-        func style(_ token: String) throws -> NSParagraphStyle {
-            let range = text.range(of: token)
-            XCTAssertNotEqual(range.location, NSNotFound)
-            guard range.location != NSNotFound else { throw CocoaError(.fileReadCorruptFile) }
-            return try XCTUnwrap(resized.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)
-        }
-        XCTAssertEqual(try style("引入").paragraphSpacing, 12)
-        XCTAssertEqual(try style("\u{FFFC}").paragraphSpacing, 12)
-        XCTAssertEqual(try style("第一段").lineSpacing, 4)
-        XCTAssertEqual(try style("第一段").paragraphSpacing, 16)
-        XCTAssertEqual(try style("第二段").paragraphSpacing, 0)
-        XCTAssertEqual(try style("收尾").paragraphSpacingBefore, 0)
-    }
-
-    func testNoteCardPreviewStartsWithProseWithoutDroppingSearchableSections() throws {
-        let title = "具体事例的抽象概括"
-        let content = """
-        <head><style>p { color: black; }</style></head>
-        <p>具体事例的抽象概括</p>
-        <p><strong>一、考点理解</strong></p>
-        <p>[[NATIVE_TABLE:eyJjZWxscyI6W119]]</p>
-        <p>先看<strong>上下文</strong>，再判断作者强调的特点。</p>
-        <h2>二、典型例题</h2>
-        <p>下一节正文</p>
-        """
-        let payload = try JSONSerialization.data(withJSONObject: ["title": title, "content": content])
-        let record = StoredRecord(collection: "notes", recordID: "preview", payload: payload)
-        let snapshot = LibraryRecordSnapshot(record: record)
-        XCTAssertEqual(snapshot.noteCardPreview, "先看上下文，再判断作者强调的特点。")
-        XCTAssertTrue(snapshot.searchableText.contains("典型例题"))
-        XCTAssertTrue(snapshot.searchableText.contains("下一节正文"))
-        XCTAssertEqual(record.payload, payload)
-
-        let attachmentOnly = try JSONSerialization.data(withJSONObject: [
-            "title": title, "content": "<h1>具体事例的抽象概括</h1><p>[[NATIVE_IMAGE:aaaa]]</p>"
-        ])
-        let empty = StoredRecord(collection: "notes", recordID: "attachment", payload: attachmentOnly)
-        XCTAssertEqual(LibraryRecordSnapshot(record: empty).noteCardPreview, "")
     }
 
     func testHomeWeeklyNewErrorsUseEntryDateAndLocalMonday() throws {
@@ -256,6 +348,20 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertNil(catalog.snapshot(record: analysis, linkedWordNamesByID: [:], includeImages: false).cardQuestionType)
         XCTAssertEqual(LibraryRecordSnapshot(record: try record("判断推理", "逻辑判断")).cardQuestionType, "论证推理")
         XCTAssertEqual(LibraryRecordSnapshot(record: try record("数量关系", "工程问题")).cardQuestionType, "工程问题")
+    }
+
+    func testCardTagsReserveQuestionTypeSpaceOnlyBesideFirstTag() {
+        let longTag = String(repeating: "结合上下文判断", count: 8)
+        let starred = Set([longTag])
+        let fullWidth = LibraryKnowledgePointTagLayout.estimatedHeight(
+            for: ["考点", longTag], width: 160, starredPoints: starred
+        )
+        XCTAssertEqual(LibraryKnowledgePointTagLayout.estimatedHeight(
+            for: ["考点", longTag], width: 160, starredPoints: starred, firstTagTrailingSpace: 56
+        ), fullWidth)
+        XCTAssertGreaterThan(LibraryKnowledgePointTagLayout.estimatedHeight(
+            for: [longTag, "考点"], width: 160, starredPoints: starred, firstTagTrailingSpace: 56
+        ), fullWidth)
     }
 
     func testErrorCardUsesSourceNameWithoutQuestionNumber() throws {
@@ -792,6 +898,7 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertNil(rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil))
         XCTAssertEqual(rendered.attribute(.backgroundColor, at: 2, effectiveRange: nil) as? UIColor, .systemYellow)
         let paragraph = rendered.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertGreaterThanOrEqual(paragraph?.headIndent ?? 0, 14)
+        XCTAssertEqual(paragraph?.firstLineHeadIndent, 0)
+        XCTAssertEqual(paragraph?.headIndent, 0)
     }
 }

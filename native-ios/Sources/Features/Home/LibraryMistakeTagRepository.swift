@@ -524,9 +524,9 @@ private enum LibraryMistakeTagRepositoryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyName: "标签名称不能为空。"
-        case .duplicateName: "当前题型已存在同名错因标签。"
+        case .duplicateName: "当前题型已存在同名错因。"
         case .sameScope: "目标题型与当前题型相同。"
-        case .stale: "错因标签目录已变化，请重新打开后重试。"
+        case .stale: "错因目录已变化，请重新打开后重试。"
         }
     }
 }

@@ -310,6 +310,10 @@ enum LibraryDraftStore {
         if scope.reviewSource == .real,
            let legacyData = UserDefaults.standard.data(forKey: legacyKey(kind: kind, scope: scope)),
            let legacySnapshot = try? JSONDecoder().decode(LibraryDraftSnapshot.self, from: legacyData) {
+            if kind == .notes {
+                UserDefaults.standard.set(legacyData, forKey: storageKey)
+                UserDefaults.standard.removeObject(forKey: legacyKey(kind: kind, scope: scope))
+            }
             return legacySnapshot
         }
         guard kind == .words, !category.isEmpty,

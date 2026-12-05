@@ -20,10 +20,15 @@ private enum NoteParagraphMetrics {
     static let bulletTrailingGap: CGFloat = 15
     static let numberTrailingGap: CGFloat = 12
     static let listTextIndent = bulletLeadingGap + bulletDiameter + bulletTrailingGap
-    static let quoteIndent: CGFloat = 25
+    static let quoteGutter: CGFloat = 8
     static let quoteRuleWidth: CGFloat = 3
+    static let quoteIconSize: CGFloat = 18
+    static let quoteIconLeadingGap: CGFloat = 5
+    static let quoteIconTrailingGap: CGFloat = 6
+    static let quoteSymbol = "quote.bubble.fill"
     static let calloutInset: CGFloat = 22
-    static let calloutVerticalInset: CGFloat = 20
+    static let calloutVerticalInset: CGFloat = 8
+    static let calloutParagraphInset: CGFloat = 14
     static let calloutRadius: CGFloat = 10
     static let dividerHeight: CGFloat = 28
     static let hairline: CGFloat = 1
@@ -38,12 +43,14 @@ private enum NoteParagraphMetrics {
     }
 }
 
-private enum NativeRichTextNoteFormatting {
+enum NativeRichTextNoteFormatting {
     static let quoteKey = NSAttributedString.Key("com.kaogong.note.quote")
     static let listKey = NSAttributedString.Key("com.kaogong.note.list-item")
     static let blockKey = NSAttributedString.Key("com.kaogong.note.block")
     static let readableSourceStyleKey = NSAttributedString.Key("com.kaogong.note.readable-source-style")
     static let placeholder = "\u{200B}"
+    static let softLineBreak = "\u{2028}"
+    private static let hardLineBreaks = try? NSRegularExpression(pattern: #"\r\n|[\r\n\x{2029}]"#)
     static let markerInset: CGFloat = 3
 
     static func isEmptyBody(_ body: Substring) -> Bool {
@@ -52,10 +59,55 @@ private enum NativeRichTextNoteFormatting {
 
     static func paragraphRange(in source: NSString, selection: NSRange) -> NSRange {
         if selection.location == source.length, selection.length == 0,
-           source.length == 0 || [10, 13, 0x2028, 0x2029].contains(source.character(at: source.length - 1)) {
+           source.length == 0 || [10, 13, 0x2029].contains(source.character(at: source.length - 1)) {
             return selection
         }
         return source.paragraphRange(for: selection)
+    }
+
+    static func continuingTextBlock(
+        with insertion: NSAttributedString, in document: NSAttributedString, replacing selection: NSRange
+    ) -> NSAttributedString? {
+        guard insertion.length > 0, selection.location >= 0, selection.length >= 0,
+              NSMaxRange(selection) <= document.length else { return nil }
+        let text = document.string as NSString
+        let caret = NSRange(location: selection.location, length: 0)
+        let paragraph = paragraphRange(in: text, selection: caret)
+        guard paragraph.length > 0 else { return nil }
+        let context = document.attributes(at: paragraph.location, effectiveRange: nil)
+        guard let block = Self.block(in: context), block != .divider else { return nil }
+        var contentEnd = 0
+        text.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: caret)
+        guard NSMaxRange(selection) <= contentEnd else { return nil }
+
+        let wholeInsertion = NSRange(location: 0, length: insertion.length)
+        var hasStandaloneContent = false
+        insertion.enumerateAttributes(in: wholeInsertion) { attributes, _, stop in
+            if attributes[.attachment] != nil
+                || attributes[listKey] != nil
+                || attributes[NativeRichTextPastePolicy.semanticHeadingParagraph] != nil
+                || Self.block(in: attributes) != nil {
+                hasStandaloneContent = true
+                stop.pointee = true
+            }
+        }
+        guard !hasStandaloneContent else { return nil }
+
+        let result = NSMutableAttributedString(attributedString: insertion)
+        let matches = hardLineBreaks?.matches(in: insertion.string, range: wholeInsertion) ?? []
+        for lineBreak in matches.reversed() {
+            result.replaceCharacters(in: lineBreak.range, with: softLineBreak)
+        }
+        if NSMaxRange(selection) == contentEnd, result.string.hasSuffix(softLineBreak) {
+            result.append(NSAttributedString(string: placeholder, attributes: context))
+        }
+        let body = NSRange(location: 0, length: result.length)
+        result.addAttribute(blockKey, value: block.rawValue, range: body)
+        if block.includesQuote { result.addAttribute(quoteKey, value: true, range: body) }
+        if let style = context[.paragraphStyle] {
+            result.addAttribute(.paragraphStyle, value: style, range: body)
+        }
+        return result
     }
 
     static func isNeutralBackground(_ value: Any?) -> Bool {
@@ -126,12 +178,12 @@ private enum NativeRichTextNoteFormatting {
                 text.addAttribute(quoteKey, value: true, range: range)
             }
             let boxInset = block.includesCallout ? NoteParagraphMetrics.calloutInset : 0
-            style.headIndent = (block.includesQuote ? NoteParagraphMetrics.quoteIndent : 0) + boxInset
+            style.headIndent = boxInset
             style.firstLineHeadIndent = style.headIndent
             style.tailIndent = -boxInset
             style.minimumLineHeight = NoteParagraphMetrics.lineHeight
-            style.paragraphSpacingBefore = block.includesCallout ? NoteParagraphMetrics.calloutVerticalInset + 12 : 2
-            style.paragraphSpacing = block.includesCallout ? NoteParagraphMetrics.calloutVerticalInset + 12 : 4
+            style.paragraphSpacingBefore = block.includesCallout ? NoteParagraphMetrics.calloutParagraphInset : 2
+            style.paragraphSpacing = block.includesCallout ? NoteParagraphMetrics.calloutParagraphInset : 4
             if block == .divider {
                 style.paragraphSpacingBefore = 0
                 style.paragraphSpacing = 0
@@ -241,6 +293,7 @@ private enum RichTextCommandKind: Equatable {
     case paragraphHighlight(RichTextColor)
     case border
     case quote
+    case quoteLineBreak
     case code
     case table(RichTextTable)
     case image(String, NativeRichTextInsertionTarget)
@@ -478,8 +531,23 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
     private var captionFrame: CGRect? {
         guard let caption, let emptyBodyCaret, let first = textLineFragments.first else { return nil }
         let size = (caption as NSString).size(withAttributes: captionAttributes)
-        return CGRect(x: emptyBodyCaret.indent, y: first.typographicBounds.midY - size.height / 2,
+        let x = quoteIconFrame.map { $0.maxX + NoteParagraphMetrics.quoteIconTrailingGap } ?? emptyBodyCaret.indent
+        return CGRect(x: x, y: first.typographicBounds.midY - size.height / 2,
                       width: size.width, height: size.height)
+    }
+
+    private var quoteIconFrame: CGRect? {
+        guard block?.includesQuote == true, caption != nil,
+              let emptyBodyCaret, let first = textLineFragments.first else { return nil }
+        let size = NoteParagraphMetrics.quoteIconSize
+        return CGRect(x: emptyBodyCaret.indent + NoteParagraphMetrics.quoteIconLeadingGap,
+                      y: first.typographicBounds.midY - size / 2, width: size, height: size)
+    }
+
+    private func quoteRuleFrame(in frame: CGRect) -> CGRect {
+        let textInset = block?.includesCallout == true ? NoteParagraphMetrics.calloutInset : 0
+        return CGRect(x: frame.minX + textInset - NoteParagraphMetrics.quoteGutter + 1, y: frame.minY,
+                      width: NoteParagraphMetrics.quoteRuleWidth, height: frame.height)
     }
 
     override var renderingSurfaceBounds: CGRect {
@@ -487,8 +555,12 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
         if block != nil {
             let padding = block?.includesCallout == true ? NoteParagraphMetrics.calloutVerticalInset + 1 : 0
             bounds = bounds.union(drawingArea.insetBy(dx: 0, dy: -padding))
+            if block?.includesQuote == true, !drawingArea.isNull {
+                bounds = bounds.union(quoteRuleFrame(in: drawingArea))
+            }
         }
         if let bulletFrame { bounds = bounds.union(bulletFrame.insetBy(dx: -1, dy: -1)) }
+        if let quoteIconFrame { bounds = bounds.union(quoteIconFrame) }
         if let captionFrame { bounds = bounds.union(captionFrame) }
         return bounds
     }
@@ -526,6 +598,17 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
 
         guard let caption, let captionFrame else { return }
         UIGraphicsPushContext(context)
+        if let quoteIconFrame {
+            let icon = quoteIconFrame.offsetBy(dx: point.x, dy: point.y)
+            if let image = UIImage(systemName: NoteParagraphMetrics.quoteSymbol) {
+                image.withTintColor(.systemBlue, renderingMode: .alwaysOriginal).draw(in: icon)
+            } else {
+                ("“" as NSString).draw(at: icon.origin, withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 18, weight: .bold),
+                    .foregroundColor: UIColor.systemBlue
+                ])
+            }
+        }
         (caption as NSString).draw(at: captionFrame.offsetBy(dx: point.x, dy: point.y).origin, withAttributes: captionAttributes)
         UIGraphicsPopContext()
     }
@@ -542,10 +625,8 @@ private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
             context.strokePath()
         }
         if block.includesQuote {
-            let inset = block.includesCallout ? NoteParagraphMetrics.calloutInset : 0
             context.setFillColor(NoteParagraphMetrics.markerInk.cgColor)
-            context.fill(CGRect(x: frame.minX + inset, y: frame.minY,
-                                width: NoteParagraphMetrics.quoteRuleWidth, height: frame.height))
+            context.fill(quoteRuleFrame(in: frame))
         }
         if block == .divider {
             context.setFillColor(NoteParagraphMetrics.dividerInk.cgColor)
@@ -895,7 +976,8 @@ struct NativeRichTextEditor: View {
                     colorMenu
                     formatButton(.numbers, "list.number", active: selectionState.isNumbered, label: "有序列表")
                     formatButton(.bullets, "list.bullet", active: selectionState.isBulleted, label: "无序列表")
-                    formatButton(.quote, "text.quote", active: selectionState.isQuoted, label: "引用")
+                    formatButton(.quote, noteFormatting ? NoteParagraphMetrics.quoteSymbol : "text.quote",
+                                 active: selectionState.isQuoted, label: "引用")
                     formatButton(.border, "rectangle", active: selectionState.isBordered, label: noteFormatting ? "标注" : "边框")
                     formatButton(.indent, "increase.indent")
                     formatButton(.outdent, "decrease.indent")
@@ -1029,6 +1111,9 @@ struct NativeRichTextEditor: View {
                 } label: { Label("流程图", systemImage: "point.3.connected.trianglepath.dotted") }
             }
             Button { run(.divider) } label: { Label("分割线", systemImage: "minus") }
+            if noteFormatting, selectionState.isQuoted {
+                Button { run(.quoteLineBreak) } label: { Label("引用内换行", systemImage: "return") }
+            }
             Button {
                 activeEditorSession.setAuxiliaryPanelPresented(true)
                 formulaEditor = selectedFormula ?? RichTextFormula()
@@ -1089,7 +1174,9 @@ struct NativeRichTextEditor: View {
                 }
             }
             Divider()
-            Button { run(.quote) } label: { Label("引用", systemImage: "text.quote") }
+            Button { run(.quote) } label: {
+                Label("引用", systemImage: noteFormatting ? NoteParagraphMetrics.quoteSymbol : "text.quote")
+            }
             Button { run(.bullets) } label: { Label("无序列表", systemImage: "list.bullet") }
             Button { run(.numbers) } label: { Label("有序列表", systemImage: "list.number") }
             if noteFormatting {
@@ -1515,7 +1602,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         view.isScrollEnabled = false
         view.isUserInteractionEnabled = onTapTextOffset != nil
             && (!requiresPreparedSnapshot || preparedSnapshot != nil)
-        view.textContainerInset = .zero
+        view.textContainerInset = UIEdgeInsets(top: 0, left: noteFormatting ? NoteParagraphMetrics.quoteGutter : 0, bottom: 0, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1536,6 +1623,8 @@ struct NativeRichTextDisplay: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
+        let leadingInset = noteFormatting ? NoteParagraphMetrics.quoteGutter : 0
+        if view.textContainerInset.left != leadingInset { view.textContainerInset.left = leadingInset }
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = accessibilityIdentifier
         view.isUserInteractionEnabled = onTapTextOffset != nil
@@ -1555,7 +1644,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        var tableWidth = max(80, floor(width))
+        var tableWidth = max(80, floor(width - uiView.textContainerInset.left - uiView.textContainerInset.right))
         if tableAppearance == .wordDetail {
             tableWidth = min(tableWidth, NativeTableAttachment.defaultDisplayWidth)
         }
@@ -2171,6 +2260,7 @@ private final class RichTextPasteTextView: UITextView {
     var onLayout: ((UITextView) -> Void)?
     var onBoundsChange: ((UITextView) -> Void)?
     var onBackspace: ((UITextView) -> Bool)?
+    var onShiftReturn: ((UITextView) -> Bool)?
     var focusOnceAttached: (() -> Void)?
     var alignsEmptyNoteCaret = false
     private var lastReportedBoundsSize: CGSize?
@@ -2200,6 +2290,14 @@ private final class RichTextPasteTextView: UITextView {
     override func deleteBackward() {
         if onBackspace?(self) == true { return }
         super.deleteBackward()
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.count == 1, markedTextRange == nil, let key = presses.first?.key,
+           key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter,
+           key.modifierFlags.intersection([.shift, .control, .alternate, .command]) == .shift,
+           onShiftReturn?(self) == true { return }
+        super.pressesBegan(presses, with: event)
     }
 
     override func caretRect(for position: UITextPosition) -> CGRect {
@@ -2364,6 +2462,9 @@ private struct RichTextTextView: UIViewRepresentable {
         view.onBackspace = { [weak coordinator = context.coordinator] textView in
             coordinator?.handleNoteBackspace(in: textView) ?? false
         }
+        view.onShiftReturn = { [weak coordinator = context.coordinator] textView in
+            coordinator?.handleQuoteLineBreak(in: textView, range: textView.selectedRange) ?? false
+        }
         view.alignsEmptyNoteCaret = noteFormatting
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
         view.onLayout = { [weak coordinator = context.coordinator] textView in
@@ -2380,10 +2481,10 @@ private struct RichTextTextView: UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
         if growsWithContent {
             view.isScrollEnabled = false
-            view.textContainerInset = .zero
+            view.textContainerInset = UIEdgeInsets(top: 0, left: noteFormatting ? NoteParagraphMetrics.quoteGutter : 0, bottom: 0, right: 0)
             view.textContainer.lineFragmentPadding = 0
             if let initialSelectionWidth, initialSelectionWidth.isFinite, initialSelectionWidth > 0 {
-                view.textContainer.size.width = initialSelectionWidth
+                view.textContainer.size.width = max(1, initialSelectionWidth - view.textContainerInset.left)
             }
             view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
@@ -2937,8 +3038,13 @@ private struct RichTextTextView: UIViewRepresentable {
             let isComposing = textView.markedTextRange != nil
             connectedSession?.setComposingText(isComposing)
             guard !isComposing else { return }
-            if parent.noteFormatting, let bodyStart = emptyListBodyStart(for: textView) {
-                textView.selectedRange = NSRange(location: bodyStart, length: 0)
+            if parent.noteFormatting {
+                let selection = textView.selectedRange
+                let anchored = noteBodySelection(in: textView, selection: selection)
+                if anchored != selection {
+                    textView.selectedRange = anchored
+                    useStoredNoteParagraphStyle(in: textView, at: anchored.location)
+                }
             }
             rememberSelection(textView.selectedRange)
             let tableMatch = tableAttachment(near: textView.selectedRange, view: textView)
@@ -2975,7 +3081,20 @@ private struct RichTextTextView: UIViewRepresentable {
             if parent.noteFormatting {
                 if text.isEmpty, textView.selectedRange.length == 0,
                    NSMaxRange(range) == textView.selectedRange.location, handleNoteBackspace(in: textView) { return false }
-                if text == "\n", handleNoteReturn(in: textView, range: range) { return false }
+                let isReturn = text == "\n" || text == "\r" || text == "\r\n"
+                if isReturn, handleNoteReturn(in: textView, range: range) { return false }
+                if !isReturn, text.rangeOfCharacter(from: .newlines) != nil,
+                   insertTextBlockContinuation(
+                    NSAttributedString(
+                        string: text, attributes: NativeRichTextNoteFormatting.plainAttributes(from: textView.typingAttributes)
+                    ),
+                    replacing: range, in: textView
+                   ) {
+                    return false
+                }
+                if !text.isEmpty, text != "\n", hasNoteBodyAnchor(before: range.location, in: textView) {
+                    useStoredNoteParagraphStyle(in: textView, at: range.location)
+                }
             }
             if text.isEmpty, range.length == 1, removeEmptyListPrefixBeforeBackspace(in: textView, range: range) {
                 return false
@@ -3048,19 +3167,55 @@ private struct RichTextTextView: UIViewRepresentable {
             NativeRichTextNoteFormatting.paragraphRange(in: view.textStorage.string as NSString, selection: selection)
         }
 
-        private func emptyListBodyStart(for view: UITextView) -> Int? {
-            let selection = view.selectedRange
-            guard selection.length == 0, selection.location < view.textStorage.length else { return nil }
+        private func noteBodySelection(in view: UITextView, selection: NSRange) -> NSRange {
+            guard selection.length == 0, selection.location < view.textStorage.length else { return selection }
             let paragraph = noteParagraphRange(in: view, selection: selection)
-            guard paragraph.length > 0,
-                  view.textStorage.attribute(NativeRichTextNoteFormatting.listKey, at: paragraph.location, effectiveRange: nil) as? Bool == true
-            else { return nil }
-            let text = (view.textStorage.string as NSString).substring(with: paragraph)
-            guard let marker = NoteListMarker.read(text) else { return nil }
-            let bodyStart = paragraph.location + marker.prefix.utf16.count
-            guard selection.location < bodyStart,
-                  NativeRichTextNoteFormatting.isEmptyBody(text.dropFirst(marker.prefix.count)) else { return nil }
-            return bodyStart
+            guard paragraph.length > 0 else { return selection }
+            let attributes = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
+            let block = NativeRichTextNoteFormatting.block(in: attributes)
+            let source = view.textStorage.string as NSString
+            var caret = selection.location
+            var bodyStart = paragraph.location
+            if attributes[NativeRichTextNoteFormatting.listKey] as? Bool == true {
+                let text = source.substring(with: paragraph)
+                guard let marker = NoteListMarker.read(text) else { return selection }
+                bodyStart += marker.prefix.utf16.count
+                if caret < bodyStart, NativeRichTextNoteFormatting.isEmptyBody(text.dropFirst(marker.prefix.count)) {
+                    caret = bodyStart
+                }
+            } else if block == nil || block == .divider {
+                return selection
+            }
+            if caret < NSMaxRange(paragraph), source.character(at: caret) == 0x200B,
+               caret == bodyStart || (caret > bodyStart && source.character(at: caret - 1) == 0x2028) {
+                caret += 1
+            }
+            return NSRange(location: caret, length: 0)
+        }
+
+        private func useStoredNoteParagraphStyle(in view: UITextView, at location: Int) {
+            guard location >= 0, location <= view.textStorage.length else { return }
+            let paragraph = noteParagraphRange(in: view, selection: NSRange(location: location, length: 0))
+            guard paragraph.length > 0 else { return }
+            let stored = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
+            let block = NativeRichTextNoteFormatting.block(in: stored)
+            let isList = stored[NativeRichTextNoteFormatting.listKey] as? Bool == true
+            guard block != .divider, block != nil || isList,
+                  let style = stored[.paragraphStyle] as? NSParagraphStyle else { return }
+            let keys = [NativeRichTextNoteFormatting.blockKey, NativeRichTextNoteFormatting.quoteKey, NativeRichTextNoteFormatting.listKey]
+            var typing = view.typingAttributes
+            let sameStyle = (typing[.paragraphStyle] as? NSParagraphStyle)?.isEqual(style) == true
+            let sameFormat = NativeRichTextNoteFormatting.block(in: typing) == block
+                && (typing[NativeRichTextNoteFormatting.listKey] as? Bool == true) == isList
+            guard !sameStyle || !sameFormat else { return }
+            typing[.paragraphStyle] = style
+            for key in keys { typing[key] = stored[key] }
+            view.typingAttributes = typing
+        }
+
+        private func hasNoteBodyAnchor(before location: Int, in view: UITextView) -> Bool {
+            location > 0 && location <= view.textStorage.length
+                && (view.textStorage.string as NSString).character(at: location - 1) == 0x200B
         }
 
         private func noteTextWithoutPlaceholder(_ text: String) -> String {
@@ -3242,10 +3397,18 @@ private struct RichTextTextView: UIViewRepresentable {
             let marker = NoteListMarker.read(in: paragraph)
             let attributes = noteAttributes(in: paragraph, view: view, after: marker)
             let block = NativeRichTextNoteFormatting.block(in: attributes)
-            guard marker != nil || (block != nil && block != .divider) else { return false }
-            let prefixLength = marker?.prefix.utf16.count ?? 0
+            if block?.includesQuote == true {
+                return exitQuote(in: view, paragraph: paragraph, paragraphRange: paragraphRange, selection: range, attributes: attributes)
+            }
+            if let block, block != .divider {
+                return handleNoteTextBlockReturn(
+                    in: view, paragraph: paragraph, paragraphRange: paragraphRange, selection: range, attributes: attributes
+                )
+            }
+            guard let marker else { return false }
+            let prefixLength = marker.prefix.utf16.count
             let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
-            if noteTextWithoutPlaceholder(String(paragraph.string.dropFirst(marker?.prefix.count ?? 0))).isEmpty {
+            if noteTextWithoutPlaceholder(String(paragraph.string.dropFirst(marker.prefix.count))).isEmpty {
                 let cleared = NSMutableAttributedString(attributedString: paragraph)
                 clearNoteBlock(in: cleared, marker: marker, attributes: attributes)
                 return commitNoteEdit(cleared, in: paragraphRange,
@@ -3258,24 +3421,18 @@ private struct RichTextTextView: UIViewRepresentable {
             let first = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(from: NSRange(location: 0, length: start)))
             let second = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(from: NSRange(location: end, length: paragraph.length - end)))
             first.append(NSAttributedString(string: "\n", attributes: attributes))
-            let nextPrefix: Int
-            if let marker {
-                if noteTextWithoutPlaceholder(second.string).isEmpty, !second.string.contains(NativeRichTextNoteFormatting.placeholder) {
-                    addNotePlaceholder(to: second, attributes: attributes)
-                }
-                if let style = attributes[.paragraphStyle], second.length > 0 {
-                    second.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: second.length))
-                }
-                NoteListMarker.apply(marker.kind.next, to: second, oldMarker: nil)
-                nextPrefix = marker.kind.next.prefix.utf16.count
-            } else {
-                clearNoteBlock(in: second, marker: nil, attributes: attributes)
-                nextPrefix = 0
+            if noteTextWithoutPlaceholder(second.string).isEmpty, !second.string.contains(NativeRichTextNoteFormatting.placeholder) {
+                addNotePlaceholder(to: second, attributes: attributes)
             }
-            let caret = paragraphRange.location + first.length + nextPrefix
+            if let style = attributes[.paragraphStyle], second.length > 0 {
+                second.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: second.length))
+            }
+            let next = marker.kind.next
+            NoteListMarker.apply(next, to: second, oldMarker: nil)
+            let caret = paragraphRange.location + first.length + next.prefix.utf16.count
             first.append(second)
             var target = paragraphRange
-            if case let .number(number)? = marker?.kind {
+            if case let .number(number) = marker.kind {
                 let source = view.textStorage.string as NSString
                 let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.firstLineHeadIndent
                 var expected = number + 1
@@ -3290,9 +3447,109 @@ private struct RichTextTextView: UIViewRepresentable {
                     target.length += nextRange.length
                 }
             }
-            return commitNoteEdit(first, in: target,
-                                  selection: NSRange(location: caret, length: 0), view: view,
-                                  typingAttributes: marker == nil ? plain : nil)
+            return commitNoteEdit(first, in: target, selection: NSRange(location: caret, length: 0), view: view)
+        }
+
+        fileprivate func handleQuoteLineBreak(in view: UITextView, range: NSRange) -> Bool {
+            guard parent.noteFormatting, view.markedTextRange == nil,
+                  connectedSession?.isInputLocked != true, inlineBlockEdit == nil,
+                  validSelection(range, in: view) else { return false }
+            let paragraph = noteParagraphRange(in: view, selection: NSRange(location: range.location, length: 0))
+            guard paragraph.length > 0,
+                  NativeRichTextNoteFormatting.isQuoted(view.textStorage, at: paragraph.location) else { return false }
+            let attributes = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
+            let lineBreak = NSAttributedString(
+                string: NativeRichTextNoteFormatting.softLineBreak,
+                attributes: NativeRichTextNoteFormatting.plainAttributes(from: attributes)
+            )
+            return insertTextBlockContinuation(lineBreak, replacing: range, in: view)
+        }
+
+        private func exitQuote(
+            in view: UITextView, paragraph: NSAttributedString, paragraphRange: NSRange, selection: NSRange,
+            attributes: [NSAttributedString.Key: Any]
+        ) -> Bool {
+            let source = paragraph.string as NSString
+            var contentEnd = 0
+            source.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: 0, length: 0))
+            let start = selection.location - paragraphRange.location
+            let end = start + selection.length
+            guard start >= 0, end <= contentEnd else { return false }
+
+            let trailing = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(
+                from: NSRange(location: end, length: paragraph.length - end)
+            ))
+            let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
+            clearNoteBlock(in: trailing, marker: nil, attributes: plain)
+            var retainedLength = start
+            while retainedLength > 0, [0x200B, 0x2028].contains(source.character(at: retainedLength - 1)) {
+                retainedLength -= 1
+            }
+            let retained = NSRange(location: 0, length: retainedLength)
+            let replacement = NSMutableAttributedString(string: "")
+            if !noteTextWithoutPlaceholder(source.substring(with: retained)).isEmpty {
+                replacement.append(paragraph.attributedSubstring(from: retained))
+                replacement.append(NSAttributedString(string: "\n", attributes: attributes))
+            }
+            let caret = paragraphRange.location + replacement.length
+            replacement.append(trailing)
+            return commitNoteEdit(replacement, in: paragraphRange, selection: NSRange(location: caret, length: 0),
+                                  view: view, typingAttributes: plain)
+        }
+
+        private func handleNoteTextBlockReturn(
+            in view: UITextView, paragraph: NSAttributedString, paragraphRange: NSRange, selection: NSRange,
+            attributes: [NSAttributedString.Key: Any]
+        ) -> Bool {
+            let source = paragraph.string as NSString
+            var contentEnd = 0
+            source.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: 0, length: 0))
+            let start = selection.location - paragraphRange.location
+            let end = start + selection.length
+            guard start >= 0, end <= contentEnd else { return false }
+            let softBreak = NativeRichTextNoteFormatting.softLineBreak
+            let preceding = source.range(of: softBreak, options: .backwards, range: NSRange(location: 0, length: start))
+            let following = source.range(of: softBreak, options: [], range: NSRange(location: end, length: contentEnd - end))
+            let lineStart = preceding.location == NSNotFound ? 0 : NSMaxRange(preceding)
+            let lineEnd = following.location == NSNotFound ? contentEnd : following.location
+            let line = source.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
+            guard noteTextWithoutPlaceholder(line).isEmpty else {
+                let anchor = end == lineEnd ? NativeRichTextNoteFormatting.placeholder : ""
+                let continuation = NSAttributedString(string: softBreak + anchor, attributes: attributes)
+                return commitNoteEdit(
+                    continuation, in: selection,
+                    selection: NSRange(location: selection.location + continuation.length, length: 0),
+                    view: view, typingAttributes: attributes
+                )
+            }
+
+            let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
+            let hasPreviousLine = preceding.location != NSNotFound
+            let hasNextLine = following.location != NSNotFound
+            if !hasPreviousLine && !hasNextLine {
+                let cleared = NSMutableAttributedString(attributedString: paragraph)
+                clearNoteBlock(in: cleared, marker: nil, attributes: attributes)
+                return commitNoteEdit(
+                    cleared, in: paragraphRange, selection: NSRange(location: paragraphRange.location, length: 0),
+                    view: view, typingAttributes: plain
+                )
+            }
+
+            let replacement = NSMutableAttributedString(string: "")
+            if hasPreviousLine {
+                replacement.append(NSAttributedString(string: "\n", attributes: attributes))
+            }
+            // Preserve a writable plain paragraph before any following text.
+            if hasNextLine || contentEnd < paragraph.length {
+                replacement.append(NSAttributedString(string: "\n", attributes: plain))
+            }
+            let replacedStart = hasPreviousLine ? preceding.location : lineStart
+            let replacedEnd = hasNextLine ? NSMaxRange(following) : paragraph.length
+            let target = NSRange(location: paragraphRange.location + replacedStart, length: replacedEnd - replacedStart)
+            return commitNoteEdit(
+                replacement, in: target, selection: NSRange(location: target.location + (hasPreviousLine ? 1 : 0), length: 0),
+                view: view, typingAttributes: plain
+            )
         }
 
         @discardableResult
@@ -3302,12 +3559,16 @@ private struct RichTextTextView: UIViewRepresentable {
         ) -> Bool {
             guard replaceAttributed(replacement, in: target, view: view, preservesSelection: true) else { return false }
             userEditRevision &+= 1
+            let selection = noteBodySelection(in: view, selection: selection)
             view.selectedRange = selection
-            if let typingAttributes { view.typingAttributes = typingAttributes }
-            else if selection.length == 0, selection.location < view.textStorage.length {
-                view.typingAttributes = view.textStorage.attributes(at: selection.location, effectiveRange: nil)
+            if let typingAttributes {
+                view.typingAttributes = typingAttributes
             } else if selection.length == 0 {
-                view.typingAttributes = NativeRichTextNoteFormatting.plainAttributes(from: view.typingAttributes)
+                let hasAnchor = hasNoteBodyAnchor(before: selection.location, in: view)
+                let typingOffset = selection.location - (hasAnchor ? 1 : 0)
+                view.typingAttributes = typingOffset < view.textStorage.length
+                    ? view.textStorage.attributes(at: typingOffset, effectiveRange: nil)
+                    : NativeRichTextNoteFormatting.plainAttributes(from: view.typingAttributes)
             }
             if parent.readableNoteSpacing { restoreReadableTypingSpacing(in: view) }
             rememberSelection(selection)
@@ -3363,6 +3624,19 @@ private struct RichTextTextView: UIViewRepresentable {
             )
         }
 
+        private func insertTextBlockContinuation(
+            _ insertion: NSAttributedString, replacing range: NSRange, in view: UITextView
+        ) -> Bool {
+            guard let continuation = NativeRichTextNoteFormatting.continuingTextBlock(
+                with: insertion, in: view.textStorage, replacing: range
+            ) else { return false }
+            return commitNoteEdit(
+                continuation, in: range,
+                selection: NSRange(location: range.location + continuation.length, length: 0),
+                view: view, typingAttributes: continuation.attributes(at: continuation.length - 1, effectiveRange: nil)
+            )
+        }
+
         func handlePaste(_ textView: UITextView) -> Bool {
             guard connectedSession?.isInputLocked != true, closeInlineBlockField(in: textView) else { return true }
             guard textView.markedTextRange == nil else { return false }
@@ -3385,6 +3659,10 @@ private struct RichTextTextView: UIViewRepresentable {
             }
             let prepared: NSAttributedString
             if parent.noteFormatting {
+                if insertTextBlockContinuation(replacement, replacing: range, in: textView) {
+                    LibraryPerformanceLog.event("note.paste.applied revision=\(documentRevision) textBlockContinuation=true")
+                    return true
+                }
                 let noteFormatted = RichTextTextView.applyingNoteInsertionParagraphContext(
                     replacement,
                     from: textView,
@@ -3776,13 +4054,11 @@ private struct RichTextTextView: UIViewRepresentable {
             } else if headingSizes.isEmpty, let htmlData {
                 headingSizes = RichTextTextView.semanticHeadingSizes(in: htmlData)
             }
-            if !parent.noteFormatting {
-                RichTextTextView.markSourceParagraphSemantics(
-                    in: richText,
-                    metadata: paragraphMetadata,
-                    semanticHeadingSizes: headingSizes
-                )
-            }
+            RichTextTextView.markSourceParagraphSemantics(
+                in: richText,
+                metadata: paragraphMetadata,
+                semanticHeadingSizes: headingSizes
+            )
             normalizeResidualMarkdownBold(in: richText)
             RichTextTextView.normalizePastedFonts(in: richText, semanticHeadingSizes: headingSizes)
             if parent.noteFormatting {
@@ -4044,6 +4320,8 @@ private struct RichTextTextView: UIViewRepresentable {
             case .quote:
                 if parent.noteFormatting { editNoteParagraphs(.quote, view: view, selection: range); restoreSelection = false }
                 else { toggleQuote(view: view, range: range) }
+            case .quoteLineBreak:
+                restoreSelection = !handleQuoteLineBreak(in: view, range: range)
             case .border:
                 if parent.noteFormatting { editNoteParagraphs(.callout, view: view, selection: range); restoreSelection = false }
                 else { toggleBorder(view: view, range: range) }
@@ -5284,10 +5562,6 @@ private struct RichTextTextView: UIViewRepresentable {
             result.deleteCharacters(in: NSRange(location: paragraphRange.location, length: 2))
             paragraphRange = (result.string as NSString).paragraphRange(for: NSRange(location: paragraphRange.location, length: 0))
             guard result.length > 0, paragraphRange.length > 0 else { continue }
-            let style = (result.attribute(.paragraphStyle, at: min(paragraphRange.location, max(0, result.length - 1)), effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-            style.headIndent = NoteParagraphMetrics.quoteIndent
-            style.firstLineHeadIndent = style.headIndent
-            result.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
             result.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
         }
 
@@ -5406,8 +5680,6 @@ private struct RichTextTextView: UIViewRepresentable {
                 style.tailIndent = CGFloat(indent.tailIndent)
             }
             if quoted {
-                style.headIndent = max(style.headIndent, NoteParagraphMetrics.quoteIndent)
-                style.firstLineHeadIndent = max(style.firstLineHeadIndent, NoteParagraphMetrics.quoteIndent)
                 style.paragraphSpacing = max(style.paragraphSpacing, 5)
                 result.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
                 NativeRichTextNoteFormatting.removeNeutralQuoteBackground(in: result, range: paragraphRange)
@@ -5525,7 +5797,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 style.minimumLineHeight = 0
                 style.maximumLineHeight = 0
                 style.lineHeightMultiple = 0
-            case .list, .table, .protectedBlock:
+            case .list, .table, .callout, .protectedBlock:
                 break
             }
             if let previous = paragraphs.last,
@@ -5562,7 +5834,8 @@ private struct RichTextTextView: UIViewRepresentable {
         contentRange: NSRange
     ) -> NativeRichTextNoteSpacingRole {
         if let block = NativeRichTextNoteFormatting.block(in: attributes) {
-            return block == .quote ? .quote : .protectedBlock
+            if block.includesCallout { return .callout }
+            return block.includesQuote ? .quote : .protectedBlock
         }
         if attributes[NativeRichTextNoteFormatting.listKey] != nil { return .list }
         var attachmentRole: NativeRichTextNoteSpacingRole?
@@ -5808,10 +6081,6 @@ private struct RichTextTextView: UIViewRepresentable {
         while cursor < limit {
             let paragraphRange = nsText.paragraphRange(for: NSRange(location: cursor, length: 0))
             guard paragraphRange.length > 0, paragraphRange.location < value.length else { break }
-            let style = (value.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-            style.headIndent = 12
-            style.firstLineHeadIndent = 12
-            value.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
             value.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
             cursor = NSMaxRange(paragraphRange)
         }
@@ -6071,7 +6340,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 body = "<p><br></p>"
             } else {
                 let fragment = value.attributedSubstring(from: contentRange)
-                let inner = noteInlineHTML(from: fragment)
+                let inner = noteInlineHTML(from: fragment, preservesPlaceholder: block == .divider)
                 if inner.isEmpty {
                     body = "<p><br></p>"
                 } else if let headingLevel {
@@ -6129,7 +6398,7 @@ private struct RichTextTextView: UIViewRepresentable {
         return isUniformHeading ? level : nil
     }
 
-    private static func noteInlineHTML(from fragment: NSAttributedString) -> String {
+    private static func noteInlineHTML(from fragment: NSAttributedString, preservesPlaceholder: Bool = false) -> String {
         guard fragment.length > 0 else { return "" }
         var output = ""
         let source = fragment.string as NSString
@@ -6139,7 +6408,9 @@ private struct RichTextTextView: UIViewRepresentable {
         func appendPendingRun() {
             guard let range = pendingRange, let style = pendingStyle,
                   range.location >= 0, NSMaxRange(range) <= source.length else { return }
-            let text = source.substring(with: range)
+            let original = source.substring(with: range)
+            let text = preservesPlaceholder ? original : original.replacingOccurrences(of: NativeRichTextNoteFormatting.placeholder, with: "")
+            guard !text.isEmpty else { return }
             let preservesLeadingSpace = range.location == 0
                 || (range.location > 0 && source.character(at: range.location - 1) == 32)
             let preservesTrailingSpace = NSMaxRange(range) == source.length

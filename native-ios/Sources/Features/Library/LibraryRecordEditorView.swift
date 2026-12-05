@@ -313,11 +313,12 @@ struct LibraryRecordEditorView: View {
         .sheet(item: $linkedEditorTarget) { target in
             if let record = records.first(where: { $0.collection == target.collection && $0.recordID == target.recordID }) {
                 NavigationStack {
-                    LibraryRecordEditorView(
-                        kind: target.collection == "errors" ? .errors : .notes,
-                        scope: LibraryScope(subject: record.subject, module: record.module),
-                        record: record
-                    )
+                    let linkedScope = LibraryScope(subject: record.subject, module: record.module)
+                    if target.collection == "notes" {
+                        LibraryNoteDocumentView(scope: linkedScope, record: record)
+                    } else {
+                        LibraryRecordEditorView(kind: .errors, scope: linkedScope, record: record)
+                    }
                 }
             } else {
                 NativeStatusCard(title: "记录不存在", detail: "该站内链接指向的记录可能已被删除", systemImage: "link.badge.plus", color: AppTheme.warning)
@@ -548,7 +549,7 @@ struct LibraryRecordEditorView: View {
                     selectionReferences: activeTags == .knowledgePoint && kind == .errors
                         ? $draft.knowledgePointRefs : nil,
                     onTagMutation: applyTagMutation,
-                    titleOverride: activeTags == .knowledgePoint ? knowledgePointLabel : errorCauseLabel,
+                    titleOverride: activeTags == .knowledgePoint ? knowledgePointLabel : nil,
                     maximumOverride: isQuantityRelations && activeTags == .errorCause
                         ? max(8, splitTags(draft.errorCause).count)
                         : nil
@@ -1002,7 +1003,6 @@ struct LibraryRecordEditorView: View {
     private var isLogicJudgment: Bool {
         draft.subject == "判断推理" && draft.module == SubjectDefinition.argumentReasoningModule
     }
-    private var isAnalogyReasoning: Bool { draft.subject == "判断推理" && draft.module == "类比推理" }
     private var isDataAnalysis: Bool { draft.subject == "资料分析" }
     private var isQuantityRelations: Bool { draft.subject == "数量关系" }
     private var hasPausedQuestionBankAssociation: Bool {
@@ -1014,12 +1014,6 @@ struct LibraryRecordEditorView: View {
         return !paperID.isEmpty || !questionID.isEmpty
     }
     private var knowledgePointLabel: String { isLogicJudgment ? "题干逻辑结构" : "考点" }
-    private var errorCauseLabel: String {
-        if isLogicJudgment { return "选项逻辑作用" }
-        if isAnalogyReasoning { return "二级辨析" }
-        return "错因"
-    }
-
     private var recordTypePicker: some View {
         Picker("题目类型", selection: $draft.type) {
             Text("错题").tag("错题")

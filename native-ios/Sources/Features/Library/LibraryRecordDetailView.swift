@@ -386,7 +386,7 @@ struct LibraryRecordDetailView: View {
         detailSheets
             .navigationDestination(item: $linkedNoteDetailID) { id in
                 if let note = records.first(where: { $0.collection == "notes" && $0.recordID == id }) {
-                    LibraryNoteDetailView(record: note)
+                    LibraryNoteDocumentView(scope: LibraryScope(subject: note.subject, module: note.module), record: note)
                 }
             }
             .navigationDestination(item: $linkedWordDetailTarget) { target in
@@ -1398,7 +1398,7 @@ struct LibraryRecordDetailView: View {
                     metadataTagLine("考点", values: knowledgePoints, emphasis: .strong, tagKind: .knowledgePoint)
                 }
                 if showsMistakeTagAttribute {
-                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
+                    metadataTagLine(ManagedTagKind.mistakeTag.displayTitle, values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
                 }
                 quantityErrorCauseMetadata
             } else {
@@ -1412,7 +1412,7 @@ struct LibraryRecordDetailView: View {
                     metadataTagLine(knowledgePointLabel, values: knowledgePoints, emphasis: .strong, tagKind: .knowledgePoint)
                 }
                 if showsMistakeTagAttribute {
-                    metadataTagLine("错因标签", values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
+                    metadataTagLine(ManagedTagKind.mistakeTag.displayTitle, values: mistakeTags, emphasis: .strong, tagKind: .mistakeTag)
                 }
                 dataAnalysisCauseMetadata
                 if isGraphReasoning {
@@ -2030,7 +2030,7 @@ struct LibraryRecordDetailView: View {
                             .displayNames(from: verbalKnowledgePointReferences)
                             .joined(separator: "、")
                         showVerbalKnowledgePointSelection = true
-                    } else if kind == .errors, label == "错因标签" {
+                    } else if kind == .errors, tagKind == .mistakeTag {
                         mistakeTagReferences = LibraryMistakeTagPolicy.references(from: object)
                         mistakeTagDisplaySelection = LibraryKnowledgePointReferencePolicy
                             .displayNames(from: mistakeTagReferences)
@@ -2337,7 +2337,7 @@ struct LibraryRecordDetailView: View {
         let values = LibraryDataAnalysisCauseLayout.values(in: object)
         if !values.isEmpty {
             let row = HStack(alignment: .top, spacing: 6) {
-                Text("错因：")
+                Text("\(ManagedTagKind.errorCause.displayTitle)：")
                     .fixedSize(horizontal: true, vertical: false)
                     .font(.system(size: 12.5))
                     .foregroundStyle(.primary)
@@ -2359,7 +2359,7 @@ struct LibraryRecordDetailView: View {
                 Button {
                     editingDataAnalysisCauses = LibraryDetailAttribute(
                         key: LibraryDataAnalysisCauseLayout.storageKey(in: object),
-                        label: "错因说明",
+                        label: ManagedTagKind.errorCause.displayTitle,
                         value: values.joined(separator: "\n")
                     )
                 } label: { row }
@@ -2375,13 +2375,13 @@ struct LibraryRecordDetailView: View {
     private var quantityErrorCauseMetadata: some View {
         let values = quantityErrorCauseValues.map(clean).filter { !$0.isEmpty }
         let row = HStack(alignment: .top, spacing: 6) {
-            Text("错因：")
+            Text("\(ManagedTagKind.errorCause.displayTitle)：")
                 .fixedSize(horizontal: true, vertical: false)
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary)
                 .padding(.top, values.isEmpty ? 2 : 4)
             if values.isEmpty {
-                Text("点击添加错因")
+                Text("点击添加说明")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2405,7 +2405,7 @@ struct LibraryRecordDetailView: View {
             Button {
                 editingDataAnalysisCauses = LibraryDetailAttribute(
                     key: "errorCause",
-                    label: "错因说明",
+                    label: ManagedTagKind.errorCause.displayTitle,
                     value: values.joined(separator: "\n")
                 )
             } label: { row }
@@ -2471,7 +2471,7 @@ struct LibraryRecordDetailView: View {
         if label.contains("弱项") {
             return existingAttributeKey(["weaknessTags"], fallback: "weaknessTags")
         }
-        if label.contains("错因") || label.contains("原因") {
+        if label == ManagedTagKind.errorCause.displayTitle {
             if isQuantityRelations { return "errorCause" }
             return existingAttributeKey(["errorCause", "cause", "reason"], fallback: "errorCause")
         }
@@ -2577,7 +2577,7 @@ struct LibraryRecordDetailView: View {
         updated["updatedAt"] = ISO8601DateFormatter().string(from: .now)
         guard JSONSerialization.isValidJSONObject(updated),
               let payload = try? JSONSerialization.data(withJSONObject: updated, options: [.sortedKeys]) else {
-            return "错因标签数据格式无效，修改未保存。"
+            return "错因数据格式无效，修改未保存。"
         }
 
         let previousPayload = record.payload
@@ -2881,12 +2881,6 @@ struct LibraryRecordDetailView: View {
     }
 
     private var knowledgePointLabel: String { isLogicJudgment ? "题干逻辑结构" : "考点" }
-    private var errorCauseLabel: String {
-        if isLogicJudgment { return "选项逻辑作用" }
-        if isAnalogyReasoning { return "二级辨析" }
-        return "错因"
-    }
-
     private func splitTags(_ value: String) -> [String] {
         value.split(whereSeparator: { "、,，".contains($0) })
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3737,7 +3731,7 @@ private struct LibraryDataAnalysisCauseEditor: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                LibraryMultilinePlainTextInput(label: "错因说明", text: $value)
+                LibraryMultilinePlainTextInput(label: attribute.label, text: $value)
                     .padding(12)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.8))

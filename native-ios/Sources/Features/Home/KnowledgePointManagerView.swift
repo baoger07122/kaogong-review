@@ -138,7 +138,7 @@ struct KnowledgePointManagerView: View {
 
     private var scopeTitle: String {
         let scope = module == TagLibraryRepository.sharedQuantityCauseModule ? "数量关系通用" : module
-        return "\(scope) · \(selectedVerbalTypeName ?? kind.rawValue)"
+        return "\(scope) · \(selectedVerbalTypeName ?? kind.displayTitle)"
     }
 
     private var saveScopeTitle: String {
@@ -242,12 +242,12 @@ struct KnowledgePointManagerView: View {
 
                 if kind.groupCategory != nil {
                     Picker("标签类型", selection: $kind) {
-                        ForEach(ManagedTagKind.primaryCases) { Text($0.rawValue).tag($0) }
+                        ForEach(ManagedTagKind.primaryCases) { Text($0.displayTitle).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } else {
                     HStack {
-                        Text("错因说明词库")
+                        Text("说明词库")
                             .font(AppTheme.sectionTitleFont)
                         Spacer()
                         Button("返回标签管理") { kind = .knowledgePoint }
@@ -306,7 +306,7 @@ struct KnowledgePointManagerView: View {
 
                 if visibleTags.isEmpty {
                     NativeStatusCard(
-                        title: kind == .mistakeTag ? "暂无错因标签" : (kind == .knowledgePoint ? "暂无考点" : "暂无\(kind.rawValue)"),
+                        title: "暂无\(kind.displayTitle)",
                         detail: groups.isEmpty ? "点击新增建立当前范围的第一项" : "此分组还没有标签",
                         systemImage: "tag",
                         color: AppTheme.accent
@@ -330,7 +330,7 @@ struct KnowledgePointManagerView: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel("移动\(kind.rawValue)分组：\(name)")
+                                    .accessibilityLabel("移动\(kind.displayTitle)分组：\(name)")
                                     .background {
                                         GeometryReader { proxy in
                                             Color.clear.preference(
@@ -378,7 +378,7 @@ struct KnowledgePointManagerView: View {
                                             .frame(minWidth: 44, minHeight: 44)
                                             .contentShape(Rectangle())
                                     }
-                                    .accessibilityLabel("更改错因标签所属\(errorTypeLabel)：\(name)")
+                                    .accessibilityLabel("更改错因所属\(errorTypeLabel)：\(name)")
                                 } else if kind == .mistakeTag, subject.name == "数量关系" {
                                     Menu {
                                         ForEach(QuantityQuestionTypeRepository.types(records: records).filter { $0 != module }, id: \.self) { type in
@@ -391,7 +391,7 @@ struct KnowledgePointManagerView: View {
                                             .frame(minWidth: 44, minHeight: 44)
                                             .contentShape(Rectangle())
                                     }
-                                    .accessibilityLabel("更改错因标签所属题型：\(name)")
+                                    .accessibilityLabel("更改错因所属题型：\(name)")
                                 }
                                 if kind.groupCategory == nil {
                                     Button { move(name, -1) } label: { Image(systemName: "chevron.up") }.disabled(index == 0)
@@ -399,7 +399,7 @@ struct KnowledgePointManagerView: View {
                                 }
                                 if kind.groupCategory != nil, subject.name != "申论" {
                                     Menu {
-                                        Button(kind == .knowledgePoint ? "移到错因标签" : "移到考点") {
+                                        Button(kind == .knowledgePoint ? "移到错因" : "移到考点") {
                                             beginCategoryMove(name)
                                         }
                                     } label: {
@@ -442,7 +442,7 @@ struct KnowledgePointManagerView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("错因说明词库") { kind = .errorCause }
+                    Button("说明词库") { kind = .errorCause }
                 } label: {
                     Image(systemName: "ellipsis")
                         .frame(width: 36, height: 36)
@@ -504,7 +504,7 @@ struct KnowledgePointManagerView: View {
                 }
                 if let mistakeTagTypeMove {
                     NativeConfirmationDialog(
-                        title: "更改错因标签所属\(errorTypeLabel)",
+                        title: "更改错因所属\(errorTypeLabel)",
                         message: "将“\(mistakeTagTypeMove.name)”从“\(mistakeTagTypeMove.sourceTitle)”移动到“\(mistakeTagTypeMove.destinationTitle)”。已有 \(mistakeTagTypeMove.referenceCount) 道错题的对应引用会同步更新。",
                         confirmTitle: "移动",
                         cancelTitle: "取消",
@@ -528,7 +528,7 @@ struct KnowledgePointManagerView: View {
                 }
                 if let deletingName {
                     NativeDeleteDialog(
-                        title: "删除\(kind.rawValue)",
+                        title: "删除\(kind.displayTitle)",
                         message: "确定删除“\(deletingName)”？相关错题和笔记中的引用也会一并移除。",
                         onDelete: { remove(deletingName) },
                         onCancel: { self.deletingName = nil }
@@ -637,7 +637,7 @@ struct KnowledgePointManagerView: View {
 
     private var editorDialog: some View {
         NativeEditorDialog(
-            title: editor?.original == nil ? "新增\(kind.rawValue)" : "修改\(kind.rawValue)",
+            title: editor?.original == nil ? "新增\(kind.displayTitle)" : "修改\(kind.displayTitle)",
             canSave: !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             onClose: { editor = nil },
             onSave: saveEditor
@@ -979,11 +979,11 @@ struct KnowledgePointManagerView: View {
                 context: modelContext
             )
             mistakeTagTypeMove = nil
-            statusMessage = "已将错因标签移动到“\(move.destinationTitle)”，同步更新 \(move.referenceCount) 道错题。"
+            statusMessage = "已将错因移动到“\(move.destinationTitle)”，同步更新 \(move.referenceCount) 道错题。"
             errorMessage = nil
             selectDefaultGroupIfNeeded()
         } catch {
-            errorMessage = "错因标签移动失败：\(error.localizedDescription)"
+            errorMessage = "错因移动失败：\(error.localizedDescription)"
         }
     }
 

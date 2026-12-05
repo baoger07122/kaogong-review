@@ -583,7 +583,6 @@ private struct LibraryErrorAnalysisSection: View {
         draft.subject == "判断推理" && draft.module == SubjectDefinition.argumentReasoningModule
     }
     private var knowledgeLabel: String { isLogicJudgment ? "题干逻辑结构" : "考点" }
-    private var causeLabel: String { isLogicJudgment ? "选项逻辑作用" : (isAnalogy ? "二级辨析" : "错因") }
     private var tagDisplaySettings: LibraryTagDisplaySettings {
         tagDisplayPreferences.settings(
             for: LibraryTagDisplayScope(subject: draft.subject, module: draft.module)
@@ -623,9 +622,9 @@ private struct LibraryErrorAnalysisSection: View {
                 quantityTagInput(title: "考点", value: draft.knowledgePointNames.joined(separator: "、")) { showQuantityKnowledgePoints = true }
             }
             if tagDisplaySettings.showsMistakeTagAttribute {
-                tagInput(title: "错因标签", text: mistakeTagDisplay, allowsMultiple: true, selectionKind: .mistakeTag)
+                tagInput(title: ManagedTagKind.mistakeTag.displayTitle, text: mistakeTagDisplay, allowsMultiple: true, selectionKind: .mistakeTag)
             }
-            LibraryMultilinePlainTextInput(label: "错因说明", text: quantityErrorCause)
+            LibraryMultilinePlainTextInput(label: ManagedTagKind.errorCause.displayTitle, text: quantityErrorCause)
             plainTextInput(label: "提醒", text: $draft.reminder)
         }
         .padding(14)
@@ -635,14 +634,14 @@ private struct LibraryErrorAnalysisSection: View {
 
     private var generalAnalysis: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("\(knowledgeLabel)与\(causeLabel)", systemImage: "tag").font(.system(size: 13, weight: .medium))
+            Label("\(knowledgeLabel)与\(ManagedTagKind.errorCause.displayTitle)", systemImage: "tag").font(.system(size: 13, weight: .medium))
             if tagDisplaySettings.showsKnowledgePointAttribute {
                 tagInput(title: knowledgeLabel, text: $draft.knowledgePoint, allowsMultiple: true, showsChevron: false)
             }
             if tagDisplaySettings.showsMistakeTagAttribute {
-                tagInput(title: "错因标签", text: mistakeTagDisplay, allowsMultiple: true, selectionKind: .mistakeTag)
+                tagInput(title: ManagedTagKind.mistakeTag.displayTitle, text: mistakeTagDisplay, allowsMultiple: true, selectionKind: .mistakeTag)
             }
-            LibraryMultilinePlainTextInput(label: "错因说明", text: $draft.errorCause)
+            LibraryMultilinePlainTextInput(label: ManagedTagKind.errorCause.displayTitle, text: $draft.errorCause)
             plainTextInput(label: isAnalogy ? "常识" : "提醒", text: $draft.reminder)
         }
         .padding(14)

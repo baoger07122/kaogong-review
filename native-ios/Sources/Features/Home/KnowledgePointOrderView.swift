@@ -26,7 +26,7 @@ struct KnowledgePointOrderView: View {
                 .onMove(perform: move)
             }
             .environment(\.editMode, $editMode)
-            .navigationTitle("调整\(category == .mistakeTag ? "错因标签" : "考点")顺序")
+            .navigationTitle("调整\(category == .mistakeTag ? "错因" : "考点")顺序")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
@@ -34,7 +34,7 @@ struct KnowledgePointOrderView: View {
             }
             .overlay {
                 if names.isEmpty {
-                    let label = category == .mistakeTag ? "错因标签" : "考点"
+                    let label = category == .mistakeTag ? "错因" : "考点"
                     ContentUnavailableView("暂无\(label)", systemImage: "tag", description: Text("当前范围还没有可排序的\(label)。"))
                 }
             }
@@ -132,7 +132,7 @@ struct KnowledgePointOrderView: View {
         } catch {
             names = originalNames
             errorMessage = category == .mistakeTag && error is KnowledgePointOrderSaveError
-                ? "错因标签清单已变化，本次排序未保存。请关闭后重新打开排序。"
+                ? "错因清单已变化，本次排序未保存。请关闭后重新打开排序。"
                 : error.localizedDescription
         }
     }

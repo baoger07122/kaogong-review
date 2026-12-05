@@ -173,7 +173,7 @@ struct GraphReasoningFlashcardView: View {
                 detail("考点", text(object, "knowledgePoint"))
                 detail("图形规律", text(object, "graphRule", fallback: "patternRule"))
                 detail("识别思路", text(object, "recognition", fallback: "recognitionPath"))
-                detail("错因", text(object, "errorCause"))
+                detail(ManagedTagKind.errorCause.displayTitle, text(object, "errorCause"))
                 detail("复盘笔记", text(object, "note"))
                 detail("题目来源", text(object, "questionSource"))
                 HStack {

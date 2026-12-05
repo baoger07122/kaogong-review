@@ -80,7 +80,7 @@ struct InlineErrorEditor: View {
                 .frame(maxWidth: 110)
             }
 
-            LibraryMultilinePlainTextInput(label: "错因", text: $draft.errorCause)
+            LibraryMultilinePlainTextInput(label: ManagedTagKind.errorCause.displayTitle, text: $draft.errorCause)
             NativeRichTextEditor(html: $draft.content, minHeight: 92, mode: .compact)
 
             HStack {

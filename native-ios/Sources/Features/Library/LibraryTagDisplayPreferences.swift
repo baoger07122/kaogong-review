@@ -184,10 +184,10 @@ struct LibraryTagDisplaySettingsSheet: View {
                             save(updated)
                         }
                         visibilityRow(
-                            title: "错因标签",
+                            title: "错因",
                             isVisible: settings.showsMistakeTagAttribute,
                             accessibilityCategory: "错题属性",
-                            accessibilityTitle: "错因标签"
+                            accessibilityTitle: "错因"
                         ) { next in
                             var updated = settings
                             updated.showsMistakeTagAttribute = next
@@ -206,7 +206,7 @@ struct LibraryTagDisplaySettingsSheet: View {
                             save(updated)
                         }
                         selectionRow(
-                            title: "错因标签",
+                            title: "错因",
                             isSelected: settings.showsMistakeTagCardHeader,
                             accessibilityCategory: "卡片顶部"
                         ) { next in

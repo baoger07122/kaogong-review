@@ -8,6 +8,14 @@ enum ManagedTagKind: String, CaseIterable, Identifiable, Codable {
 
     static let primaryCases: [ManagedTagKind] = [.knowledgePoint, .mistakeTag]
 
+    var displayTitle: String {
+        switch self {
+        case .knowledgePoint: "考点"
+        case .mistakeTag: "错因"
+        case .errorCause: "说明"
+        }
+    }
+
     var groupCategory: LibraryKnowledgePointGroupCategory? {
         switch self {
         case .knowledgePoint: .knowledgePoint

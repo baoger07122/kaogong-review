@@ -31,23 +31,21 @@ final class ShenlunWorkspacePaperLayoutTests: XCTestCase {
         XCTAssertGreaterThan(lineCountInsidePaper(for: page), 3)
     }
 
-    func testReadingTextKeepsPageContentsAndUsesFixedFontAtDifferentWidths() throws {
-        let body = String(repeating: "这是需要在窄栏中自动折行的材料正文。", count: 50)
+    func testFixedPaperUsesStrongerBodyStrokesWithoutChangingTextMetrics() throws {
+        let body = String(repeating: "这是用于检查文字行框的材料正文。", count: 50)
         let layout = ShenlunWorkspacePaperLayout.material(title: "材料 1", text: body, indentsParagraphs: true)
-        XCTAssertEqual(layout.readingPages.map(\.string), layout.pages.map(\.string))
+        XCTAssertEqual(layout.pages.map(\.string).joined(), "材料 1\n" + body)
 
-        let page = try XCTUnwrap(layout.readingPages.first)
+        let page = try XCTUnwrap(layout.pages.first)
         let bodyStart = (page.string as NSString).range(of: "这是").location
         let font = try XCTUnwrap(page.attribute(.font, at: bodyStart, effectiveRange: nil) as? UIFont)
-        XCTAssertEqual(font, UIFont.systemFont(ofSize: 17))
+        XCTAssertEqual(font.pointSize, 11.31, accuracy: 0.01)
+        XCTAssertEqual((page.attribute(.strokeWidth, at: bodyStart, effectiveRange: nil) as? NSNumber)?.doubleValue, -1.5)
+        XCTAssertNil(page.attribute(.strokeWidth, at: 0, effectiveRange: nil))
         let style = try XCTUnwrap(page.attribute(.paragraphStyle, at: bodyStart, effectiveRange: nil) as? NSParagraphStyle)
         XCTAssertEqual(style.firstLineHeadIndent, font.pointSize * 2)
 
-        let reader = ShenlunWorkspaceTextPaperPage(text: page, wrapsToAvailableWidth: true).makeTextView()
-        let narrow = reader.sizeThatFits(CGSize(width: 240, height: CGFloat.greatestFiniteMagnitude))
-        let wide = reader.sizeThatFits(CGSize(width: 540, height: CGFloat.greatestFiniteMagnitude))
-        XCTAssertTrue(reader.isSelectable)
-        XCTAssertGreaterThan(narrow.height, wide.height)
+        XCTAssertGreaterThan(lineCountInsidePaper(for: page), 1)
     }
 
     func testBodyStartsFlushAndPreservesExplicitParagraphSpaces() throws {

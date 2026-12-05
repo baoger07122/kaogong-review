@@ -10,6 +10,7 @@ struct LibraryKnowledgePointTagLayout: Layout {
 
     let points: [String]
     var starredPoints: Set<String> = []
+    var firstTagTrailingSpace: CGFloat = 0
 
     private var visiblePoints: [String] {
         points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -17,20 +18,19 @@ struct LibraryKnowledgePointTagLayout: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let widestNaturalTag = visiblePoints.map { metrics(for: $0, availableWidth: .greatestFiniteMagnitude).width }.max() ?? 0
-        let availableWidth = max(1, proposal.width ?? max(240, widestNaturalTag))
-        let sizes = visiblePoints.map { metrics(for: $0, availableWidth: availableWidth) }
-        let contentWidth = sizes.map(\.width).max() ?? 0
-        let contentHeight = sizes.reduce(CGFloat(0)) { $0 + $1.height }
-            + CGFloat(max(0, sizes.count - 1)) * Self.rowSpacing
-        return CGSize(width: min(availableWidth, contentWidth), height: contentHeight)
+        let values = visiblePoints
+        let proposedWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let width = max(1, proposedWidth ?? idealWidth(for: values))
+        let sizes = sizes(for: values, availableWidth: width)
+        let usedWidth = sizes.enumerated().map { index, size in size.width + trailingSpace(for: index) }.max() ?? 0
+        return CGSize(width: min(width, usedWidth), height: Self.stackedHeight(sizes))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let values = visiblePoints
+        let sizes = sizes(for: visiblePoints, availableWidth: bounds.width)
         var y = bounds.minY
-        for (index, subview) in subviews.enumerated() where values.indices.contains(index) {
-            let size = metrics(for: values[index], availableWidth: max(1, bounds.width))
+        for (index, subview) in subviews.enumerated() where sizes.indices.contains(index) {
+            let size = sizes[index]
             subview.place(
                 at: CGPoint(x: bounds.minX, y: y),
                 anchor: .topLeading,
@@ -40,21 +40,51 @@ struct LibraryKnowledgePointTagLayout: Layout {
         }
     }
 
-    static func estimatedHeight(for points: [String], width: CGFloat, starredPoints: Set<String> = []) -> CGFloat {
-        let visible = points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !visible.isEmpty else { return 0 }
-        let layout = LibraryKnowledgePointTagLayout(points: visible, starredPoints: starredPoints)
-        let sizes = visible.map { layout.metrics(for: $0, availableWidth: max(1, width)) }
-        return sizes.reduce(CGFloat(0)) { $0 + $1.height }
+    static func estimatedHeight(
+        for points: [String], width: CGFloat, starredPoints: Set<String> = [], firstTagTrailingSpace: CGFloat = 0
+    ) -> CGFloat {
+        let layout = LibraryKnowledgePointTagLayout(
+            points: points, starredPoints: starredPoints, firstTagTrailingSpace: firstTagTrailingSpace
+        )
+        return stackedHeight(layout.sizes(for: layout.visiblePoints, availableWidth: width))
+    }
+
+    static func idealWidth(for text: String, isStarred: Bool) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width) + horizontalInsets(isStarred: isStarred)
+    }
+
+    static func minimumWrappingWidth(isStarred: Bool) -> CGFloat {
+        font.pointSize * 3 + horizontalInsets(isStarred: isStarred)
+    }
+
+    private static func horizontalInsets(isStarred: Bool) -> CGFloat {
+        horizontalPadding * 2 + (isStarred ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0)
+    }
+
+    private static func stackedHeight(_ sizes: [CGSize]) -> CGFloat {
+        sizes.reduce(CGFloat(0)) { $0 + $1.height }
             + CGFloat(max(0, sizes.count - 1)) * rowSpacing
     }
 
+    private func trailingSpace(for index: Int) -> CGFloat { index == 0 ? firstTagTrailingSpace : 0 }
+
+    private func idealWidth(for points: [String]) -> CGFloat {
+        let widestTag = points.enumerated().map { index, point in
+            Self.idealWidth(for: point, isStarred: starredPoints.contains(point)) + trailingSpace(for: index)
+        }.max() ?? 0
+        return max(240, widestTag)
+    }
+
+    private func sizes(for values: [String], availableWidth: CGFloat) -> [CGSize] {
+        values.enumerated().map { index, point in
+            metrics(for: point, availableWidth: max(1, availableWidth - trailingSpace(for: index)))
+        }
+    }
+
     private func metrics(for text: String, availableWidth: CGFloat) -> CGSize {
-        let fullTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.font]).width)
-        let starWidth = starredPoints.contains(text) ? LibraryTagStarIcon.size + LibraryTagStarIcon.spacing : 0
-        let insets = Self.horizontalPadding * 2 + starWidth
-        let width = min(availableWidth, fullTextWidth + insets)
+        let isStarred = starredPoints.contains(text)
+        let width = min(availableWidth, Self.idealWidth(for: text, isStarred: isStarred))
+        let insets = Self.horizontalInsets(isStarred: isStarred)
         let textWidth = max(1, width - insets)
         let textBounds = (text as NSString).boundingRect(
             with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
@@ -77,7 +107,7 @@ struct LibraryKnowledgePointTagCloud: View {
             let label: String
             switch kind {
             case .knowledgePoint: label = "考点，\(point)"
-            case .mistakeTag: label = "错因标签，\(point)"
+            case .mistakeTag: label = "错因，\(point)"
             case nil: label = point
             }
             return starredPoints.contains(point) ? "\(label)，已加星标" : label
@@ -91,15 +121,17 @@ struct LibraryKnowledgePointTagCloud: View {
 
     private let groups: [TagGroup]
     private let label: String?
+    private let firstTagTrailingSpace: CGFloat
 
     init(points: [String], label: String? = nil) {
         let visiblePoints = points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         groups = [TagGroup(points: visiblePoints, kind: nil)]
         self.label = label
+        firstTagTrailingSpace = 0
     }
 
-    init(cardTags: [LibraryCardTopTag]) {
+    init(cardTags: [LibraryCardTopTag], firstTagTrailingSpace: CGFloat = 0) {
         let kinds: [LibraryCardTopTag.Kind] = [.knowledgePoint, .mistakeTag]
         groups = kinds.compactMap { kind in
             let tags = cardTags.filter { $0.kind == kind }
@@ -108,12 +140,13 @@ struct LibraryKnowledgePointTagCloud: View {
             )
         }
         label = nil
+        self.firstTagTrailingSpace = firstTagTrailingSpace
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: LibraryKnowledgePointTagLayout.rowSpacing) {
             ForEach(groups.indices, id: \.self) { index in
-                tagGroup(groups[index])
+                tagGroup(groups[index], trailingSpace: index == 0 ? firstTagTrailingSpace : 0)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +155,7 @@ struct LibraryKnowledgePointTagCloud: View {
         }.joined(separator: "、"))
     }
 
-    private func tagGroup(_ group: TagGroup) -> some View {
+    private func tagGroup(_ group: TagGroup, trailingSpace: CGFloat) -> some View {
         let isKnowledgePoint = group.kind == .knowledgePoint
         return HStack(alignment: .top, spacing: Self.accessorySpacing) {
             if let label {
@@ -138,7 +171,9 @@ struct LibraryKnowledgePointTagCloud: View {
                     .padding(.top, 4)
                     .accessibilityHidden(true)
             }
-            LibraryKnowledgePointTagLayout(points: group.points, starredPoints: group.starredPoints) {
+            LibraryKnowledgePointTagLayout(
+                points: group.points, starredPoints: group.starredPoints, firstTagTrailingSpace: trailingSpace
+            ) {
                 ForEach(Array(group.points.enumerated()), id: \.offset) { _, point in
                     HStack(alignment: .firstTextBaseline, spacing: LibraryTagStarIcon.spacing) {
                         if group.starredPoints.contains(point) { LibraryTagStarIcon() }

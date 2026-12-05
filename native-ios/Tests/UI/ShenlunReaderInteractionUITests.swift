@@ -11,7 +11,9 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
 
         let textReader = element(app, identifier: "shenlun-readable-material")
         XCTAssertTrue(textReader.waitForExistence(timeout: 15))
-        XCTAssertFalse(element(app, identifier: "shenlun-reader-zoom").exists)
+        let zoom = element(app, identifier: "shenlun-reader-zoom")
+        XCTAssertTrue(zoom.waitForExistence(timeout: 5))
+        XCTAssertEqual(zoom.value as? String, "120%")
         let pen = app.buttons["画笔"].firstMatch
         let penReady = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
@@ -26,7 +28,6 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(paper.waitForExistence(timeout: 10))
         let initialPaperWidth = paper.frame.width
         reader.pinch(withScale: 1.5, velocity: 1)
-        let zoom = element(app, identifier: "shenlun-reader-zoom")
         XCTAssertTrue(zoom.waitForExistence(timeout: 5), "The focused fixture should expose the zoom control")
         zoom.tap()
         let twoHundredPercent = app.descendants(matching: .any)
@@ -35,7 +36,7 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(twoHundredPercent.waitForExistence(timeout: 5))
         twoHundredPercent.tap()
         let paperReachedSelectedZoom = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in paper.frame.width > initialPaperWidth * 1.8 },
+            predicate: NSPredicate { _, _ in paper.frame.width > initialPaperWidth * 1.55 },
             object: paper
         )
         XCTAssertEqual(XCTWaiter.wait(for: [paperReachedSelectedZoom], timeout: 5), .completed)
@@ -125,12 +126,13 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(pen.waitForExistence(timeout: 5))
         XCTAssertFalse(canvas.exists)
 
-        let showAnnotations = app.buttons["shenlun-toggle-original-text-paper"].firstMatch
-        XCTAssertTrue(showAnnotations.exists)
+        let annotations = element(app, identifier: "shenlun-annotation-preview-default")
+        XCTAssertTrue(annotations.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shenlun-toggle-original-text-paper"].exists)
         material.tap()
         let materialIsClean = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == NO"),
-            object: showAnnotations
+            object: annotations
         )
         XCTAssertEqual(XCTWaiter.wait(for: [materialIsClean], timeout: 5), .completed)
 
@@ -141,10 +143,9 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         reopenedPractice.tap()
         XCTAssertTrue(reopened.buttons[materialID].firstMatch.waitForExistence(timeout: 10))
         reopened.buttons["shenlun-requirements-tab"].firstMatch.tap()
-        let persistedAnnotations = reopened.buttons["shenlun-toggle-original-text-paper"].firstMatch
+        let persistedAnnotations = element(reopened, identifier: "shenlun-annotation-preview-default")
         XCTAssertTrue(persistedAnnotations.waitForExistence(timeout: 10))
-        XCTAssertEqual(persistedAnnotations.label, "看批注")
-        persistedAnnotations.tap()
+        XCTAssertFalse(reopened.buttons["shenlun-toggle-original-text-paper"].exists)
         XCTAssertTrue(element(reopened, identifier: "shenlun-material-paper").waitForExistence(timeout: 5))
     }
 

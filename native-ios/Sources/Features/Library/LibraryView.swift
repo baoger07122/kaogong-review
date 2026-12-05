@@ -6,6 +6,7 @@ struct LibraryView: View {
     @Binding var navigationPath: [LibraryRoute]
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var tagDisplayPreferences = LibraryTagDisplayPreferences.shared
+    @ObservedObject private var cardSizePreferences = LibraryCardSizePreferences.shared
     @Query(filter: #Predicate<StoredRecord> { record in
         record.collection == "errors"
             || record.collection == "notes"
@@ -27,7 +28,6 @@ struct LibraryView: View {
     @State private var showsKnowledgePointFilter = false
     @State private var showsMistakeTagFilter = false
     @AppStorage("native.library.errors.redoMode") private var redoPracticeEnabled = false
-    @AppStorage("native.library.card-size.v1") private var storedCardSize = LibraryCardSize.medium.rawValue
     @AppStorage("native.library.errors.includeMastered.v1") private var includesMasteredErrors = false
     @AppStorage("native.library.controls.category.v2") private var showsCategoryControl = false
     @AppStorage("native.library.controls.card-size.v2") private var showsCardSizeControl = false
@@ -175,7 +175,7 @@ struct LibraryView: View {
                 .id("library-filter-knowledge-points")
             } else if showsMistakeTagFilter {
                 LibraryKnowledgePointFilterDialog(
-                    filterTitle: "错因标签",
+                    filterTitle: "错因",
                     scopeTitle: mistakeTagFilterScopeTitle,
                     entries: mistakeTagFilterEntries,
                     groups: mistakeTagFilterGroups,
@@ -304,14 +304,7 @@ struct LibraryView: View {
                         }
                     )
                 } else if kind == .notes {
-                    LibraryNoteDetailView(
-                        record: record,
-                        onEdit: { openEditorAfterMenuDismisses(kind: .notes, recordID: recordID) },
-                        onDelete: {
-                            remove(LibraryDeleteTarget(kind: kind, recordID: recordID))
-                            popCurrentRoute()
-                        }
-                    )
+                    LibraryNoteDocumentView(scope: scope, record: record)
                 } else {
                     standardDetailDestination(record: record, kind: kind, cardEntry: cardEntry)
                 }
@@ -451,9 +444,13 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func editorDestination(kind: LibraryContentKind, recordID: String?) -> some View {
-        if let recordID {
+        if kind == .notes, recordID == nil {
+            LibraryNoteDocumentView(scope: creationScope(for: .notes))
+        } else if let recordID {
             if let record = records.first(where: { $0.collection == kind.collection && $0.recordID == recordID }) {
-                if kind == .errors, record.isShenlunRecord, record.requiresShenlunAdaptation {
+                if kind == .notes {
+                    LibraryNoteDocumentView(scope: scope, record: record)
+                } else if kind == .errors, record.isShenlunRecord, record.requiresShenlunAdaptation {
                     ShenlunAdaptationView(record: record) {
                         replaceCurrentRoute(with: .editor(kind: .errors, recordID: recordID))
                     }
@@ -793,7 +790,7 @@ struct LibraryView: View {
                     Text("考点：已选 \(selectedKnowledgePointFilters.count) 项")
                 }
                     if kind == .errors, !selectedMistakeTagFilters.isEmpty {
-                        Text("错因标签：已选 \(selectedMistakeTagFilters.count) 项")
+                        Text("错因：已选 \(selectedMistakeTagFilters.count) 项")
                     }
                     if !selectedQuantityType.isEmpty { Text("题型：\(selectedQuantityType)") }
                     if kind == .words, let category = WordCategory(rawValue: wordCategory.rawValue) {
@@ -955,7 +952,7 @@ struct LibraryView: View {
                         Button("考点 · \(selectedKnowledgePointFilters.count)") { showsKnowledgePointFilter = true }
                     }
                     if !mistakeTagFilterEntries.isEmpty || !selectedMistakeTagFilters.isEmpty {
-                        Button("错因标签 · \(selectedMistakeTagFilters.count)") { showsMistakeTagFilter = true }
+                        Button("错因 · \(selectedMistakeTagFilters.count)") { showsMistakeTagFilter = true }
                     }
                 } label: {
                     filterLabel(selectedFilterCount == 0 ? "筛选标签" : "筛选标签 · \(selectedFilterCount)")
@@ -975,20 +972,25 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var cardSizeControl: some View {
-            if showsCardSizeControl {
-                HStack(spacing: 1) {
-                    ForEach(LibraryCardSize.allCases) { size in
-                        Button(size.rawValue) { storedCardSize = size.rawValue }
-                            .font(AppTheme.auxiliaryFont.weight(cardSize == size ? .semibold : .regular))
-                            .foregroundStyle(cardSize == size ? AppTheme.accent : Color.secondary)
-                            .frame(width: 27, height: 28)
-                            .background(cardSize == size ? AppTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                            .buttonStyle(.plain)
+        if showsCardSizeControl {
+            let selectedSize = cardSize
+            HStack(spacing: 1) {
+                ForEach(LibraryCardSize.allCases) { size in
+                    Button(size.rawValue) {
+                        cardSizePreferences.set(size, for: kind, in: scope, quantityType: selectedQuantityType)
                     }
+                    .font(AppTheme.auxiliaryFont.weight(selectedSize == size ? .semibold : .regular))
+                    .foregroundStyle(selectedSize == size ? AppTheme.accent : Color.secondary)
+                    .frame(width: 27, height: 28)
+                    .background(selectedSize == size ? AppTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("题卡大小：\(size.rawValue)")
+                    .accessibilityAddTraits(selectedSize == size ? .isSelected : [])
                 }
-                .padding(3)
-                .background(AppTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            .padding(3)
+            .background(AppTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
     }
 
     @ViewBuilder
@@ -1196,8 +1198,7 @@ struct LibraryView: View {
         }
     }
     private var cardSize: LibraryCardSize {
-        get { LibraryCardSize(rawValue: storedCardSize) ?? .medium }
-        set { storedCardSize = newValue.rawValue }
+        cardSizePreferences.size(for: kind, in: scope, quantityType: selectedQuantityType)
     }
     private var isGraphReasoningContext: Bool {
         kind == .errors && scope.subject == "判断推理" && scope.module == "图形推理"
@@ -1653,10 +1654,8 @@ struct LibraryView: View {
         let scoped = recordListCache.sortedScopedRecords(
             records: records,
             kind: kind,
-            scope: kind == .notes
-                ? LibraryScope(subject: scope.subject, module: nil, reviewSource: scope.reviewSource)
-                : scope,
-            selectedQuantityType: kind == .notes ? "" : selectedQuantityType,
+            scope: scope,
+            selectedQuantityType: selectedQuantityType,
             errorTypeFilter: errorTypeSubject == nil ? .all : selectedErrorType,
             validErrorTypeIDs: selectedErrorType == .all ? [] : Set(errorTypes.map(\.id))
         )

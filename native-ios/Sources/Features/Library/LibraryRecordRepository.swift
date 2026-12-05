@@ -130,14 +130,20 @@ struct LibraryRecordDraft {
         reviewSource = record == nil
             ? scope.reviewSource
             : (LibraryReviewSource.explicitValue(in: original) ?? ((original["questionBankPaperID"] as? String)?.isEmpty == false ? .real : .pending))
-        subject = (original["subject"] as? String)
-            ?? ((kind == .errors && (original["isShenlun"] as? Bool) == true) ? "申论" : nil)
-            ?? record?.subject
-            ?? scope.subject
-            ?? (kind == .stickies ? "" : "言语理解")
+        if kind == .notes, let record {
+            subject = record.subject ?? (original["subject"] as? String) ?? ""
+        } else {
+            subject = (original["subject"] as? String)
+                ?? ((kind == .errors && (original["isShenlun"] as? Bool) == true) ? "申论" : nil)
+                ?? record?.subject
+                ?? scope.subject
+                ?? (kind == .stickies ? "" : "言语理解")
+        }
         let defaultModules = SubjectDefinition.all.first { $0.name == subject }?.libraryModules ?? []
         let storedModule = (original["module"] as? String) ?? scope.module
-        if subject == SubjectDefinition.dataAnalysisSubject {
+        if kind == .notes {
+            module = record.map { $0.module ?? (original["module"] as? String) ?? "" } ?? scope.module ?? ""
+        } else if subject == SubjectDefinition.dataAnalysisSubject {
             module = record.map { (original["module"] as? String) ?? $0.module ?? "" } ?? ""
         } else if kind == .stickies {
             module = storedModule ?? ""
@@ -148,10 +154,14 @@ struct LibraryRecordDraft {
             module = storedModule ?? defaultModules.first ?? ""
         }
         title = LibraryRecordDraft.text(original, keys: ["title", "question", "name", "words", "text"])
-        content = LibraryRecordDraft.text(original, keys: ["judgmentHint", "content", "note", "meaning", "myUnderstanding"])
-        if kind == .errors, let note = original["note"] as? String { content = note }
-        if content.isEmpty, !(kind == .errors && original["note"] is String), let legacyContent = original["content"] {
-            content = LegacyRichTextConverter.html(from: legacyContent)
+        if kind == .notes {
+            content = Self.noteContent(from: original)
+        } else {
+            content = LibraryRecordDraft.text(original, keys: ["judgmentHint", "content", "note", "meaning", "myUnderstanding"])
+            if kind == .errors, let note = original["note"] as? String { content = note }
+            if content.isEmpty, !(kind == .errors && original["note"] is String), let legacyContent = original["content"] {
+                content = LegacyRichTextConverter.html(from: legacyContent)
+            }
         }
         type = LibraryRecordDraft.text(original, keys: ["type", "tag", "category"])
         if kind == .words {
@@ -428,6 +438,13 @@ struct LibraryRecordDraft {
 
     private mutating func synchronizeQuestionImageSettings() {
         imageDisplaySettings = LibraryImageDisplaySetting.normalized(imageDisplaySettings, count: images.count)
+    }
+
+    fileprivate static func noteContent(from object: [String: Any]) -> String {
+        if let content = object["content"], content is String || content is [[String: Any]] {
+            return LegacyRichTextConverter.html(from: content)
+        }
+        return text(object, keys: ["note", "analysis", "judgmentHint", "meaning", "myUnderstanding"])
     }
 
     private static func text(_ object: [String: Any], keys: [String]) -> String {
@@ -768,7 +785,9 @@ enum LibraryRecordRepository {
             }
         case .notes:
             object["title"] = draft.title
-            object["content"] = draft.content
+            if draft.originalPayload == nil || draft.content != LibraryRecordDraft.noteContent(from: draft.original) {
+                object["content"] = draft.content
+            }
             object["subject"] = draft.subject
             if draft.module.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 object.removeValue(forKey: "module")

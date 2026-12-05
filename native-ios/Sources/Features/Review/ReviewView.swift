@@ -471,7 +471,11 @@ struct ReviewView: View {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(answer.correct ? "回答正确" : "回答错误").font(AppTheme.cardTitleFont).foregroundStyle(answer.correct ? AppTheme.success : AppTheme.danger)
                         Text("正确答案：\(correctOption.isEmpty ? "未记录" : correctOption)").font(AppTheme.bodyFont)
-                        if let cause = object["errorCause"] as? String, !cause.isEmpty { Text("错因：\(cause)").font(AppTheme.auxiliaryFont).foregroundStyle(.secondary) }
+                        if let cause = object["errorCause"] as? String, !cause.isEmpty {
+                            Text("\(ManagedTagKind.errorCause.displayTitle)：\(cause)")
+                                .font(AppTheme.auxiliaryFont)
+                                .foregroundStyle(.secondary)
+                        }
                     }.nativeCard()
                     Button(index + 1 >= queue.count ? "完成本轮" : "下一题") { index += 1; self.answer = nil }.buttonStyle(NativePrimaryButtonStyle())
                 }

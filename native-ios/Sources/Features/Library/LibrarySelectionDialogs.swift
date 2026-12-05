@@ -31,7 +31,7 @@ private struct LibraryKnowledgePointAddDestinationPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("新增\(target.kind.rawValue)")
+            Text("新增\(target.kind.displayTitle)")
                 .font(.system(size: 14, weight: .semibold))
             Text("名称：\(target.name)")
                 .font(.system(size: 12))
@@ -420,7 +420,7 @@ struct LibraryTagSelectionDialog: View {
     }
 
     var body: some View {
-        NativeEditorDialog(title: "选择\(titleOverride ?? kind.rawValue)", canSave: selected.count <= maximum,
+        NativeEditorDialog(title: "选择\(titleOverride ?? kind.displayTitle)", canSave: selected.count <= maximum,
             actionTitle: "确定", onClose: onClose, onSave: {
                 selection = orderedSelected.joined(separator: "、")
                 selectionValues?.wrappedValue = orderedSelected
@@ -595,7 +595,7 @@ struct LibraryTagSelectionDialog: View {
                     selectedTagChips
                 }
             } else {
-                TextField("搜索或输入新\(titleOverride ?? kind.rawValue)", text: $search)
+                TextField("搜索或输入新\(titleOverride ?? kind.displayTitle)", text: $search)
                     .textFieldStyle(NativeTextFieldStyle())
                     .onSubmit(addTag)
             }
@@ -680,7 +680,7 @@ struct LibraryTagSelectionDialog: View {
         if selected.contains(name) { selected.removeAll { $0 == name } }
         else if maximum == 1 { selected = [name] }
         else if selected.count < maximum { selected.append(name) }
-        else { message = "最多选择 \(maximum) 个\(titleOverride ?? kind.rawValue)" }
+        else { message = "最多选择 \(maximum) 个\(titleOverride ?? kind.displayTitle)" }
     }
 
     private func beginAddTag() {
@@ -1333,7 +1333,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
 
     var body: some View {
         NativeEditorDialog(
-            title: "选择\(tagKind.rawValue)",
+            title: "选择\(tagKind.displayTitle)",
             canSave: true,
             actionTitle: "确定",
             onClose: onClose,
@@ -1447,15 +1447,15 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
                 message = error
             }
         })
-        .alert("重命名\(tagKind.rawValue)", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("\(tagKind.rawValue)名称", text: $newName).modifier(NativeDirectionalTextFieldNavigation())
+        .alert("重命名\(tagKind.displayTitle)", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("\(tagKind.displayTitle)名称", text: $newName).modifier(NativeDirectionalTextFieldNavigation())
             Button("保存") { renameTag() }
             Button("取消", role: .cancel) { renaming = nil }
         } message: { Text("引用该标签的错题会同步更新。") }
-        .alert("删除\(tagKind.rawValue)？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+        .alert("删除\(tagKind.displayTitle)？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("删除", role: .destructive) { deleteTag() }
             Button("取消", role: .cancel) { deleting = nil }
-        } message: { Text("将从\(tagKind.rawValue)库移除此标签，并解除错题上的关联。") }
+        } message: { Text("将从\(tagKind.displayTitle)库移除此标签，并解除错题上的关联。") }
     }
 
     private var searchBar: some View {
@@ -1465,7 +1465,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             LibrarySelectedTagSearchInput(
                 text: $search,
                 references: selected,
-                placeholder: "搜索或新增\(tagKind.rawValue)",
+                placeholder: "搜索或新增\(tagKind.displayTitle)",
                 onRemove: { reference in selected.removeAll { $0 == reference } },
                 accessibilityTitle: selectedAccessibilityTitle,
                 onSubmit: submitSearch,
@@ -1501,7 +1501,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
     @ViewBuilder private var searchResults: some View {
         let matches = LibraryTagPickerSearch.matches(query, in: searchableNames)
         if matches.isEmpty {
-            Text("没有匹配的\(tagKind.rawValue)").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text("没有匹配的\(tagKind.displayTitle)").font(.system(size: 12)).foregroundStyle(.secondary)
         } else {
             tagCollection(matches, groupID: nil, typeID: activeCatalogTypeID)
         }
@@ -1511,7 +1511,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         if isQuantityScope {
             let module = reference.module ?? currentModule
             let title = module.isEmpty ? LibraryQuantityTypeSelectionPolicy.unclassifiedTitle : module
-            return "题型 \(title) · \(tagKind.rawValue) \(reference.name)"
+            return "题型 \(title) · \(tagKind.displayTitle) \(reference.name)"
         }
         if subject != SubjectDefinition.dataAnalysisSubject,
            let sourceModule = reference.module, sourceModule != currentCatalogModule {
@@ -1525,13 +1525,13 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             } else {
                 origin = "未分类"
             }
-            return "\(sourceModule) · \(origin) · \(tagKind.rawValue) \(reference.name)"
+            return "\(sourceModule) · \(origin) · \(tagKind.displayTitle) \(reference.name)"
         }
         guard let typeID = reference.typeID else {
-            return "未分类 · \(tagKind.rawValue) \(reference.name)"
+            return "未分类 · \(tagKind.displayTitle) \(reference.name)"
         }
         let typeName = types.first(where: { $0.id == typeID })?.name ?? deletedTypeLabel
-        return "\(typeName) · \(tagKind.rawValue) \(reference.name)"
+        return "\(typeName) · \(tagKind.displayTitle) \(reference.name)"
     }
 
     private func tagCollection(_ values: [String], groupID: String?, typeID: String?) -> some View {
@@ -1792,7 +1792,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             targetNames = TagLibraryRepository.tags(kind: .knowledgePoint, module: target.module, records: records)
         }
         guard !target.name.isEmpty, LibraryTagPickerSearch.exactMatch(target.name, in: targetNames) == nil else {
-            return "该来源中已有同名\(target.kind.rawValue)。"
+            return "该来源中已有同名\(target.kind.displayTitle)。"
         }
         do {
             if target.kind == .mistakeTag {
@@ -1819,7 +1819,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
             message = nil
             return nil
         } catch {
-            return "\(target.kind.rawValue)保存失败，请重试。"
+            return "\(target.kind.displayTitle)保存失败，请重试。"
         }
     }
 
@@ -1830,7 +1830,7 @@ struct VerbalReasoningKnowledgePointSelectionDialog: View {
         let targetModule = target.module ?? currentCatalogModule
         let targetNames = catalogNames(module: targetModule, typeID: target.typeID)
         guard !value.isEmpty, value != old, !targetNames.contains(value) else {
-            message = "名称不能为空或与同来源的\(tagKind.rawValue)重复"
+            message = "名称不能为空或与同来源的\(tagKind.displayTitle)重复"
             return
         }
         do {

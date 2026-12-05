@@ -47,7 +47,7 @@ enum NativeRichTextNoteCSSLineHeight: Equatable, Sendable {
 }
 
 enum NativeRichTextNoteSpacingRole: Equatable {
-    case body, heading, list, quote, table, blank, protectedBlock
+    case body, heading, list, quote, callout, table, blank, protectedBlock
 }
 
 struct NativeRichTextNoteParagraphHTMLSpacing: Equatable, Sendable {
@@ -56,11 +56,11 @@ struct NativeRichTextNoteParagraphHTMLSpacing: Equatable, Sendable {
 }
 
 enum NativeRichTextNoteParagraphHTMLPolicy {
-    static let readableBodyLineSpacing: Double = 4
-    static let readableBodyParagraphGap: Double = 16
+    static let readableBodyLineSpacing: Double = 3
+    static let readableBodyParagraphGap: Double = 13
 
     static func readableLineSpacing(_ sourceValue: Double) -> Double {
-        min(8, max(readableBodyLineSpacing, finiteOrZero(sourceValue)))
+        min(7, max(readableBodyLineSpacing, finiteOrZero(sourceValue)))
     }
 
     static func readableGap(
@@ -71,6 +71,10 @@ enum NativeRichTextNoteParagraphHTMLPolicy {
     ) -> Double? {
         if previous == .protectedBlock || next == .protectedBlock { return nil }
         if previous == .blank || next == .blank { return 0 }
+        if previous == .callout && next == .callout { return 22 }
+        if previous == .callout || next == .callout { return 14 }
+        if previous == .quote && next == .quote { return 6 }
+        if previous == .quote || next == .quote { return 8 }
         let minimum: Double
         if previous == .table || next == .table {
             minimum = 12
@@ -78,12 +82,12 @@ enum NativeRichTextNoteParagraphHTMLPolicy {
             minimum = 16
         } else if previous == .heading {
             minimum = 10
-        } else if (previous == .list && next == .list) || (previous == .quote && next == .quote) {
+        } else if previous == .list && next == .list {
             minimum = 6
-        } else if previous == .list || next == .list || previous == .quote || next == .quote {
+        } else if previous == .list || next == .list {
             minimum = 12
         } else {
-            minimum = readableBodyParagraphGap
+            return min(14, max(readableBodyParagraphGap, finiteOrZero(sourceAfter), finiteOrZero(sourceBefore)))
         }
         return min(20, max(minimum, finiteOrZero(sourceAfter), finiteOrZero(sourceBefore)))
     }

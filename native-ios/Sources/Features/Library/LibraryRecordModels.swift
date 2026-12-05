@@ -184,6 +184,16 @@ struct LibraryScope: Equatable {
 
     func contains(_ record: StoredRecord) -> Bool {
         guard let subject else { return true }
+        if record.collection == "notes" {
+            let indexed = record.subject == nil || (module != nil && record.module == nil) ? record.indexObject : nil
+            let recordedSubject = record.subject ?? indexed?["subject"] as? String
+            guard recordedSubject == subject || SubjectModuleTitle.normalized(recordedSubject) == subject else { return false }
+            guard let module else { return true }
+            let recordedModule = record.module ?? indexed?["module"] as? String
+            if recordedModule == module { return true }
+            return SubjectDefinition.moduleTitle(SubjectModuleTitle.normalized(recordedModule), subject: subject)
+                == SubjectDefinition.moduleTitle(module, subject: subject)
+        }
         if subject == SubjectDefinition.dataAnalysisSubject {
             return (record.subject ?? record.indexObject?["subject"] as? String) == subject
         }

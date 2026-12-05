@@ -422,10 +422,12 @@ final class LibraryRecordListCache {
             if kind != .words, kind != .notes,
                reviewSources[record.compoundID] != scope.reviewSource { return false }
             if isQuantityContext, kind == .errors || kind == .notes {
+                let module = record.module ?? (kind == .notes && !selectedQuantityType.isEmpty
+                    ? record.indexObject?["module"] as? String : nil)
                 if selectedQuantityType == "未分类" {
-                    guard !validQuantityTypes.contains(record.module ?? "") else { return false }
+                    guard !validQuantityTypes.contains(module ?? "") else { return false }
                 } else if !selectedQuantityType.isEmpty {
-                    guard record.module == selectedQuantityType else { return false }
+                    guard module == selectedQuantityType else { return false }
                 }
             }
             if kind == .words && !scope.isLogicFill { return false }

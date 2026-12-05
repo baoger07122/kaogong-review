@@ -12,6 +12,7 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
     let pageID: String
     let isDrawing: Bool
     let initialFraction: CGFloat
+    let textTop: CGFloat?
     let request: ShenlunReaderZoomRequest?
     let onInteraction: (CGFloat) -> Void
 
@@ -33,6 +34,8 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
         private var availableWidth: CGFloat = 0
         private var fitScale: CGFloat = 1
         private var initialFraction: CGFloat = 1
+        private var textTop: CGFloat?
+        private var displayedTextTop: CGFloat?
         private var request: ShenlunReaderZoomRequest?
         private var appliedRequestID: UUID?
         private var isAdjusting = false
@@ -69,6 +72,7 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             layoutPaper()
+            if !scroll.isZooming { updateTextRenderScale() }
         }
 
         func update(with reader: ShenlunMaterialZoomReader<Paper>) {
@@ -77,6 +81,7 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
             pageID = reader.pageID
             request = reader.request
             initialFraction = reader.initialFraction
+            textTop = reader.textTop
             onInteraction = reader.onInteraction
             guard isViewLoaded else { return }
             scroll.panGestureRecognizer.minimumNumberOfTouches = reader.isDrawing ? 2 : 1
@@ -97,6 +102,7 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            updateTextRenderScale()
             reportInteraction(force: true)
         }
 
@@ -116,7 +122,8 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
             let pageChanged = displayedPageID != pageID
             if paperChanged || availableWidth != width || pageChanged {
                 isAdjusting = true
-                let fraction = availableWidth > 0 ? scroll.zoomScale / fitScale : initialFraction
+                let oldFraction = scroll.zoomScale / fitScale
+                let fraction = availableWidth > 0 && displayedTextTop == textTop ? oldFraction : initialFraction
                 if paperChanged {
                     scroll.minimumZoomScale = 0.01
                     scroll.maximumZoomScale = 20
@@ -127,6 +134,7 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
                 }
                 availableWidth = width
                 displayedPageID = pageID
+                displayedTextTop = textTop
                 fitScale = width / paperSize.width
                 scroll.maximumZoomScale = max(scroll.maximumZoomScale, fitScale * 3)
                 scroll.minimumZoomScale = fitScale * 0.5
@@ -134,14 +142,30 @@ struct ShenlunMaterialZoomReader<Paper: View>: UIViewControllerRepresentable {
                 scroll.setZoomScale(fitScale * fraction, animated: false)
                 centerPaperHorizontally()
                 if pageChanged || paperChanged {
-                    scroll.setContentOffset(CGPoint(x: -scroll.contentInset.left, y: 0), animated: false)
+                    let x = textTop == nil ? -scroll.contentInset.left
+                        : max(-scroll.contentInset.left, (scroll.contentSize.width - scroll.bounds.width) / 2)
+                    let y = textTop.map { max(0, min($0 * scroll.zoomScale - 16, scroll.contentSize.height - scroll.bounds.height)) } ?? 0
+                    scroll.setContentOffset(CGPoint(x: x, y: y), animated: false)
                 }
+                updateTextRenderScale()
                 isAdjusting = false
             }
             if let request, request.id != appliedRequestID {
                 appliedRequestID = request.id
                 scroll.setZoomScale(fitScale * request.fraction, animated: true)
             }
+        }
+
+        private func updateTextRenderScale() {
+            guard textTop != nil, let root = host.viewIfLoaded else { return }
+            func update(_ view: UIView) {
+                if let textView = view as? ShenlunPaperTextView {
+                    textView.updatePaperScale(scroll.zoomScale)
+                    return
+                }
+                view.subviews.forEach { update($0) }
+            }
+            update(root)
         }
 
         private func centerPaperHorizontally() {
