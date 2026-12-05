@@ -107,8 +107,10 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         closeLayers.tap()
 
         let canvas = element(app, identifier: "shenlun-page-drawing-\(practiceID)-requirements-default")
-        XCTAssertFalse(canvas.exists)
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
         let fingerDrawing = app.buttons["开启手指涂鸦"].firstMatch
+        XCTAssertTrue(fingerDrawing.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["关闭手指涂鸦"].exists)
         let fingerReady = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == YES AND enabled == YES"),
             object: fingerDrawing
@@ -124,7 +126,9 @@ final class ShenlunReaderInteractionUITests: XCTestCase {
         XCTAssertTrue(expandDoodle.waitForExistence(timeout: 10))
         expandDoodle.tap()
         XCTAssertTrue(pen.waitForExistence(timeout: 5))
-        XCTAssertFalse(canvas.exists)
+        XCTAssertTrue(canvas.exists)
+        XCTAssertTrue(fingerDrawing.exists)
+        XCTAssertFalse(app.buttons["关闭手指涂鸦"].exists)
 
         let annotations = element(app, identifier: "shenlun-annotation-preview-default")
         XCTAssertTrue(annotations.waitForExistence(timeout: 5))
