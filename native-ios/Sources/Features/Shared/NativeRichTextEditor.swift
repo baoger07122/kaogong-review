@@ -1618,15 +1618,14 @@ enum NativeRichTextNoteBody {
 @MainActor
 enum NativeRichTextDisplayRenderer {
     private static let maximumImportedHTMLBytes = 512 * 1024
+    private static let emptyNoteLine = try? NSRegularExpression(pattern: #"(?m)^[\p{Zs}\t]*\R"#)
 
     static func compactNoteBody(
         from render: NativeRichTextDisplayRenderResult,
         fontSize: CGFloat
     ) -> NativeRichTextNoteBody? {
-        let text = render.attributedText.string
-        guard let start = text.firstIndex(where: { !$0.isWhitespace }),
-              let end = text.lastIndex(where: { !$0.isWhitespace }) else { return nil }
-        let content = render.attributedText.attributedSubstring(from: NSRange(start...end, in: text))
+        let content = compactNoteParagraphs(in: render.attributedText)
+        guard content.length > 0 else { return nil }
         let fullRange = NSRange(location: 0, length: content.length)
         let ordinaryKeys: Set<NSAttributedString.Key> = [.font, .foregroundColor, .paragraphStyle]
         var preservesFormatting = false
@@ -1657,12 +1656,27 @@ enum NativeRichTextDisplayRenderer {
             compact.addAttribute(.font, value: font.withSize(size), range: range)
         }
 
-        RichTextTextView.enumerateParagraphRanges(in: content.string) { paragraph, _ in
-            let attributes = content.attributes(at: paragraph.location, effectiveRange: nil)
+        return .formatted(NativeRichTextDisplayRenderResult(
+            attributedText: compact, usedSafeFallback: render.usedSafeFallback
+        ))
+    }
+
+    static func compactNoteParagraphs(in source: NSAttributedString) -> NSAttributedString {
+        let text = source.string
+        guard let start = text.firstIndex(where: { !$0.isWhitespace }),
+              let end = text.lastIndex(where: { !$0.isWhitespace }) else { return NSAttributedString(string: "") }
+        let compact = NSMutableAttributedString(attributedString: source.attributedSubstring(from: NSRange(start...end, in: text)))
+        if let emptyNoteLine {
+            let matches = emptyNoteLine.matches(in: compact.string, range: NSRange(location: 0, length: compact.length))
+            for match in matches.reversed() { compact.deleteCharacters(in: match.range) }
+        }
+
+        RichTextTextView.enumerateParagraphRanges(in: compact.string) { paragraph, _ in
+            let attributes = compact.attributes(at: paragraph.location, effectiveRange: nil)
             guard NativeRichTextNoteFormatting.block(in: attributes) == nil,
                   attributes[NativeRichTextNoteFormatting.listKey] == nil else { return }
             var hasAttachment = false
-            content.enumerateAttribute(.attachment, in: paragraph) { value, _, stop in
+            compact.enumerateAttribute(.attachment, in: paragraph) { value, _, stop in
                 guard value != nil else { return }
                 hasAttachment = true
                 stop.pointee = true
@@ -1671,17 +1685,15 @@ enum NativeRichTextDisplayRenderer {
             let original = attributes[.paragraphStyle] as? NSParagraphStyle ?? .default
             let style = (original.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             style.paragraphSpacingBefore = 0
-            style.paragraphSpacing = NSMaxRange(paragraph) == content.length ? 0 : min(4, max(0, original.paragraphSpacing))
-            style.lineSpacing = 4
+            style.paragraphSpacing = 0
+            style.lineSpacing = 0
             style.minimumLineHeight = 0
             style.maximumLineHeight = 0
             style.lineHeightMultiple = 0
             compact.addAttribute(.paragraphStyle, value: style, range: paragraph)
         }
 
-        return .formatted(NativeRichTextDisplayRenderResult(
-            attributedText: compact, usedSafeFallback: render.usedSafeFallback
-        ))
+        return compact
     }
 
     static func render(

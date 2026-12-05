@@ -919,13 +919,12 @@ private struct ExamReviewNoteSection: View {
             }
             .buttonStyle(.plain)
             if isExpanded {
-                NativeRichTextEditor(
+                ExamReviewNoteBodyEditor(
                     html: $html,
                     minHeight: 140,
-                    editorSession: session,
-                    editorDocumentID: documentID,
-                    editorSessionID: sessionID,
-                    defersPhotoPickerToParent: false
+                    documentID: documentID,
+                    sessionID: sessionID,
+                    session: session
                 )
             }
         }

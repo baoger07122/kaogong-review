@@ -12,6 +12,8 @@ final class ExamReviewNoteDrafts {
     var drafts: [String: Draft] = [:]
 }
 
+private let examReviewNextActionTitle = "整改重点"
+
 struct ExamReviewNoteContent: View {
     enum Placement: Equatable { case listCard, detail }
 
@@ -44,7 +46,7 @@ struct ExamReviewNoteContent: View {
                 if showsAction {
                     if showsBody && !isListCard { Divider() }
                     VStack(alignment: .leading, spacing: isListCard ? 4 : 6) {
-                        sectionLabel("下次怎么改")
+                        sectionLabel(examReviewNextActionTitle)
                         if isListCard {
                             noteText(note.nextAction, fontSize: listBodySize)
                         } else {
@@ -83,12 +85,7 @@ struct ExamReviewNoteContent: View {
                     parsed.runs, sourceHTML: html, tableAppearance: .libraryContent, noteFormatting: true
                 )
             }
-            let body: NativeRichTextNoteBody?
-            if isListCard {
-                body = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: listBodySize)
-            } else {
-                body = render.attributedText.string.contains { !$0.isWhitespace } ? .formatted(render) : nil
-            }
+            let body = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: isListCard ? listBodySize : 15)
             prepared = (html, body)
         }
     }
@@ -104,7 +101,6 @@ struct ExamReviewNoteContent: View {
         Text(verbatim: text)
             .font(.system(size: fontSize))
             .foregroundStyle(.primary)
-            .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -112,7 +108,13 @@ struct ExamReviewNoteContent: View {
     private func noteBody(_ body: NativeRichTextNoteBody, isListCard: Bool) -> some View {
         switch body {
         case .plain(let text):
-            noteText(text, fontSize: listBodySize)
+            if isListCard {
+                noteText(text, fontSize: listBodySize)
+            } else {
+                noteText(text, fontSize: 15)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("exam-review-note-full-body")
+            }
         case .formatted(let render):
             NativeRichTextDisplay(
                 html: note.html, preparedSnapshot: render,
@@ -123,6 +125,95 @@ struct ExamReviewNoteContent: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: !isListCard)
+        }
+    }
+}
+
+@MainActor
+struct ExamReviewNoteBodyEditor: View {
+    @Binding var html: String
+    let minHeight: CGFloat
+    let documentID: String
+    let sessionID: UUID
+    let session: NativeRichTextEditorSession
+
+    private enum Body {
+        case editable(String, NSAttributedString)
+        case readable(String, NativeRichTextDisplayRenderResult)
+    }
+
+    private let contentPadding: CGFloat = 8
+    @State private var preparedBody: Body?
+
+    var body: some View {
+        Group {
+            switch preparedBody {
+            case .editable(let originalHTML, let text):
+                NativeRichTextEditor(
+                    html: $html,
+                    minHeight: minHeight - 2 * contentPadding,
+                    documentStyle: true,
+                    tableAppearance: .libraryContent,
+                    preparedInitialHTML: originalHTML,
+                    preparedInitialAttributedText: text,
+                    editorSession: session,
+                    editorDocumentID: documentID,
+                    editorSessionID: sessionID,
+                    defersPhotoPickerToParent: false
+                )
+                .accessibilityIdentifier("exam-review-note-body")
+            case .readable(let originalHTML, let render):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("这条旧备注的格式暂时无法编辑，已保留原文。")
+                        .font(AppTheme.auxiliaryFont)
+                        .foregroundStyle(.secondary)
+                    NativeRichTextDisplay(
+                        html: originalHTML, preparedSnapshot: render, renderVersion: "exam-review-edit-preview",
+                        tableAppearance: .libraryContent, noteFormatting: true, requiresPreparedSnapshot: true
+                    )
+                }
+            case nil:
+                ProgressView("正在读取备注…").font(AppTheme.auxiliaryFont)
+            }
+        }
+        .padding(contentPadding)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
+        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(0.07), lineWidth: 0.7))
+        .task { await prepareBody() }
+    }
+
+    private func prepareBody() async {
+        guard preparedBody == nil else { return }
+        let sourceHTML = html
+        if sourceHTML.isEmpty {
+            preparedBody = .editable(sourceHTML, NSAttributedString(string: ""))
+            return
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            if let runs = NativeRichTextFallbackParser.parseForEditing(sourceHTML) { return (runs, true) }
+            return (NativeRichTextFallbackParser.parse(sourceHTML), false)
+        }
+        let (runs, supportsEditing) = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        if supportsEditing, let text = NativeRichTextDisplayRenderer.editableNoteSnapshot(
+            from: runs, sourceHTML: sourceHTML, tableAppearance: .libraryContent
+        ) {
+            preparedBody = .editable(sourceHTML, NativeRichTextDisplayRenderer.compactNoteParagraphs(in: text))
+            return
+        }
+        let render = NativeRichTextDisplayRenderer.render(sourceHTML, tableAppearance: .libraryContent)
+        let compact = NativeRichTextDisplayRenderer.compactNoteParagraphs(in: render.attributedText)
+        if NativeRichTextDisplayRenderer.supportsNativeEditingSnapshot(sourceHTML: sourceHTML, rendered: render) {
+            preparedBody = .editable(sourceHTML, compact)
+        } else {
+            preparedBody = .readable(sourceHTML, NativeRichTextDisplayRenderResult(
+                attributedText: compact, usedSafeFallback: render.usedSafeFallback
+            ))
         }
     }
 }
@@ -277,23 +368,20 @@ struct ExamReviewNoteCard: View {
     private func noteForm(_ startingNote: ExamReviewNote) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel("本套表现")
-            NativeRichTextEditor(
+            ExamReviewNoteBodyEditor(
                 html: Binding(
                     get: { edit?.note.html ?? startingNote.html },
                     set: { edit?.note.html = $0 }
                 ),
                 minHeight: 84,
-                tableAppearance: .libraryContent,
-                editorSession: session,
-                editorDocumentID: "exam-review:\(record.recordID)",
-                editorSessionID: sessionID,
-                defersPhotoPickerToParent: false
+                documentID: "exam-review:\(record.recordID)",
+                sessionID: sessionID,
+                session: session
             )
-            .accessibilityIdentifier("exam-review-note-body")
 
-            fieldLabel("下次怎么改")
+            fieldLabel(examReviewNextActionTitle)
             TextField(
-                "写一个下次做卷可以执行的调整",
+                "记录需要整改的事项",
                 text: Binding(
                     get: { edit?.note.nextAction ?? startingNote.nextAction },
                     set: { edit?.note.nextAction = $0 }
@@ -301,7 +389,8 @@ struct ExamReviewNoteCard: View {
                 axis: .vertical
             )
             .font(.system(size: 15))
-            .lineLimit(2...8)
+            .lineLimit(2...)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(8)
             .background(AppTheme.groupedBackground, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityIdentifier("exam-review-note-next-action")

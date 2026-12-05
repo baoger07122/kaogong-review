@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class ExamReviewNoteTests: XCTestCase {
-    func testListBodyRemovesOuterBlankLinesAndUsesNativeTextForSavedParagraphSpacing() throws {
+    func testReviewBodyCollapsesEmptyParagraphsAndUsesOrdinaryText() throws {
         let html = """
         <p><br></p><p data-note-layout-version="1" data-note-spacing-before="64" data-note-spacing-after="60" data-note-line-spacing="4"><span style="font-size:12pt">需要重点提升的模块</span></p><p><br></p><p>政治理论</p><p><br></p>
         """
@@ -17,15 +17,16 @@ final class ExamReviewNoteTests: XCTestCase {
         guard case .plain(let text)? = NativeRichTextDisplayRenderer.compactNoteBody(from: render, fontSize: 14) else {
             return XCTFail("Plain exam notes should use the same text layout as the next action.")
         }
-        XCTAssertEqual(text, "需要重点提升的模块\n\n政治理论")
+        XCTAssertEqual(text, "需要重点提升的模块\n政治理论")
     }
 
     func testListBodyCompactsRichParagraphSpacingWhileKeepingTextAndAttachments() throws {
         let style = NSMutableParagraphStyle()
         style.paragraphSpacingBefore = 64
         style.paragraphSpacing = 60
+        style.lineSpacing = 12
         style.minimumLineHeight = 50
-        let text = NSMutableAttributedString(string: "\n需要重点提升\n", attributes: [
+        let text = NSMutableAttributedString(string: "\n需要重点提升\n\u{00A0}\n", attributes: [
             .font: UIFont.boldSystemFont(ofSize: 12),
             .paragraphStyle: style
         ])
@@ -44,10 +45,29 @@ final class ExamReviewNoteTests: XCTestCase {
         XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
         let compactStyle = try XCTUnwrap(result.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
         XCTAssertEqual(compactStyle.paragraphSpacingBefore, 0)
-        XCTAssertEqual(compactStyle.paragraphSpacing, 4)
+        XCTAssertEqual(compactStyle.paragraphSpacing, 0)
+        XCTAssertEqual(compactStyle.lineSpacing, 0)
         XCTAssertEqual(compactStyle.minimumLineHeight, 0)
         XCTAssertTrue(result.attribute(.attachment, at: result.length - 1, effectiveRange: nil) as? NSTextAttachment === attachment)
-        XCTAssertEqual(text.string, "\n需要重点提升\n\u{FFFC}\n")
+        XCTAssertEqual(text.string, "\n需要重点提升\n\u{00A0}\n\u{FFFC}\n")
+    }
+
+    func testLegacyHTMLDocumentCanProvideEditableTextWithNormalParagraphSpacing() throws {
+        let html = """
+        <!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
+        <html><head><style>p.p1 { margin-bottom: 40px; }</style></head><body>
+        <p class="p1">需要重点提升的模块</p>
+        <p class="p1"><br></p>
+        <p class="p1"><strong>政治理论</strong></p>
+        </body></html>
+        """
+        XCTAssertNil(NativeRichTextFallbackParser.parseForEditing(html))
+        let render = NativeRichTextDisplayRenderer.render(html, tableAppearance: .libraryContent)
+        XCTAssertTrue(NativeRichTextDisplayRenderer.supportsNativeEditingSnapshot(sourceHTML: html, rendered: render))
+        let text = NativeRichTextDisplayRenderer.compactNoteParagraphs(in: render.attributedText)
+        XCTAssertEqual(text.string, "需要重点提升的模块\n政治理论")
+        let font = try XCTUnwrap(text.attribute(.font, at: text.length - 1, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
     }
 
     func testLegacyNoteAndIndependentSavePreserveOtherPayloadFields() async throws {
