@@ -1,10 +1,10 @@
-# 2026-12-05 笔记排版本地交付记录
+# 2026-12-05 笔记排版交付记录
 
 ## 本轮范围
 
 - 行测笔记列表卡片按实际内容增高，日期放在摘要后并左对齐。对应规格：`IMPLEMENTATION_SPEC_NOTE_CARD_READABILITY.md`。
 - 错题笔记编辑、粘贴、预览及阅读共用更宽松的段落和表格间距，同时保留空段及既有内容格式。对应规格：`IMPLEMENTATION_SPEC_ERROR_NOTE_READING_SPACING.md`。
-- 资料分析套题等设计中的需求不在本轮范围内。
+- 后续用户确认将资料分析套题一并纳入发布，和本记录中的两项笔记改动合并发布于 12.5.1 / Build 184，源码提交 `f11d9f5d70242350973871370ecfeea1379fe6dc`。
 
 ## 实现核对
 
@@ -17,5 +17,6 @@
 - 以最新发布分支 `4599bc7e5889ef4da83ff8fbcb5a4c1a7e8afa6f` 建立本地分支，`git apply --check` 通过后应用补丁。
 - `git diff --check` 通过。
 - 代码审查核对了显式错题笔记入口、粘贴处理、旧笔记阅读排版和响应式表格路径。
-- 本 Windows 环境没有 `swiftc` 或 `xcodebuild`。策略/快照 XCTest、最小 iOS 交互检查、系统 RTF/HTML 粘贴、保存重开及 iPad 窄分屏均未运行，不能视为已验证。
-- 按用户本轮约定，本地保留待发布；未递增应用版本、未推送发布分支、未构建或上传 IPA。
+- 本 Windows 环境没有 `swiftc` 或 `xcodebuild`，本地未运行 XCTest。
+- 发布 workflow [47470822881](https://github.com/baoger07122/kaogong-review/actions/runs/47470822881) 中，36 项选定 Library 模拟器测试零失败；笔记编辑聚焦 UI 用例 `testOneCharacterDoneAndTopAlignedEditor` 通过。领域检查、应用与聚焦测试编译通过；实体 iPad 尚未验收。
+- 系统 RTF/HTML 粘贴、保存重开及 iPad 窄分屏仍需实际设备验收。IPA 已随 12.5.1 上传并确认可下载，详见 [`12.5.1-implementation.md`](12.5.1-implementation.md)。
