@@ -210,7 +210,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
     private func openQuestionWithEmptyNote() -> XCUIApplication {
         let app = openNewQuestion()
         let note = emptyNoteButton(in: app)
-        let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
+        let scroll = app.descendants(matching: .scrollView)
+            .matching(identifier: "library-record-detail-scroll")
+            .firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: 15), "错题详情的阅读区域未就绪")
         for _ in 0..<3 {
             if note.exists, note.isHittable { break }
@@ -277,7 +279,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
                        "题干已输入，但错题保存按钮仍未启用")
         save.tap()
 
-        let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
+        let scroll = app.descendants(matching: .scrollView)
+            .matching(identifier: "library-record-detail-scroll")
+            .firstMatch
         if !scroll.waitForExistence(timeout: 15) {
             let saveError = app.descendants(matching: .any).matching(identifier: "library-record-save-error").firstMatch
             let attachment = XCTAttachment(string: app.debugDescription)
