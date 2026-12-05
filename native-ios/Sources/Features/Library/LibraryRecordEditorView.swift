@@ -732,7 +732,7 @@ struct LibraryRecordEditorView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 8) {
-                        subjectPicker
+                        subjectPicker.disabled(draft.original["dataAnalysisSetID"] != nil)
                         modulePicker
                         errorTypePicker
                         Spacer(minLength: 0)
@@ -913,6 +913,7 @@ struct LibraryRecordEditorView: View {
         .labelsHidden()
         .accessibilityLabel("题目来源")
         .accessibilityIdentifier("library-error-source-segmented-control")
+        .disabled(draft.original["dataAnalysisSetID"] != nil)
     }
 
     @ViewBuilder private var addImagePicker: some View {

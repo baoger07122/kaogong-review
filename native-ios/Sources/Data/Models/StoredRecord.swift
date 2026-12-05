@@ -145,6 +145,11 @@ final class StoredRecord {
             ?? "未命名记录"
     }
 
+    var dataAnalysisSetID: String? {
+        guard collection == "errors" else { return nil }
+        return indexObject?["dataAnalysisSetID"] as? String
+    }
+
     static func makeIndexPayload(from payload: Data, collection: String) -> Data? {
         guard let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return nil }
         return makeIndexPayload(from: object, collection: collection)
@@ -160,7 +165,7 @@ final class StoredRecord {
                 "question", "title", "type", "category", "isShenlun", "createdAt", "updatedAt", "lastReviewDate",
                 "questionSource", "source", "questionNumber", "sourceYear", "sourceExamType", "sourceRegion",
                 "accuracy", "reviewCount", "sourceExamId", "reminder", "linkedWordIds", "linkedNoteIds", "options",
-                "dataAnalysisMaterialText",
+                "dataAnalysisMaterialText", "dataAnalysisSetID",
                 "imageDisplayMetadata", "imageCount", "optionImageIDs",
                 "questionBankPaperID", "questionBankQuestionID",
                 "shenlunFormatVersion",
@@ -168,6 +173,8 @@ final class StoredRecord {
                 "reviewSource", "examType", "paperType", "sourceType"
             ]).union(LibraryDataAnalysisCauseLayout.legacyTrapKeys)
                 .union([LibraryQuantityErrorCauseCompatibility.authorityKey])
+        case "data_analysis_question_sets":
+            keys = ["id", "title", "reviewSource", "questionIDs", "createdAt", "updatedAt"]
         case "notes":
             keys = [
                 "id", "subject", "module", "title", "content", "type", "category", "createdAt", "updatedAt",

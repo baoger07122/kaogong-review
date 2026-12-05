@@ -108,6 +108,8 @@ struct LibraryErrorCardEntry: Hashable {
 }
 
 enum LibraryRoute: Hashable {
+    case analysisSetDetail(recordID: String)
+    case analysisSetEditor(recordID: String?, source: LibraryReviewSource)
     case editor(kind: LibraryContentKind, recordID: String?)
     case shenlunAdaptation(recordID: String)
     case detail(kind: LibraryContentKind, recordID: String, cardEntry: LibraryErrorCardEntry? = nil)

@@ -4,10 +4,13 @@ import UIKit
 
 struct LibrarySidebar: View {
     let records: [StoredRecord]
+    let analysisQuestionSets: [LibraryDataAnalysisSetSummary]
     @Binding var scope: LibraryScope
     @Binding var expandedSubject: String?
+    @Binding var analysisCategory: LibraryDataAnalysisCategory
     let compact: Bool
     let onScopeChanged: () -> Void
+    let onAnalysisCategorySelected: () -> Void
     @State private var reviewSourceCache = LibraryReviewSourceClassificationCache()
 
     var body: some View {
@@ -60,9 +63,14 @@ struct LibrarySidebar: View {
     ) -> some View {
         let expanded = expandedSubject == subject.name
         let selected = scope.subject == subject.name && scope.module == nil
-        let modules = subject.libraryModules
+        let isAnalysis = subject.name == SubjectDefinition.dataAnalysisSubject
+        let modules = isAnalysis ? LibraryDataAnalysisCategory.allCases.map(\.rawValue) : subject.libraryModules
 
         Button {
+            if isAnalysis, scope.subject != subject.name {
+                analysisCategory = .single
+                onAnalysisCategorySelected()
+            }
             scope.subject = subject.name
             scope.module = nil
             if modules.isEmpty {
@@ -89,18 +97,26 @@ struct LibrarySidebar: View {
         if expanded && !modules.isEmpty {
             VStack(spacing: 1) {
                 ForEach(modules, id: \.self) { module in
+                    let category = isAnalysis ? LibraryDataAnalysisCategory(rawValue: module) : nil
+                    let isSelected = scope.subject == subject.name
+                        && (category.map { $0 == analysisCategory } ?? (scope.module == module))
+                    let moduleCount = category.map { count(analysisCategory: $0, reviewSources: reviewSources) }
+                        ?? count(subject: subject.name, module: module, reviewSources: reviewSources)
                     Button {
                         scope = LibraryScope(subject: subject.name, module: module, reviewSource: scope.reviewSource)
+                        if let category {
+                            analysisCategory = category
+                            onAnalysisCategorySelected()
+                        }
                         onScopeChanged()
                     } label: {
                         Group {
                             if compact {
                                 VStack(spacing: 2) {
                                     Text(SubjectDefinition.moduleTitle(module, subject: subject.name))
-                                        .font(.system(size: 11, weight: scope.subject == subject.name && scope.module == module ? .semibold : .regular))
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.72)
-                                    let moduleCount = count(subject: subject.name, module: module, reviewSources: reviewSources)
                                     if moduleCount > 0 {
                                         Text("\(moduleCount)").font(.system(size: 8)).foregroundStyle(.secondary)
                                     }
@@ -109,10 +125,9 @@ struct LibrarySidebar: View {
                             } else {
                                 HStack(spacing: 8) {
                                     Text(SubjectDefinition.moduleTitle(module, subject: subject.name))
-                                        .font(.system(size: 12, weight: scope.subject == subject.name && scope.module == module ? .semibold : .regular))
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
-                                    let moduleCount = count(subject: subject.name, module: module, reviewSources: reviewSources)
                                     if moduleCount > 0 {
                                         Text("\(moduleCount)")
                                             .font(AppTheme.auxiliaryFont.monospacedDigit())
@@ -123,15 +138,15 @@ struct LibrarySidebar: View {
                                 .padding(.trailing, 12)
                             }
                         }
-                        .foregroundStyle(scope.subject == subject.name && scope.module == module ? AppTheme.accent : Color.primary)
+                        .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
                         .frame(height: compact ? 36 : 34)
                         .background(
-                            scope.subject == subject.name && scope.module == module ? AppTheme.accent.opacity(0.09) : Color.white.opacity(0.82),
+                            isSelected ? AppTheme.accent.opacity(0.09) : Color.white.opacity(0.82),
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                         .overlay {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(scope.subject == subject.name && scope.module == module ? AppTheme.accent.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.7)
+                                .stroke(isSelected ? AppTheme.accent.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 0.7)
                         }
                         .contentShape(Rectangle())
                     }
@@ -140,6 +155,20 @@ struct LibrarySidebar: View {
                 }
             }
         }
+    }
+
+    private func count(
+        analysisCategory: LibraryDataAnalysisCategory, reviewSources: [String: LibraryReviewSource]
+    ) -> Int {
+        if analysisCategory == .set {
+            return analysisQuestionSets.lazy.filter { $0.source == scope.reviewSource }.count
+        }
+        let knownSetIDs = Set(analysisQuestionSets.map(\.id))
+        let analysisScope = LibraryScope(subject: SubjectDefinition.dataAnalysisSubject, reviewSource: scope.reviewSource)
+        return records.lazy.filter {
+            $0.collection == "errors" && reviewSources[$0.compoundID] == scope.reviewSource
+                && analysisScope.contains($0) && $0.dataAnalysisSetID.map(knownSetIDs.contains) != true
+        }.count
     }
 
     private func count(

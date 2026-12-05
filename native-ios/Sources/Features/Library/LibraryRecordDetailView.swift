@@ -173,6 +173,7 @@ struct LibraryRecordDetailView: View {
     var orderedRecordIDs: [String] = []
     private let cardTapUptime: TimeInterval?
     private let loadOrderedRecordIDs: (() -> [String])?
+    private let analysisSetRecord: StoredRecord?
     var onOpenLinkedWord: ((String) -> Void)? = nil
     var onOpenLinkedNote: ((String) -> Void)? = nil
     var onOpenLinkedError: ((String) -> Void)? = nil
@@ -219,6 +220,8 @@ struct LibraryRecordDetailView: View {
     @State private var editingDataAnalysisCauses: LibraryDetailAttribute?
     @State private var detailAttributeSaveError: String?
     @State private var isMaterialPaneOpen = false
+    @State private var sharedAnalysisMaterial: LibraryDataAnalysisSetMaterial?
+    @State private var sharedAnalysisMaterialFailed = false
     @State private var splitDoodleLayoutDirection: LibraryDoodleLayoutDirection = .vertical
     @State private var splitDoodleErrorMessage: String?
     @State private var backgroundDoodleSaveRequestID: UUID?
@@ -247,6 +250,7 @@ struct LibraryRecordDetailView: View {
         orderedRecordIDs: [String] = [],
         cardTapUptime: TimeInterval? = nil,
         loadOrderedRecordIDs: (() -> [String])? = nil,
+        analysisSetRecord: StoredRecord? = nil,
         onOpenLinkedWord: ((String) -> Void)? = nil,
         onOpenLinkedNote: ((String) -> Void)? = nil,
         onOpenLinkedError: ((String) -> Void)? = nil
@@ -260,6 +264,8 @@ struct LibraryRecordDetailView: View {
         self.orderedRecordIDs = orderedRecordIDs
         self.cardTapUptime = cardTapUptime
         self.loadOrderedRecordIDs = loadOrderedRecordIDs
+        self.analysisSetRecord = analysisSetRecord
+        _isMaterialPaneOpen = State(initialValue: analysisSetRecord != nil)
         self.onOpenLinkedWord = onOpenLinkedWord
         self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenLinkedError = onOpenLinkedError
@@ -288,6 +294,14 @@ struct LibraryRecordDetailView: View {
 
     private var detailBehavior: some View {
         detailStateTracking
+            .task(id: analysisSetRecord?.updatedAt) {
+                guard let analysisSetRecord else { return }
+                let set = await LibraryDataAnalysisSetRepository.load(analysisSetRecord.payload)
+                guard !Task.isCancelled else { return }
+                sharedAnalysisMaterial = set?.material
+                sharedAnalysisMaterialFailed = set == nil
+                pageContentRevision &+= 1
+            }
             .task(id: activePayloadLoadTrigger) {
                 await loadActivePayload(for: activePayloadLoadTrigger)
             }
@@ -336,7 +350,7 @@ struct LibraryRecordDetailView: View {
                     )
                     didHandOffEditRequest = false
                 }
-                isMaterialPaneOpen = false
+                if analysisSetRecord == nil { isMaterialPaneOpen = false }
                 redoActionsAvailable = false
                 redoActionsRecordID = nil
                 pendingEditorRequestID = nil
@@ -413,7 +427,14 @@ struct LibraryRecordDetailView: View {
     private var detailNavigationContainer: some View {
         detailContent
             .safeAreaInset(edge: .top, spacing: 0) {
-                if kind == .errors { errorDetailHeader }
+                if kind == .errors {
+                    VStack(spacing: 0) {
+                        errorDetailHeader
+                        if let analysisSetRecord, let set = LibraryDataAnalysisSetSummary(record: analysisSetRecord) {
+                            analysisSetQuestionPicker(ids: set.questionIDs)
+                        }
+                    }
+                }
             }
             .navigationTitle(detailNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -568,12 +589,7 @@ struct LibraryRecordDetailView: View {
                     get: { activeRecordKey },
                     set: { selectPagedRecord($0) }
                 ),
-                isPagingEnabled: pagerIDs.count > 1
-                    && !doodleSession.isPresented
-                    && !noteSession.isEditing
-                    && !noteSession.hasPendingChanges
-                    && !hasActiveQuestionTextSelection
-                    && !displaysPreviousQuestionSnapshot,
+                isPagingEnabled: pagerIDs.count > 1 && canChangeQuestion,
                 currentContentVersion: detailPageVersion
             ) { recordID in
                 if recordID == activeRecordKeyBinding.wrappedValue {
@@ -591,6 +607,35 @@ struct LibraryRecordDetailView: View {
         } else {
             detailPageContent
         }
+    }
+
+    private var canChangeQuestion: Bool {
+        !doodleSession.isPresented && !noteSession.isEditing && !noteSession.hasPendingChanges
+            && !hasActiveQuestionTextSelection && !displaysPreviousQuestionSnapshot
+    }
+
+    private func analysisSetQuestionPicker(ids: [String]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
+                let selected = id == activeRecordKey
+                Button { selectPagedRecord(id) } label: {
+                    Text("\(index + 1)")
+                        .font(.system(size: 13, weight: selected ? .semibold : .medium).monospacedDigit())
+                        .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                        .frame(minWidth: 30, minHeight: 28)
+                        .background(selected ? AppTheme.accent.opacity(0.12) : Color.clear, in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!orderedRecordIDs.contains(id) || !canChangeQuestion)
+                .accessibilityLabel("第 \(index + 1) 题")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                .accessibilityIdentifier("library-data-analysis-set-question-\(index + 1)")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(AppTheme.secondaryBackground)
     }
 
     private func resolvePagerOrder() {
@@ -753,8 +798,7 @@ struct LibraryRecordDetailView: View {
             .padding(.top, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    dataAnalysisMaterialBlock
-                    imagesBlock(availableWidth: max(1, availableWidth - 24))
+                    dataAnalysisMaterialContent(availableWidth: max(1, availableWidth - 24))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
@@ -807,10 +851,12 @@ struct LibraryRecordDetailView: View {
                     reviewContent(metadata)
                     if kind == .errors && isDataAnalysis {
                         if !separatesDataAnalysisMaterial {
-                            dataAnalysisMaterialBlock
-                            imagesBlock(availableWidth: max(0, readingColumnWidth - 32))
+                            dataAnalysisMaterialContent(availableWidth: max(1, readingColumnWidth - 32))
                         }
                         questionBlock
+                        if analysisSetRecord != nil {
+                            imagesBlock(availableWidth: max(0, readingColumnWidth - 32))
+                        }
                     } else {
                         questionBankMaterialBlock
                         questionBlock
@@ -882,7 +928,8 @@ struct LibraryRecordDetailView: View {
     }
 
     private var hasDataAnalysisMaterial: Bool {
-        !(firstText(["dataAnalysisMaterialText"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if analysisSetRecord != nil { return true }
+        return !(firstText(["dataAnalysisMaterialText"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !imageValues.isEmpty
     }
 
@@ -1097,14 +1144,16 @@ struct LibraryRecordDetailView: View {
                 Label("编辑错题", systemImage: "pencil")
             }
             .disabled(pendingEditorRequestID != nil)
-            Button(role: .destructive) {
-                noteSession.finish { saved in
-                    if saved { showDelete = true }
+            if record?.dataAnalysisSetID == nil {
+                Button(role: .destructive) {
+                    noteSession.finish { saved in
+                        if saved { showDelete = true }
+                    }
+                } label: {
+                    Label("删除错题", systemImage: "trash")
                 }
-            } label: {
-                Label("删除错题", systemImage: "trash")
+                .disabled(doodleSession.isDismissing)
             }
-            .disabled(doodleSession.isDismissing)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 17, weight: .semibold))
@@ -1403,8 +1452,26 @@ struct LibraryRecordDetailView: View {
         }
     }
 
-    @ViewBuilder private var dataAnalysisMaterialBlock: some View {
-        let material = firstText(["dataAnalysisMaterialText"]) ?? ""
+    @ViewBuilder private func dataAnalysisMaterialContent(availableWidth: CGFloat) -> some View {
+        if let analysisSetRecord {
+            if let material = sharedAnalysisMaterial {
+                dataAnalysisMaterialBlock(material.text)
+                LibraryDataAnalysisSetImages(
+                    images: material.images, identity: analysisSetRecord.recordID,
+                    version: analysisSetRecord.updatedAt ?? .distantPast, availableWidth: availableWidth
+                )
+            } else if sharedAnalysisMaterialFailed {
+                Text("无法读取共用材料").foregroundStyle(.secondary)
+            } else {
+                ProgressView("正在读取共用材料")
+            }
+        } else {
+            dataAnalysisMaterialBlock(firstText(["dataAnalysisMaterialText"]) ?? "")
+            imagesBlock(availableWidth: availableWidth)
+        }
+    }
+
+    @ViewBuilder private func dataAnalysisMaterialBlock(_ material: String) -> some View {
         if !material.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 LibraryDataAnalysisMaterialText(source: material)
@@ -3505,7 +3572,7 @@ fileprivate struct LibraryDetailImageSourceIdentity {
     let cacheToken: String
 }
 
-private struct LibraryDetailImage: View {
+struct LibraryDetailImage: View {
     let source: String
     let cacheKey: String
     let availableWidth: CGFloat?

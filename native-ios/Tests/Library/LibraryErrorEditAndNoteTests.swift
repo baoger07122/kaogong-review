@@ -5,6 +5,73 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testDataAnalysisSetSharesMaterialAndRoundTripsWithFiveOrderedQuestions() async throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
+        let context = container.mainContext
+        let request = FetchDescriptor<StoredRecord>()
+        let legacyPayload = Data(#"{"id":"legacy","subject":"资料分析","module":"综合题","question":"旧题","dataAnalysisMaterialText":"原材料"}"#.utf8)
+        let legacy = StoredRecord(collection: "errors", recordID: "legacy", payload: legacyPayload, subject: "资料分析")
+        context.insert(legacy)
+        try context.save()
+
+        let questions = (1...5).map { LibraryDataAnalysisSetQuestionDraft(stem: "题干 \($0)") }
+        let material = LibraryDataAnalysisSetMaterial(text: "材料正文", images: ["data:image/png;base64,AA=="])
+        do {
+            _ = try await LibraryDataAnalysisSetRepository.create(
+                title: "第一套", material: material, source: .mock, questions: Array(questions.dropLast()), context: context
+            )
+            XCTFail("少一道题时保存应失败")
+        } catch LibraryDataAnalysisSetRepository.SaveError.incomplete {}
+        XCTAssertEqual(try context.fetchCount(request), 1)
+
+        let id = try await LibraryDataAnalysisSetRepository.create(
+            title: "第一套", material: material, source: .mock, questions: questions, context: context
+        )
+        let reader = ModelContext(container)
+        let records = try reader.fetch(request)
+        let group = try XCTUnwrap(records.first { $0.recordID == id })
+        let initialPayload = group.payload
+        let set = try XCTUnwrap(LibraryDataAnalysisSetRepository.decode(initialPayload))
+        let members = try set.questionIDs.map { id in try XCTUnwrap(records.first { $0.recordID == id }) }
+        XCTAssertEqual(records.count, 7)
+        XCTAssertEqual(Set(set.questionIDs).count, 5)
+        XCTAssertEqual(members.map(\.title), questions.map(\.stem))
+        XCTAssertTrue(members.allSatisfy { $0.dataAnalysisSetID == id && $0.reviewSourceMetadata["reviewSource"] as? String == "mock" })
+        XCTAssertTrue(members.allSatisfy { $0.jsonObject?["dataAnalysisMaterialText"] == nil && ($0.jsonObject?["images"] as? [String]) == [] })
+        XCTAssertEqual(set.material.images, material.images)
+        XCTAssertNil(group.indexObject?["material"])
+        XCTAssertNil(legacy.dataAnalysisSetID)
+        XCTAssertEqual(legacy.payload, legacyPayload)
+
+        try await LibraryDataAnalysisSetRepository.update(
+            set, title: "改名后", material: .init(text: "新材料", images: material.images),
+            expectedPayload: initialPayload, context: context
+        )
+        do {
+            try await LibraryDataAnalysisSetRepository.update(
+                set, title: "旧草稿", material: material, expectedPayload: initialPayload, context: context
+            )
+            XCTFail("旧草稿不能覆盖另一窗口的保存")
+        } catch LibraryDataAnalysisSetRepository.SaveError.recordChanged {}
+
+        let backupContext = ModelContext(container)
+        let updated = try backupContext.fetch(request)
+        let backup = try LegacyBackupExporter.makeData(records: updated)
+        let package = try LegacyBackupImporter.parse(data: backup)
+        let restoredGroup = try XCTUnwrap(package.records.first { $0.recordID == id })
+        let restored = try XCTUnwrap(LibraryDataAnalysisSetRepository.decode(restoredGroup.payload))
+        XCTAssertEqual(restored.title, "改名后")
+        XCTAssertEqual(restored.material.text, "新材料")
+        XCTAssertEqual(restored.material.images, material.images)
+        XCTAssertEqual(restored.questionIDs, set.questionIDs)
+        for questionID in restored.questionIDs {
+            let question = try XCTUnwrap(package.records.first { $0.recordID == questionID })
+            let restoredQuestion = StoredRecord(collection: question.collection, recordID: questionID, payload: question.payload)
+            XCTAssertEqual(restoredQuestion.dataAnalysisSetID, id)
+        }
+    }
+
     func testReadableErrorNotePreviewKeepsTableBoundariesAndBlankParagraph() throws {
         let encoded = try JSONEncoder().encode(RichTextTable(cells: [["词语", "含义"], ["还原", "恢复原貌"]]))
             .base64EncodedString()

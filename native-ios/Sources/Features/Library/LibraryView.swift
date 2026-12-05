@@ -14,8 +14,11 @@ struct LibraryView: View {
             || record.collection == "exams"
             || record.collection == "keyvalue"
     }) private var records: [StoredRecord]
+    @Query(filter: #Predicate<StoredRecord> { $0.collection == "data_analysis_question_sets" })
+    private var analysisSetRecords: [StoredRecord]
     @State private var scope = LibraryScope()
     @State private var expandedSubject: String?
+    @State private var analysisCategory: LibraryDataAnalysisCategory = .single
     @State private var kind: LibraryContentKind = .errors
     @State private var searchText = ""
     @State private var selectedTag = ""
@@ -58,14 +61,23 @@ struct LibraryView: View {
             HStack(spacing: 0) {
                 LibrarySidebar(
                     records: records,
+                    analysisQuestionSets: analysisSetSummaries,
                     scope: $scope,
                     expandedSubject: $expandedSubject,
+                    analysisCategory: $analysisCategory,
                     compact: usesCompactSidebar(in: proxy.size.width),
-                    onScopeChanged: resetContextFilters
+                    onScopeChanged: resetContextFilters,
+                    onAnalysisCategorySelected: { kind = .errors }
                 )
                 .frame(width: navigationWidth)
-                content(availableWindowWidth: proxy.size.width, contentWidth: contentWidth)
-                    .frame(width: contentWidth)
+                Group {
+                    if showsAnalysisSets {
+                        analysisSetContent(windowWidth: proxy.size.width)
+                    } else {
+                        content(availableWindowWidth: proxy.size.width, contentWidth: contentWidth)
+                    }
+                }
+                .frame(width: contentWidth)
             }
         }
         .background(AppTheme.groupedBackground)
@@ -245,6 +257,10 @@ struct LibraryView: View {
     @ViewBuilder
     private func destination(for route: LibraryRoute) -> some View {
         switch route {
+        case let .analysisSetDetail(recordID):
+            analysisSetDetailDestination(recordID)
+        case let .analysisSetEditor(recordID, source):
+            analysisSetEditorDestination(recordID, source: source)
         case .wordMigrationList:
             LibraryWordMigrationListView()
         case let .wordMigrationDetail(recordID):
@@ -297,27 +313,7 @@ struct LibraryView: View {
                         }
                     )
                 } else {
-                    LibraryRecordDetailView(
-                        kind: kind,
-                        scope: scope,
-                        record: record,
-                        preparedErrorDetail: kind == .errors ? errorDetailWarmCache.prepared(for: record) : nil,
-                        onEdit: { activeRecordID in openEditorAfterMenuDismisses(kind: kind, recordID: activeRecordID) },
-                        onEditPrepared: { activeRecordID, draft in
-                            openEditorAfterMenuDismisses(kind: kind, recordID: activeRecordID, preparedDraft: draft)
-                        },
-                        onDelete: { activeRecordID in
-                            remove(LibraryDeleteTarget(kind: kind, recordID: activeRecordID))
-                            popCurrentRoute()
-                        },
-                        onCancelEditRequest: { requestedRecordID in cancelPendingEditorRoute(kind: kind, recordID: requestedRecordID) },
-                        orderedRecordIDs: kind == .errors ? (cardEntry?.visibleIDs ?? [recordID]) : [],
-                        cardTapUptime: cardEntry?.tapUptime,
-                        loadOrderedRecordIDs: kind == .errors ? { orderedVisibleErrorRecordIDs } : nil,
-                        onOpenLinkedWord: { navigationPath.append(.detail(kind: .words, recordID: $0)) },
-                        onOpenLinkedNote: { navigationPath.append(.detail(kind: .notes, recordID: $0)) },
-                        onOpenLinkedError: { navigationPath.append(.detail(kind: .errors, recordID: $0)) }
-                    )
+                    standardDetailDestination(record: record, kind: kind, cardEntry: cardEntry)
                 }
             } else {
                 NativeStatusCard(title: "记录不存在", detail: "这条记录可能已经被删除", systemImage: "exclamationmark.triangle", color: .secondary)
@@ -326,11 +322,103 @@ struct LibraryView: View {
         }
     }
 
-    private func detailRecord(kind: LibraryContentKind, recordID: String) -> StoredRecord? {
-        let collection = kind.collection
-        if let record = records.first(where: { $0.collection == collection && $0.recordID == recordID }) {
-            return record
+    @ViewBuilder
+    private func analysisSetDetailDestination(_ recordID: String) -> some View {
+        if let record = analysisSetRecord(id: recordID) {
+            LibraryDataAnalysisSetReader(record: record) { set, _ in
+                LibraryDataAnalysisSetDetail(
+                    set: set,
+                    questions: analysisSetMembers(set),
+                    onOpenQuestion: { navigationPath.append(.detail(kind: .errors, recordID: $0)) },
+                    onEdit: { navigationPath.append(.analysisSetEditor(recordID: recordID, source: set.reviewSource)) }
+                )
+            }
+            .navigationTitle("资料分析套题")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            missingAnalysisSet
         }
+    }
+
+    @ViewBuilder
+    private func analysisSetEditorDestination(_ recordID: String?, source: LibraryReviewSource) -> some View {
+        if let recordID {
+            if let record = analysisSetRecord(id: recordID) {
+                LibraryDataAnalysisSetReader(record: record, reloadsOnChange: false) { set, originalPayload in
+                    LibraryDataAnalysisSetEditor(source: source, existing: set, originalPayload: originalPayload) { _ in
+                        popCurrentRoute()
+                    }
+                }
+                .navigationTitle("编辑套题")
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                missingAnalysisSet
+            }
+        } else {
+            LibraryDataAnalysisSetEditor(source: source) { id in
+                replaceCurrentRoute(with: .analysisSetDetail(recordID: id))
+            }
+        }
+    }
+
+    private var missingAnalysisSet: some View {
+        NativeStatusCard(title: "套题不存在", detail: "该套题可能已被移除。", systemImage: "doc.text", color: .secondary)
+            .padding(14)
+    }
+
+    private func standardDetailDestination(
+        record: StoredRecord, kind: LibraryContentKind, cardEntry: LibraryErrorCardEntry?
+    ) -> some View {
+        let recordID = record.recordID
+        let group = record.dataAnalysisSetID.flatMap { analysisSetRecord(id: $0) }
+        let groupIDs = group.flatMap(LibraryDataAnalysisSetSummary.init(record:))?.questionIDs ?? []
+        let isGroupMember = groupIDs.contains(recordID)
+        let pagerIDs = isGroupMember ? groupIDs.filter { id in
+            detailRecord(kind: .errors, recordID: id)?.dataAnalysisSetID == group?.recordID
+        } : (cardEntry?.visibleIDs ?? [recordID])
+        return LibraryRecordDetailView(
+            kind: kind,
+            scope: scope,
+            record: record,
+            preparedErrorDetail: kind == .errors ? errorDetailWarmCache.prepared(for: record) : nil,
+            onEdit: { openEditorAfterMenuDismisses(kind: kind, recordID: $0) },
+            onEditPrepared: { openEditorAfterMenuDismisses(kind: kind, recordID: $0, preparedDraft: $1) },
+            onDelete: {
+                remove(LibraryDeleteTarget(kind: kind, recordID: $0))
+                popCurrentRoute()
+            },
+            onCancelEditRequest: { cancelPendingEditorRoute(kind: kind, recordID: $0) },
+            orderedRecordIDs: kind == .errors ? pagerIDs : [],
+            cardTapUptime: cardEntry?.tapUptime,
+            loadOrderedRecordIDs: kind == .errors && !isGroupMember ? { orderedVisibleErrorRecordIDs } : nil,
+            analysisSetRecord: isGroupMember ? group : nil,
+            onOpenLinkedWord: { navigationPath.append(.detail(kind: .words, recordID: $0)) },
+            onOpenLinkedNote: { navigationPath.append(.detail(kind: .notes, recordID: $0)) },
+            onOpenLinkedError: { navigationPath.append(.detail(kind: .errors, recordID: $0)) }
+        )
+    }
+
+    private func detailRecord(kind: LibraryContentKind, recordID: String) -> StoredRecord? {
+        records.first(where: { $0.collection == kind.collection && $0.recordID == recordID })
+            ?? fetchLibraryRecord(collection: kind.collection, recordID: recordID)
+    }
+
+    private func analysisSetRecord(id: String) -> StoredRecord? {
+        analysisSetRecords.first(where: { $0.recordID == id })
+            ?? fetchLibraryRecord(collection: LibraryDataAnalysisSetRepository.collection, recordID: id)
+    }
+
+    private func analysisSetMembers(_ set: LibraryDataAnalysisQuestionSet) -> [String: StoredRecord] {
+        var members: [String: StoredRecord] = [:]
+        for id in set.questionIDs {
+            if let record = detailRecord(kind: .errors, recordID: id), record.dataAnalysisSetID == set.id {
+                members[id] = record
+            }
+        }
+        return members
+    }
+
+    private func fetchLibraryRecord(collection: String, recordID: String) -> StoredRecord? {
         // After a new record is saved, navigation can resolve before @Query publishes the insertion.
         var descriptor = FetchDescriptor<StoredRecord>(predicate: #Predicate {
             $0.collection == collection && $0.recordID == recordID
@@ -602,6 +690,35 @@ struct LibraryView: View {
         }
     }
 
+    private var showsAnalysisSets: Bool {
+        kind == .errors && scope.subject == SubjectDefinition.dataAnalysisSubject && analysisCategory == .set
+    }
+
+    private var analysisSetSummaries: [LibraryDataAnalysisSetSummary] {
+        analysisSetRecords.compactMap(LibraryDataAnalysisSetSummary.init(record:))
+    }
+
+    private func analysisSetContent(windowWidth: CGFloat) -> some View {
+        let sets = analysisSetSummaries.filter { $0.source == scope.reviewSource }
+            .sorted { ($0.createdAt ?? .distantPast, $0.id) > ($1.createdAt ?? .distantPast, $1.id) }
+        return VStack(spacing: 0) {
+            header
+            LibraryDataAnalysisSetList(sets: sets) { id in
+                navigationPath.append(.analysisSetDetail(recordID: id))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if canCreateRecord {
+                NativeFloatingCreateButton(
+                    windowWidth: windowWidth, tabBarVisible: navigationPath.isEmpty,
+                    label: "新增套题", identifier: "library-add-data-analysis-set"
+                ) {
+                    navigationPath.append(.analysisSetEditor(recordID: nil, source: scope.reviewSource))
+                }
+            }
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
@@ -611,7 +728,7 @@ struct LibraryView: View {
                     LibraryReadingModeToggle(isRedoPractice: $redoPracticeEnabled)
                     .accessibilityLabel(redoPracticeEnabled ? "默认刷题模式" : "默认看题模式")
                 }
-                headerMenu
+                if !showsAnalysisSets { headerMenu }
             }
 
             HStack(spacing: 4) {
@@ -1533,7 +1650,7 @@ struct LibraryView: View {
     }
 
     private var sortedScopedRecords: [StoredRecord] {
-        recordListCache.sortedScopedRecords(
+        let scoped = recordListCache.sortedScopedRecords(
             records: records,
             kind: kind,
             scope: kind == .notes
@@ -1543,6 +1660,10 @@ struct LibraryView: View {
             errorTypeFilter: errorTypeSubject == nil ? .all : selectedErrorType,
             validErrorTypeIDs: selectedErrorType == .all ? [] : Set(errorTypes.map(\.id))
         )
+        guard kind == .errors, scope.subject == SubjectDefinition.dataAnalysisSubject,
+              !analysisSetRecords.isEmpty else { return scoped }
+        let knownSetIDs = Set(analysisSetRecords.map(\.recordID))
+        return scoped.filter { $0.dataAnalysisSetID.map(knownSetIDs.contains) != true }
     }
 
     private var orderedVisibleErrorRecordIDs: [String] {

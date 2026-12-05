@@ -85,7 +85,7 @@ private struct LibraryStandardErrorEditorForm: View {
             if recordID != nil {
                 analysisSection
             }
-            if draft.subject == "资料分析" {
+            if draft.subject == "资料分析", draft.original["dataAnalysisSetID"] == nil {
                 LibraryDataAnalysisMaterialSection(draft: $draft)
             }
             if !draft.images.isEmpty {

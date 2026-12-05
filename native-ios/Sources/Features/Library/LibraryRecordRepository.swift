@@ -577,6 +577,31 @@ private enum LibraryRecordPayloadPreparer {
 }
 
 enum LibraryRecordRepository {
+    static func newDataAnalysisSetMember(
+        input: LibraryDataAnalysisSetQuestionDraft, id: String, setID: String,
+        source: LibraryReviewSource, now: Date
+    ) throws -> StoredRecord {
+        var draft = LibraryRecordDraft(
+            kind: .errors, scope: LibraryScope(subject: SubjectDefinition.dataAnalysisSubject, reviewSource: source)
+        )
+        draft.title = input.stem
+        draft.reviewSource = source
+        draft.options = input.options
+        draft.correctOption = input.correctOption
+        draft.userOption = input.userOption
+        draft.original["dataAnalysisSetID"] = setID
+        let object = makePayloadObject(from: .init(
+            draft: draft, kind: .errors, id: id, now: now, existingCreatedAt: now,
+            sourceExamIDToSave: "", preservesDataAnalysisModule: false, knowledgePointNames: []
+        ))
+        return try StoredRecord(
+            collection: LibraryContentKind.errors.collection, recordID: id,
+            payload: JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+            subject: draft.subject, createdAt: now, updatedAt: now,
+            precomputedIndexPayload: StoredRecord.makeIndexPayload(from: object, collection: "errors")
+        )
+    }
+
     fileprivate static func makePayloadObject(from input: LibraryRecordPayloadPreparationInput) -> [String: Any] {
         let draft = input.draft
         let kind = input.kind
@@ -1281,6 +1306,7 @@ enum LibraryRecordRepository {
     @MainActor
     static func remove(kind: LibraryContentKind, id: String, records: [StoredRecord], context: ModelContext) throws {
         guard let record = records.first(where: { $0.collection == kind.collection && $0.recordID == id }) else { return }
+        guard record.dataAnalysisSetID == nil else { return }
         let object = record.jsonObject ?? [:]
         try context.transaction {
             switch kind {

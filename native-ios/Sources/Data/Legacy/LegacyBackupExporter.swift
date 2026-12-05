@@ -28,6 +28,7 @@ enum LegacyBackupExporter {
         ("errors", "errors"),
         ("notes", "notes"),
         ("exams", "exams"),
+        (LibraryDataAnalysisSetRepository.collection, "dataAnalysisQuestionSets"),
         ("todos", "todos"),
         ("subject_reviews", "subjectReviews"),
         ("words", "words"),
