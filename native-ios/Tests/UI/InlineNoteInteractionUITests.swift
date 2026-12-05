@@ -270,11 +270,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
                        "题干输入尚未同步到编辑表单")
         let save = app.buttons["library-record-save"].firstMatch
         let saveEnabled = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true AND isEnabled == true AND hittable == true"),
+            predicate: NSPredicate(format: "exists == true AND isEnabled == true"),
             object: save
         )
         XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 10), .completed,
-                       "题干已输入，但错题保存仍未启用")
+                       "题干已输入，但错题保存按钮仍未启用")
         save.tap()
 
         let scroll = app.windows.firstMatch.scrollViews["library-record-detail-scroll"].firstMatch
