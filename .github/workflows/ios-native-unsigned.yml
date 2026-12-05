@@ -452,26 +452,47 @@ jobs:
         timeout-minutes: 25
         shell: bash
         run: |
+          set -euo pipefail
           # Reset the ephemeral simulator after prior test groups. The previous
           # Shenlun UI run failed before test setup while waiting for AX loaded.
           xcrun simctl shutdown "$SIMULATOR_ID" || true
           xcrun simctl boot "$SIMULATOR_ID"
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
           RESULT_PATH=build/ShenlunReaderInteraction.xcresult
-          if ! xcodebuild test-without-building \
-            -project native-ios/KaogongReviewNative.xcodeproj \
-            -scheme KaogongReviewNative \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -derivedDataPath build/NativeTestDerivedData \
-            -parallel-testing-enabled NO \
-            -resultBundlePath "$RESULT_PATH" \
-            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testPinchZoomKeepsAnnotationCanvasAlignedWithPaper \
-            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testAnswerAndReviewTabsSaveTheirOwnFields \
-            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testRequirementsDrawingRestoresAfterLeavingPractice \
-            -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testDraftDoubtCanBeEditedAndDeletionRenumbersRemainingDoubt \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
-            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
-            exit 1
+          run_shenlun_ui_tests() {
+            local result_path="$1"
+            xcodebuild test-without-building \
+              -project native-ios/KaogongReviewNative.xcodeproj \
+              -scheme KaogongReviewNative \
+              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+              -derivedDataPath build/NativeTestDerivedData \
+              -parallel-testing-enabled NO \
+              -resultBundlePath "$result_path" \
+              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testPinchZoomKeepsAnnotationCanvasAlignedWithPaper \
+              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testAnswerAndReviewTabsSaveTheirOwnFields \
+              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testRequirementsDrawingRestoresAfterLeavingPractice \
+              -only-testing:SpeedInteractionUITests/ShenlunReaderInteractionUITests/testDraftDoubtCanBeEditedAndDeletionRenumbersRemainingDoubt \
+              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic 2>&1 | tee "${result_path}.log"
+          }
+          if ! run_shenlun_ui_tests "$RESULT_PATH"; then
+            FIRST_LOG="${RESULT_PATH}.log"
+            # Retry only a runner startup failure that occurred before any test
+            # case began. Assertion failures and test-time AX issues stay fatal.
+            if grep -Fq 'Timed out waiting for AX loaded notification' "$FIRST_LOG" \
+              && ! grep -Fq "Test Case '-[" "$FIRST_LOG"; then
+              echo "XCTest failed before setup waiting for AX loaded; rebooting the simulator for one bounded retry."
+              xcrun simctl shutdown "$SIMULATOR_ID" || true
+              xcrun simctl boot "$SIMULATOR_ID"
+              xcrun simctl bootstatus "$SIMULATOR_ID" -b
+              RESULT_PATH=build/ShenlunReaderInteractionRetry.xcresult
+              if ! run_shenlun_ui_tests "$RESULT_PATH"; then
+                xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+                exit 1
+              fi
+            else
+              xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+              exit 1
+            fi
           fi
 
       - name: Export doodle overlay simulator screenshot
