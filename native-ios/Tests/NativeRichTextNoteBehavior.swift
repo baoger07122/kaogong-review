@@ -15,9 +15,31 @@ enum NativeRichTextNoteBehavior {
         verifyVersionedParagraphLayoutMetadata()
         verifyNoteBlockMetadataRoundTrip()
         verifyPastedParagraphSpacingPolicy()
+        verifyReadableErrorNoteSpacing()
         verifyExactParagraphPairing()
         verifyListHTMLRecovery()
         verifyLegacyAutomaticSpacingCleanup()
+    }
+
+    private static func verifyReadableErrorNoteSpacing() {
+        let policy = NativeRichTextNoteParagraphHTMLPolicy.self
+        precondition(policy.readableLineSpacing(1) == 4)
+        precondition(policy.readableLineSpacing(6) == 6)
+        precondition(policy.readableLineSpacing(30) == 8)
+        precondition(policy.readableGap(after: .body, before: .body, sourceAfter: 0, sourceBefore: 4) == 16)
+        precondition(policy.readableGap(after: .body, before: .heading, sourceAfter: 17, sourceBefore: 9) == 17)
+        precondition(policy.readableGap(after: .heading, before: .body, sourceAfter: 0, sourceBefore: 0) == 10)
+        precondition(policy.readableGap(after: .table, before: .body, sourceAfter: 0, sourceBefore: 0) == 12)
+        precondition(policy.readableGap(after: .list, before: .list, sourceAfter: 6, sourceBefore: 0) == 6)
+        precondition(policy.readableGap(after: .list, before: .body, sourceAfter: 6, sourceBefore: 0) == 12)
+        precondition(policy.readableGap(after: .body, before: .blank, sourceAfter: 18, sourceBefore: 9) == 0)
+        precondition(policy.readableGap(after: .protectedBlock, before: .body, sourceAfter: 32, sourceBefore: 0) == nil)
+        precondition(policy.readableGap(after: .body, before: .body, sourceAfter: 42, sourceBefore: 12) == 20)
+
+        let html = #"<p style="line-height: 32px">A</p><p style="line-height: 1.5">B</p><p style="line-height: 150%">C</p>"#
+        let heights = policy.metadata(in: html).map(\.cssLineHeight)
+        precondition(heights == [.points(24), .multiplier(1.5), .multiplier(1.5)])
+        precondition(heights[0]?.extraSpacing(fontSize: 16, fontLineHeight: 19) == 5)
     }
 
     private static func verifyInlineHTMLRoundTripKeepsMixedStyles() {

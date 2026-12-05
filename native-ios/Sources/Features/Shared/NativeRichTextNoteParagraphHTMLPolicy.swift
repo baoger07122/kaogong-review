@@ -31,6 +31,23 @@ struct NativeRichTextNoteParagraphHTMLMetadata: Equatable, Sendable {
     var cssSpacing: NativeRichTextNoteParagraphHTMLSpacing? = nil
     var blockKind: NativeRichTextNoteBlockKind? = nil
     var isListItem: Bool? = nil
+    var cssLineHeight: NativeRichTextNoteCSSLineHeight? = nil
+}
+
+enum NativeRichTextNoteCSSLineHeight: Equatable, Sendable {
+    case points(Double)
+    case multiplier(Double)
+
+    func extraSpacing(fontSize: Double, fontLineHeight: Double) -> Double {
+        switch self {
+        case .points(let value): max(0, value - fontLineHeight)
+        case .multiplier(let value): max(0, value * fontSize - fontLineHeight)
+        }
+    }
+}
+
+enum NativeRichTextNoteSpacingRole: Equatable {
+    case body, heading, list, quote, table, blank, protectedBlock
 }
 
 struct NativeRichTextNoteParagraphHTMLSpacing: Equatable, Sendable {
@@ -39,6 +56,38 @@ struct NativeRichTextNoteParagraphHTMLSpacing: Equatable, Sendable {
 }
 
 enum NativeRichTextNoteParagraphHTMLPolicy {
+    static let readableBodyLineSpacing: Double = 4
+    static let readableBodyParagraphGap: Double = 16
+
+    static func readableLineSpacing(_ sourceValue: Double) -> Double {
+        min(8, max(readableBodyLineSpacing, finiteOrZero(sourceValue)))
+    }
+
+    static func readableGap(
+        after previous: NativeRichTextNoteSpacingRole,
+        before next: NativeRichTextNoteSpacingRole,
+        sourceAfter: Double,
+        sourceBefore: Double
+    ) -> Double? {
+        if previous == .protectedBlock || next == .protectedBlock { return nil }
+        if previous == .blank || next == .blank { return 0 }
+        let minimum: Double
+        if previous == .table || next == .table {
+            minimum = 12
+        } else if next == .heading {
+            minimum = 16
+        } else if previous == .heading {
+            minimum = 10
+        } else if (previous == .list && next == .list) || (previous == .quote && next == .quote) {
+            minimum = 6
+        } else if previous == .list || next == .list || previous == .quote || next == .quote {
+            minimum = 12
+        } else {
+            minimum = readableBodyParagraphGap
+        }
+        return min(20, max(minimum, finiteOrZero(sourceAfter), finiteOrZero(sourceBefore)))
+    }
+
     static func metadata(in html: String) -> [NativeRichTextNoteParagraphHTMLMetadata] {
         guard let expression = try? NSRegularExpression(pattern: #"(?is)<(p|h([1-6]))\b([^>]*)>"#) else { return [] }
         let source = html as NSString
@@ -96,7 +145,8 @@ enum NativeRichTextNoteParagraphHTMLPolicy {
                     case "0": false
                     default: nil
                     }
-                }
+                },
+                cssLineHeight: lineHeightDeclaration(in: css)
             )
         }
     }
@@ -282,6 +332,26 @@ enum NativeRichTextNoteParagraphHTMLPolicy {
     }
 
     private static func finiteOrZero(_ value: Double) -> Double { value.isFinite ? value : 0 }
+
+    private static func lineHeightDeclaration(in css: String) -> NativeRichTextNoteCSSLineHeight? {
+        for declaration in css.split(separator: ";").reversed() {
+            let pair = declaration.split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            guard pair.count == 2, pair[0] == "line-height" else { continue }
+            let value = pair[1]
+            if value.hasSuffix("pt") || value.hasSuffix("px") {
+                if let points = cssLength(value), points > 0 { return .points(points) }
+            } else if value.hasSuffix("%") {
+                if let percent = Double(value.dropLast()), percent.isFinite, percent > 0 {
+                    return .multiplier(percent / 100)
+                }
+            } else if let multiplier = Double(value), multiplier.isFinite, multiplier > 0 {
+                return .multiplier(multiplier)
+            }
+        }
+        return nil
+    }
 
     private static func spacingDeclarations(in css: String) -> NativeRichTextNoteParagraphHTMLSpacing? {
         var before: Double?

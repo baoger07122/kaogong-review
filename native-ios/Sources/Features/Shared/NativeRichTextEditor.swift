@@ -42,6 +42,7 @@ private enum NativeRichTextNoteFormatting {
     static let quoteKey = NSAttributedString.Key("com.kaogong.note.quote")
     static let listKey = NSAttributedString.Key("com.kaogong.note.list-item")
     static let blockKey = NSAttributedString.Key("com.kaogong.note.block")
+    static let readableSourceStyleKey = NSAttributedString.Key("com.kaogong.note.readable-source-style")
     static let placeholder = "\u{200B}"
     static let markerInset: CGFloat = 3
 
@@ -97,6 +98,7 @@ private enum NativeRichTextNoteFormatting {
         result.removeValue(forKey: blockKey)
         result.removeValue(forKey: quoteKey)
         result.removeValue(forKey: listKey)
+        result.removeValue(forKey: readableSourceStyleKey)
         result[.paragraphStyle] = NSParagraphStyle.default
         result.removeValue(forKey: .attachment)
         return result
@@ -639,6 +641,7 @@ struct NativeRichTextEditor: View {
     var mode: RichTextToolbarMode = .full
     var documentStyle = false
     var noteFormatting = false
+    var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
     var tableAppearance: NativeRichTextTableAppearance = .system
     var focusOnAppear = false
@@ -741,6 +744,7 @@ struct NativeRichTextEditor: View {
                 growsWithContent: documentStyle,
                 tableAppearance: tableAppearance,
                 noteFormatting: noteFormatting,
+                readableNoteSpacing: readableNoteSpacing,
                 usesStabilizedInlineNoteMeasurement: usesStabilizedInlineNoteMeasurement,
                 minimumContentHeight: documentStyle ? minHeight : 0,
                 focusOnAppear: focusOnAppear,
@@ -1757,7 +1761,8 @@ enum NativeRichTextDisplayRenderer {
     static func applyingNoteFormatting(
         to result: NativeRichTextDisplayRenderResult,
         sourceHTML: String,
-        cleanLegacyInjectedSpacing: Bool = false
+        cleanLegacyInjectedSpacing: Bool = false,
+        readableNoteSpacing: Bool = false
     ) -> NativeRichTextDisplayRenderResult {
         let paragraphMetadata = RichTextTextView.alignedParagraphMetadata(
             in: sourceHTML,
@@ -1768,7 +1773,8 @@ enum NativeRichTextDisplayRenderer {
                 to: result.attributedText,
                 sourceHTML: sourceHTML,
                 cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing,
-                paragraphMetadata: paragraphMetadata
+                paragraphMetadata: paragraphMetadata,
+                readableNoteSpacing: readableNoteSpacing
             ),
             usedSafeFallback: result.usedSafeFallback
         )
@@ -1789,7 +1795,8 @@ enum NativeRichTextDisplayRenderer {
         guard !replacements.isEmpty else { return source }
         let result = NSMutableAttributedString(attributedString: source)
         for (range, table) in replacements.reversed() {
-            if appearance == .wordDetail {
+            if appearance == .wordDetail
+                || source.attribute(NativeRichTextNoteFormatting.readableSourceStyleKey, at: range.location, effectiveRange: nil) != nil {
                 result.addAttribute(.attachment, value: table, range: range)
             } else {
                 result.replaceCharacters(in: range, with: NSAttributedString(attachment: table))
@@ -1803,11 +1810,15 @@ enum NativeRichTextDisplayRenderer {
         sourceHTML: String,
         tableAppearance: NativeRichTextTableAppearance = .system,
         noteFormatting: Bool = false,
-        cleanLegacyInjectedSpacing: Bool = false
+        cleanLegacyInjectedSpacing: Bool = false,
+        readableNoteSpacing: Bool = false
     ) -> NativeRichTextDisplayRenderResult {
         let result = fallback(runs, tableAppearance: tableAppearance)
         return noteFormatting
-            ? applyingNoteFormatting(to: result, sourceHTML: sourceHTML, cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing)
+            ? applyingNoteFormatting(
+                to: result, sourceHTML: sourceHTML, cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing,
+                readableNoteSpacing: readableNoteSpacing
+            )
             : result
     }
 
@@ -1922,7 +1933,8 @@ enum NativeRichTextDisplayRenderer {
     static func editableNoteSnapshot(
         from runs: [NativeRichTextFallbackRun],
         sourceHTML: String,
-        tableAppearance: NativeRichTextTableAppearance = .system
+        tableAppearance: NativeRichTextTableAppearance = .system,
+        readableNoteSpacing: Bool = false
     ) -> NSAttributedString? {
         guard let editable = editableAttributedText(from: runs, tableAppearance: tableAppearance) else { return nil }
         let attributed = NSMutableAttributedString(attributedString: editable)
@@ -1935,7 +1947,8 @@ enum NativeRichTextDisplayRenderer {
             to: attributed,
             sourceHTML: sourceHTML,
             cleanLegacyInjectedSpacing: true,
-            paragraphMetadata: metadata
+            paragraphMetadata: metadata,
+            readableNoteSpacing: readableNoteSpacing
         )
     }
 
@@ -2306,6 +2319,7 @@ private struct RichTextTextView: UIViewRepresentable {
     var growsWithContent = false
     var tableAppearance: NativeRichTextTableAppearance = .system
     var noteFormatting = false
+    var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
     var minimumContentHeight: CGFloat = 0
     var focusOnAppear = false
@@ -2386,7 +2400,7 @@ private struct RichTextTextView: UIViewRepresentable {
             )
         } else if !usesLazyHTMLInitialization {
             view.attributedText = NativeRichTextDisplayRenderer.applyingTableAppearance(
-                to: Self.attributed(from: html, noteFormatting: noteFormatting),
+                to: Self.attributed(from: html, noteFormatting: noteFormatting, readableNoteSpacing: readableNoteSpacing),
                 appearance: tableAppearance
             )
         } else {
@@ -2394,6 +2408,9 @@ private struct RichTextTextView: UIViewRepresentable {
                 string: html,
                 attributes: [.font: UIFont.systemFont(ofSize: RichTextMetrics.bodySize)]
             )
+        }
+        if readableNoteSpacing, view.textStorage.length == 0 {
+            context.coordinator.restoreReadableTypingSpacing(in: view)
         }
         context.coordinator.setPublishedHTML(html)
         context.coordinator.rememberManagedDocumentIdentity(
@@ -2488,10 +2505,13 @@ private struct RichTextTextView: UIViewRepresentable {
                 context.coordinator.setPublishedHTML(html)
             } else if !usesLazyHTMLInitialization || managedDocumentChanged {
                 view.attributedText = NativeRichTextDisplayRenderer.applyingTableAppearance(
-                    to: Self.attributed(from: html, noteFormatting: noteFormatting),
+                    to: Self.attributed(from: html, noteFormatting: noteFormatting, readableNoteSpacing: readableNoteSpacing),
                     appearance: tableAppearance
                 )
                 context.coordinator.setPublishedHTML(html)
+            }
+            if readableNoteSpacing, view.textStorage.length == 0 {
+                context.coordinator.restoreReadableTypingSpacing(in: view)
             }
         }
         context.coordinator.updateNativeTableWidths(in: view, force: replacingDocumentContent)
@@ -2527,6 +2547,7 @@ private struct RichTextTextView: UIViewRepresentable {
         private var pendingEndEditingCompletion: ((String?) -> Void)?
         private var lastEditingSelection = NSRange(location: 0, length: 0)
         private var pendingPublish: DispatchWorkItem?
+        private var pendingReadableSpacingRange: NSRange?
         private var layoutRefreshScheduled = false
         private var layoutRefreshUpdatesToolbar = false
         private var layoutRefreshUpdatesLayout = false
@@ -2576,6 +2597,7 @@ private struct RichTextTextView: UIViewRepresentable {
             let changed = !hasManagedDocumentIdentity
                 || managedDocumentID != documentID
                 || managedSessionID != sessionID
+            if changed { pendingReadableSpacingRange = nil }
             hasManagedDocumentIdentity = true
             managedDocumentID = documentID
             managedSessionID = sessionID
@@ -2835,6 +2857,11 @@ private struct RichTextTextView: UIViewRepresentable {
             userEditRevision &+= 1
             let isComposing = textView.markedTextRange != nil
             connectedSession?.setComposingText(isComposing)
+            if !isComposing, let range = pendingReadableSpacingRange {
+                pendingReadableSpacingRange = nil
+                RichTextTextView.applyReadableNoteSpacing(to: textView.textStorage, around: range)
+                restoreReadableTypingSpacing(in: textView)
+            }
             if parent.usesStabilizedInlineNoteMeasurement, parent.editorSession != nil {
                 LibraryPerformanceLog.event(
                     "note.editor.change length=\(textView.textStorage.length) selection=\(textView.selectedRange.location):\(textView.selectedRange.length) revision=\(documentRevision) edit=\(userEditRevision) composing=\(isComposing) locked=\(connectedSession?.isInputLocked == true)"
@@ -2941,6 +2968,9 @@ private struct RichTextTextView: UIViewRepresentable {
             if text.isEmpty, range.length == 1, removeEmptyListPrefixBeforeBackspace(in: textView, range: range) {
                 return false
             }
+            if parent.readableNoteSpacing {
+                trackReadableSpacingEdit(in: textView, range: range, replacement: text)
+            }
             guard text == "\n" else { return true }
             let source = textView.text as NSString
             let lineRange = source.lineRange(for: NSRange(location: range.location, length: 0))
@@ -2973,6 +3003,33 @@ private struct RichTextTextView: UIViewRepresentable {
 
         private enum NoteParagraphCommand: Equatable {
             case bullets, numbers, quote, callout
+        }
+
+        private func trackReadableSpacingEdit(in view: UITextView, range: NSRange, replacement: String) {
+            let storage = view.textStorage.string as NSString
+            guard range.location >= 0, NSMaxRange(range) <= storage.length else { return }
+            let followsBreak = range.location == 0 || [10, 13, 0x2029].contains(storage.character(at: range.location - 1))
+            guard followsBreak || replacement.rangeOfCharacter(from: .newlines) != nil
+                    || (range.length > 0 && storage.substring(with: range).rangeOfCharacter(from: .newlines) != nil)
+            else { return }
+            pendingReadableSpacingRange = NSRange(location: range.location, length: replacement.utf16.count)
+        }
+
+        func restoreReadableTypingSpacing(in view: UITextView) {
+            var attributes = view.typingAttributes
+            guard attributes[NativeRichTextNoteFormatting.listKey] == nil,
+                  NativeRichTextNoteFormatting.block(in: attributes) == nil else { return }
+            let current = (attributes[.paragraphStyle] as? NSParagraphStyle) ?? .default
+            let style = (current.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            if view.selectedRange.length == 0, view.selectedRange.location <= view.textStorage.length,
+               noteParagraphRange(in: view, selection: view.selectedRange).length == 0 {
+                style.paragraphSpacingBefore = 0
+                style.paragraphSpacing = 0
+                attributes.removeValue(forKey: NativeRichTextNoteFormatting.readableSourceStyleKey)
+            }
+            style.lineSpacing = CGFloat(NativeRichTextNoteParagraphHTMLPolicy.readableLineSpacing(Double(current.lineSpacing)))
+            attributes[.paragraphStyle] = style
+            view.typingAttributes = attributes
         }
 
         private func noteParagraphRange(in view: UITextView, selection: NSRange) -> NSRange {
@@ -3240,6 +3297,7 @@ private struct RichTextTextView: UIViewRepresentable {
             } else if selection.length == 0 {
                 view.typingAttributes = NativeRichTextNoteFormatting.plainAttributes(from: view.typingAttributes)
             }
+            if parent.readableNoteSpacing { restoreReadableTypingSpacing(in: view) }
             rememberSelection(selection)
             return true
         }
@@ -3268,9 +3326,17 @@ private struct RichTextTextView: UIViewRepresentable {
                 undoManager: view.undoManager,
                 onReplacement: { [weak self, weak view] replacementRange, replacedText in
                     guard let self, let view else { return }
+                    if self.parent.readableNoteSpacing {
+                        self.pendingReadableSpacingRange = nil
+                        RichTextTextView.applyReadableNoteSpacing(
+                            to: view.textStorage,
+                            around: NSRange(location: replacementRange.location, length: replacedText.length)
+                        )
+                    }
                     if !preservesSelection || !self.validSelection(view.selectedRange, in: view) {
                         view.selectedRange = NSRange(location: replacementRange.location + replacedText.length, length: 0)
                     }
+                    if self.parent.readableNoteSpacing { self.restoreReadableTypingSpacing(in: view) }
                     if self.parent.noteFormatting {
                         self.measuredHeightNeedsRefresh = true
                         self.forcedNoteHeightMeasurement = (
@@ -3712,9 +3778,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 let styled = RichTextTextView.applyingNoteParagraphFormatting(
                     to: richText,
                     sourceHTML: markup,
-                    paragraphMetadata: paragraphMetadata
+                    paragraphMetadata: paragraphMetadata,
+                    readableNoteSpacing: parent.readableNoteSpacing
                 )
-                richText.setAttributedString(RichTextTextView.normalizingPastedNoteParagraphs(
+                richText.setAttributedString(parent.readableNoteSpacing ? styled : RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
                     hasStructuredParagraphs: RichTextTextView.hasStructuredParagraphs(in: styled),
                     paragraphMetadata: paragraphMetadata
@@ -3730,7 +3797,10 @@ private struct RichTextTextView: UIViewRepresentable {
         private func plainTextPaste(_ text: String) -> NSAttributedString {
             if parent.noteFormatting,
                let markdownHTML = NativeRichTextMarkdown.htmlIfMarkdown(text) {
-                let styled = RichTextTextView.attributed(from: markdownHTML, noteFormatting: true)
+                let styled = RichTextTextView.attributed(
+                    from: markdownHTML, noteFormatting: true, readableNoteSpacing: parent.readableNoteSpacing
+                )
+                if parent.readableNoteSpacing { return styled }
                 let metadata = RichTextTextView.alignedParagraphMetadata(in: markdownHTML, matching: styled)
                 return RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
@@ -3750,7 +3820,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 RichTextTextView.markConfirmedPlainTextParagraphs(in: explicitParagraphs)
                 return explicitParagraphs
             }
-            let styled = RichTextTextView.applyingNoteParagraphFormatting(to: plain, sourceHTML: nil)
+            let styled = RichTextTextView.applyingNoteParagraphFormatting(
+                to: plain, sourceHTML: nil, readableNoteSpacing: parent.readableNoteSpacing
+            )
+            if parent.readableNoteSpacing { return styled }
             return RichTextTextView.normalizingPastedNoteParagraphs(in: styled, hasStructuredParagraphs: false)
         }
 
@@ -3786,13 +3859,15 @@ private struct RichTextTextView: UIViewRepresentable {
             RichTextTextView.normalizePastedFonts(in: richText, semanticHeadingSizes: RichTextTextView.semanticHeadingSizes(in: Data(html.utf8)))
             if parent.noteFormatting {
                 RichTextTextView.applyHTMLListMarkers(from: html, to: richText)
-                let metadata = RichTextTextView.alignedParagraphMetadata(in: html, matching: richText)
+                let metadataHTML = parent.readableNoteSpacing ? source as String : html
+                let metadata = RichTextTextView.alignedParagraphMetadata(in: metadataHTML, matching: richText)
                 let styled = RichTextTextView.applyingNoteParagraphFormatting(
                     to: richText,
                     sourceHTML: html,
-                    paragraphMetadata: metadata
+                    paragraphMetadata: metadata,
+                    readableNoteSpacing: parent.readableNoteSpacing
                 )
-                richText.setAttributedString(RichTextTextView.normalizingPastedNoteParagraphs(
+                richText.setAttributedString(parent.readableNoteSpacing ? styled : RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
                     hasStructuredParagraphs: RichTextTextView.hasStructuredParagraphs(in: styled),
                     paragraphMetadata: metadata
@@ -3887,7 +3962,9 @@ private struct RichTextTextView: UIViewRepresentable {
 
         private func formattedTextSegment(_ text: String) -> NSAttributedString {
             guard let markdownHTML = NativeRichTextMarkdown.htmlIfMarkdown(text) else { return plainTextPaste(text) }
-            return RichTextTextView.attributed(from: markdownHTML, noteFormatting: parent.noteFormatting)
+            return RichTextTextView.attributed(
+                from: markdownHTML, noteFormatting: parent.noteFormatting, readableNoteSpacing: parent.readableNoteSpacing
+            )
         }
 
         private static func dataRepresentation(_ value: Any) -> Data? {
@@ -4569,6 +4646,12 @@ private struct RichTextTextView: UIViewRepresentable {
             let paragraphRange = (view.text as NSString).paragraphRange(for: range)
             let font = UIFont.systemFont(ofSize: level.size, weight: level.weight)
             applyAttribute(.font, value: font, view: view, range: paragraphRange)
+            if parent.readableNoteSpacing {
+                if level == .body, paragraphRange.length > 0 {
+                    view.textStorage.removeAttribute(NativeRichTextPastePolicy.semanticHeadingParagraph, range: paragraphRange)
+                }
+                RichTextTextView.applyReadableNoteSpacing(to: view.textStorage, around: paragraphRange)
+            }
         }
 
         private func toggleQuote(view: UITextView, range: NSRange) {
@@ -5122,7 +5205,8 @@ private struct RichTextTextView: UIViewRepresentable {
     fileprivate static func attributed(
         from value: String,
         noteFormatting: Bool = false,
-        cleanLegacyInjectedSpacing: Bool = false
+        cleanLegacyInjectedSpacing: Bool = false,
+        readableNoteSpacing: Bool = false
     ) -> NSAttributedString {
         let noteSource = noteFormatting
             ? value.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\u{2028}", options: .regularExpression)
@@ -5149,12 +5233,16 @@ private struct RichTextTextView: UIViewRepresentable {
                 to: result,
                 sourceHTML: source,
                 cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing,
-                paragraphMetadata: metadata
+                paragraphMetadata: metadata,
+                readableNoteSpacing: readableNoteSpacing
             )
         }
         let plain = NSAttributedString(string: noteSource, attributes: [.font: UIFont.systemFont(ofSize: RichTextMetrics.bodySize)])
         return noteFormatting
-            ? applyingNoteParagraphFormatting(to: plain, sourceHTML: source, cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing)
+            ? applyingNoteParagraphFormatting(
+                to: plain, sourceHTML: source, cleanLegacyInjectedSpacing: cleanLegacyInjectedSpacing,
+                readableNoteSpacing: readableNoteSpacing
+            )
             : plain
     }
 
@@ -5162,7 +5250,8 @@ private struct RichTextTextView: UIViewRepresentable {
         to source: NSAttributedString,
         sourceHTML: String?,
         cleanLegacyInjectedSpacing: Bool = false,
-        paragraphMetadata: [NativeRichTextNoteParagraphHTMLMetadata?]? = nil
+        paragraphMetadata: [NativeRichTextNoteParagraphHTMLMetadata?]? = nil,
+        readableNoteSpacing: Bool = false
     ) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: source)
 
@@ -5288,6 +5377,13 @@ private struct RichTextTextView: UIViewRepresentable {
                     style.paragraphSpacingBefore = CGFloat(spacing.before)
                     style.paragraphSpacing = CGFloat(spacing.after)
                 }
+                if readableNoteSpacing, let lineHeight = metadataRows[index]?.cssLineHeight {
+                    let font = result.attribute(.font, at: paragraphRange.location, effectiveRange: nil) as? UIFont
+                        ?? .systemFont(ofSize: RichTextMetrics.bodySize)
+                    style.lineSpacing = max(style.lineSpacing, CGFloat(lineHeight.extraSpacing(
+                        fontSize: Double(font.pointSize), fontLineHeight: Double(font.lineHeight)
+                    )))
+                }
             }
             if metadataRows[index]?.versionedLayout == nil,
                useSavedIndents,
@@ -5359,7 +5455,115 @@ private struct RichTextTextView: UIViewRepresentable {
                 result.replaceCharacters(in: paragraphRange, with: paragraph)
             }
         }
+        if readableNoteSpacing { applyReadableNoteSpacing(to: result) }
         return result.copy() as? NSAttributedString ?? result
+    }
+
+    fileprivate static func applyReadableNoteSpacing(to value: NSMutableAttributedString, around changedRange: NSRange? = nil) {
+        let text = value.string as NSString
+        guard text.length > 0 else { return }
+        let scanRange: NSRange
+        if let changedRange {
+            let start = min(changedRange.location, text.length - 1)
+            let end = min(NSMaxRange(changedRange), text.length - 1)
+            let first = text.paragraphRange(for: NSRange(location: start, length: 0))
+            let last = text.paragraphRange(for: NSRange(location: end, length: 0))
+            let left = text.paragraphRange(for: NSRange(location: max(0, first.location - 1), length: 0))
+            let right = text.paragraphRange(for: NSRange(location: min(text.length - 1, NSMaxRange(last)), length: 0))
+            scanRange = NSUnionRange(left, right)
+        } else {
+            scanRange = NSRange(location: 0, length: text.length)
+        }
+
+        typealias Paragraph = (
+            range: NSRange, role: NativeRichTextNoteSpacingRole,
+            source: NSParagraphStyle?, current: NSParagraphStyle, style: NSMutableParagraphStyle
+        )
+        var paragraphs: [Paragraph] = []
+        let sourceStyleKey = NativeRichTextNoteFormatting.readableSourceStyleKey
+        var cursor = scanRange.location
+        while cursor < NSMaxRange(scanRange) {
+            var start = 0
+            var end = 0
+            var contentsEnd = 0
+            text.getParagraphStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: cursor, length: 0))
+            guard end > cursor else { break }
+            let range = NSRange(location: start, length: end - start)
+            let contentRange = NSRange(location: start, length: contentsEnd - start)
+            let attributes = value.attributes(at: start, effectiveRange: nil)
+            let original = (attributes[.paragraphStyle] as? NSParagraphStyle) ?? .default
+            let sourceStyle = attributes[sourceStyleKey] as? NSParagraphStyle
+            let style = (original.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            let role = readableSpacingRole(in: value, attributes: attributes, text: text, contentRange: contentRange)
+            switch role {
+            case .body, .heading, .quote:
+                let font = (attributes[.font] as? UIFont) ?? .systemFont(ofSize: RichTextMetrics.bodySize)
+                let importedLeading = max(style.lineSpacing, style.minimumLineHeight - font.lineHeight,
+                                          font.lineHeight * (style.lineHeightMultiple - 1))
+                style.lineSpacing = CGFloat(NativeRichTextNoteParagraphHTMLPolicy.readableLineSpacing(Double(importedLeading)))
+                if role != .quote {
+                    style.minimumLineHeight = 0
+                    style.maximumLineHeight = 0
+                    style.lineHeightMultiple = 0
+                }
+            case .blank:
+                style.paragraphSpacingBefore = 0
+                style.paragraphSpacing = 0
+                style.lineSpacing = 0
+                style.minimumLineHeight = 0
+                style.maximumLineHeight = 0
+                style.lineHeightMultiple = 0
+            case .list, .table, .protectedBlock:
+                break
+            }
+            if let previous = paragraphs.last,
+               let gap = NativeRichTextNoteParagraphHTMLPolicy.readableGap(
+                after: previous.role, before: role,
+                sourceAfter: Double((previous.source ?? previous.current).paragraphSpacing),
+                sourceBefore: Double((sourceStyle ?? original).paragraphSpacingBefore)
+               ) {
+                previous.style.paragraphSpacing = CGFloat(gap)
+                style.paragraphSpacingBefore = 0
+            }
+            if start == 0, role != .protectedBlock { style.paragraphSpacingBefore = 0 }
+            paragraphs.append((range, role, sourceStyle, original, style))
+            cursor = end
+        }
+        let changed = paragraphs.filter { $0.source == nil || !$0.current.isEqual($0.style) }
+        guard !changed.isEmpty else { return }
+        value.beginEditing()
+        for paragraph in changed {
+            if paragraph.source == nil {
+                value.addAttribute(sourceStyleKey, value: paragraph.current, range: paragraph.range)
+            }
+            if !paragraph.current.isEqual(paragraph.style) {
+                value.addAttribute(.paragraphStyle, value: paragraph.style, range: paragraph.range)
+            }
+        }
+        value.endEditing()
+    }
+
+    private static func readableSpacingRole(
+        in value: NSAttributedString,
+        attributes: [NSAttributedString.Key: Any],
+        text: NSString,
+        contentRange: NSRange
+    ) -> NativeRichTextNoteSpacingRole {
+        if let block = NativeRichTextNoteFormatting.block(in: attributes) {
+            return block == .quote ? .quote : .protectedBlock
+        }
+        if attributes[NativeRichTextNoteFormatting.listKey] != nil { return .list }
+        var attachmentRole: NativeRichTextNoteSpacingRole?
+        value.enumerateAttribute(.attachment, in: contentRange) { item, _, stop in
+            guard let item else { return }
+            attachmentRole = item is NativeTableAttachment ? .table : .protectedBlock
+            stop.pointee = true
+        }
+        if let attachmentRole { return attachmentRole }
+        if text.substring(with: contentRange).allSatisfy({ $0.isWhitespace || $0 == "\u{200B}" }) { return .blank }
+        if attributes[NativeRichTextPastePolicy.semanticHeadingParagraph] != nil
+            || noteHeadingLevel(in: value, range: contentRange) != nil { return .heading }
+        return .body
     }
 
     fileprivate static func normalizingPastedNoteParagraphs(

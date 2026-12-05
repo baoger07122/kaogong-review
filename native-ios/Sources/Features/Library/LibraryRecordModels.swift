@@ -294,6 +294,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let title: String
     let questionPrompt: String
     let summary: String
+    let noteCardPreview: String
     let wordCardPreview: String
     let stickyContent: String
     let stickyTag: String
@@ -408,9 +409,13 @@ struct LibraryRecordSnapshot: Identifiable {
         let summaryKeys = isShenlun
             ? ["question", "title"]
             : ["judgmentHint", "commonMeaning", "compareNote", "content", "note", "errorNote", "meaning", "myUnderstanding", "relation", "coreDifference", "question"]
+        let rawSummary = Self.firstText(in: object, keys: summaryKeys) ?? ""
         summary = record.collection == "words"
             ? LibraryWordCardPreviewText.summary(wordSearchBody)
-            : (Self.firstText(in: object, keys: summaryKeys).map(Self.plainText) ?? "")
+            : Self.plainText(rawSummary)
+        noteCardPreview = record.collection == "notes"
+            ? Self.noteCardSummary(Self.firstText(in: object, keys: ["content"]) ?? rawSummary, title: title)
+            : ""
         stickyContent = record.collection == "stickies" ? object["content"] as? String ?? "" : ""
         stickyTag = record.collection == "stickies" ? object["tag"] as? String ?? "" : ""
         status = Self.firstText(in: object, keys: ["status", "masteryStatus"])
@@ -614,6 +619,42 @@ struct LibraryRecordSnapshot: Identifiable {
         let title = firstText(in: index ?? record.indexObject ?? [:], keys: keys)
             ?? firstText(in: record.jsonObject ?? [:], keys: keys)
         return title.map(plainText) ?? "未命名笔记"
+    }
+
+    private static func noteCardSummary(_ source: String, title: String) -> String {
+        let paragraphs = source
+            .replacingOccurrences(
+                of: #"(?is)<(head|style|script|table|h[1-6])\b[^>]*>.*?</\1\s*>|<p\b(?=[^>]*\bdata-native-rich-text-heading-level\s*=)[^>]*>.*?</p\s*>|\[\[NATIVE_[A-Z_]+:[^\]]*\]\]"#,
+                with: "\n",
+                options: .regularExpression
+            )
+            .replacingOccurrences(
+                of: #"(?i)<(?:br\b[^>]*|/(?:p|div|li|blockquote)\s*)>"#,
+                with: "\n",
+                options: .regularExpression
+            )
+            .split(whereSeparator: \.isNewline)
+        let sectionTitles: Set<String> = ["考点理解", "典型例题", "例题解析", "错因分析", "思路总结", "做题思路"]
+        for paragraph in paragraphs {
+            let inlineText = paragraph.replacingOccurrences(
+                of: #"(?i)</?(?:a|b|em|i|span|strong|sub|sup|u)\b[^>]*>"#,
+                with: "",
+                options: .regularExpression
+            )
+            let body = plainText(inlineText)
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+            guard !body.isEmpty, body != title,
+                  body.range(of: #"^#{1,6}\s"#, options: .regularExpression) == nil else { continue }
+            let sectionTitle = body.replacingOccurrences(
+                of: #"^(?:[一二三四五六七八九十]+|[0-9]+)[、.．)）]\s*"#,
+                with: "", options: .regularExpression
+            ).trimmingCharacters(in: CharacterSet(charactersIn: "：: "))
+            guard !sectionTitles.contains(sectionTitle) else { continue }
+            let preview = body.prefix(160)
+            return preview.endIndex == body.endIndex ? body : String(preview) + "…"
+        }
+        return ""
     }
 
     private static func questionTypeTitle(

@@ -247,8 +247,49 @@ struct LibraryRecordCard: View {
             } headerAccessory: {
                 EmptyView()
             }
+        } else if kind == .notes {
+            noteCard
         } else {
             standardCard
+        }
+    }
+
+    private var noteCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: snapshot.title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !snapshot.noteCardPreview.isEmpty {
+                Text(verbatim: snapshot.noteCardPreview)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .lineLimit(2)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if isQuantityRelations, !snapshot.quantityStructure.isEmpty {
+                quantityPlainField(label: "结构", value: snapshot.quantityStructure)
+            }
+            if isQuantityRelations, !snapshot.knowledgePoints.isEmpty {
+                quantityTagLine(label: "考点", values: snapshot.knowledgePoints)
+            }
+            if let date = snapshot.createdAt {
+                Text(Self.cardDateFormatter.string(from: date))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.secondaryBackground, in: RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
         }
     }
 
@@ -263,7 +304,7 @@ struct LibraryRecordCard: View {
                     Spacer()
                 }
             }
-            if kind != .words && kind != .notes {
+            if kind != .words {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let firstTag = visibleTags.first, !(kind == .words && isComparisonRecord) {
                     Text(firstTag)
@@ -272,7 +313,7 @@ struct LibraryRecordCard: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(tint.opacity(0.10), in: Capsule())
-                } else if kind != .notes, let status = snapshot.status, !status.isEmpty {
+                } else if let status = snapshot.status, !status.isEmpty {
                     Text(status)
                         .font(AppTheme.auxiliaryFont.weight(.semibold))
                         .foregroundStyle(tint)
@@ -319,13 +360,6 @@ struct LibraryRecordCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            if kind == .notes, let date = snapshot.createdAt {
-                Text(Self.cardDateFormatter.string(from: date))
-                    .font(AppTheme.auxiliaryFont)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -337,8 +371,7 @@ struct LibraryRecordCard: View {
     }
 
     private var visibleTags: [String] {
-        guard kind != .notes else { return [] }
-        return snapshot.tags.filter {
+        snapshot.tags.filter {
             !hiddenTags.contains($0) && (!isQuantityRelations || !snapshot.knowledgePoints.contains($0))
         }
     }
@@ -1267,7 +1300,13 @@ struct LibraryMasonryGrid: View {
     @State private var lastAvailableWidth: CGFloat?
 
     private let spacing: CGFloat = 12
-    private var columnCount: Int { max(1, cardSize.columnCount) }
+    private var columnCount: Int {
+        guard kind == .notes else { return cardSize.columnCount }
+        let minimumNoteCardWidth: CGFloat = 168
+        return (1...cardSize.columnCount).reversed().first {
+            CGFloat($0) * minimumNoteCardWidth + CGFloat($0 - 1) * spacing <= availableWidth
+        } ?? 1
+    }
     private var columnWidth: CGFloat {
         max(1, (availableWidth - CGFloat(columnCount - 1) * spacing) / CGFloat(columnCount))
     }

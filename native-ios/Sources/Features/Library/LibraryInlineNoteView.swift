@@ -597,6 +597,7 @@ struct LibraryInlineNoteView: View {
                     minHeight: noteCanvasMinimumHeight,
                     documentStyle: true,
                     noteFormatting: true,
+                    readableNoteSpacing: commitMode == .explicit,
                     usesStabilizedInlineNoteMeasurement: commitMode == .explicit,
                     tableAppearance: tableAppearance,
                     focusOnAppear: true,
@@ -971,7 +972,8 @@ struct LibraryInlineNoteView: View {
 
         let editableSnapshot = parsed.supportsEditing
             ? NativeRichTextDisplayRenderer.editableNoteSnapshot(
-                from: parsed.runs, sourceHTML: html, tableAppearance: tableAppearance
+                from: parsed.runs, sourceHTML: html, tableAppearance: tableAppearance,
+                readableNoteSpacing: commitMode == .explicit
             )
             : nil
 
@@ -987,7 +989,8 @@ struct LibraryInlineNoteView: View {
                 sourceHTML: html,
                 tableAppearance: tableAppearance,
                 noteFormatting: true,
-                cleanLegacyInjectedSpacing: true
+                cleanLegacyInjectedSpacing: true,
+                readableNoteSpacing: commitMode == .explicit
             )
         }
         return PreparedLibraryInlineNote(
@@ -2532,7 +2535,8 @@ struct LibraryInlineNoteView: View {
                     attributedText: editorSnapshot.attributedText,
                     usedSafeFallback: false
                 ),
-                sourceHTML: content
+                sourceHTML: content,
+                readableNoteSpacing: commitMode == .explicit
             )
             preparedNote = PreparedLibraryInlineNote(
                 key: key,

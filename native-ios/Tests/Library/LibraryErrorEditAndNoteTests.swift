@@ -5,6 +5,63 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testReadableErrorNotePreviewKeepsTableBoundariesAndBlankParagraph() throws {
+        let encoded = try JSONEncoder().encode(RichTextTable(cells: [["词语", "含义"], ["还原", "恢复原貌"]]))
+            .base64EncodedString()
+        let marker = "[[NATIVE_TABLE:\(encoded)]]"
+        let html = "<p>引入</p><p>\(marker)</p><p>第一段</p><p>第二段</p><p><br></p><p>收尾</p>"
+        let runs: [NativeRichTextFallbackRun] = [
+            .text("引入\n"), .tableWithMarker(encoded: encoded, marker: marker),
+            .text("\n第一段\n第二段\n\n收尾")
+        ]
+        let note = try XCTUnwrap(NativeRichTextDisplayRenderer.editableNoteSnapshot(
+            from: runs, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
+        ))
+        XCTAssertEqual(note.string, "引入\n\u{FFFC}\n第一段\n第二段\n\n收尾")
+        let resized = NativeRichTextDisplayRenderer.applyingTableAppearance(
+            to: note, appearance: .libraryContent, displayWidth: 310
+        )
+        let text = resized.string as NSString
+        func style(_ token: String) throws -> NSParagraphStyle {
+            let range = text.range(of: token)
+            XCTAssertNotEqual(range.location, NSNotFound)
+            guard range.location != NSNotFound else { throw CocoaError(.fileReadCorruptFile) }
+            return try XCTUnwrap(resized.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)
+        }
+        XCTAssertEqual(try style("引入").paragraphSpacing, 12)
+        XCTAssertEqual(try style("\u{FFFC}").paragraphSpacing, 12)
+        XCTAssertEqual(try style("第一段").lineSpacing, 4)
+        XCTAssertEqual(try style("第一段").paragraphSpacing, 16)
+        XCTAssertEqual(try style("第二段").paragraphSpacing, 0)
+        XCTAssertEqual(try style("收尾").paragraphSpacingBefore, 0)
+    }
+
+    func testNoteCardPreviewStartsWithProseWithoutDroppingSearchableSections() throws {
+        let title = "具体事例的抽象概括"
+        let content = """
+        <head><style>p { color: black; }</style></head>
+        <p>具体事例的抽象概括</p>
+        <p><strong>一、考点理解</strong></p>
+        <p>[[NATIVE_TABLE:eyJjZWxscyI6W119]]</p>
+        <p>先看<strong>上下文</strong>，再判断作者强调的特点。</p>
+        <h2>二、典型例题</h2>
+        <p>下一节正文</p>
+        """
+        let payload = try JSONSerialization.data(withJSONObject: ["title": title, "content": content])
+        let record = StoredRecord(collection: "notes", recordID: "preview", payload: payload)
+        let snapshot = LibraryRecordSnapshot(record: record)
+        XCTAssertEqual(snapshot.noteCardPreview, "先看上下文，再判断作者强调的特点。")
+        XCTAssertTrue(snapshot.searchableText.contains("典型例题"))
+        XCTAssertTrue(snapshot.searchableText.contains("下一节正文"))
+        XCTAssertEqual(record.payload, payload)
+
+        let attachmentOnly = try JSONSerialization.data(withJSONObject: [
+            "title": title, "content": "<h1>具体事例的抽象概括</h1><p>[[NATIVE_IMAGE:aaaa]]</p>"
+        ])
+        let empty = StoredRecord(collection: "notes", recordID: "attachment", payload: attachmentOnly)
+        XCTAssertEqual(LibraryRecordSnapshot(record: empty).noteCardPreview, "")
+    }
+
     func testHomeWeeklyNewErrorsUseEntryDateAndLocalMonday() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
