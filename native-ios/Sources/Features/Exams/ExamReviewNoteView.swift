@@ -137,13 +137,13 @@ struct ExamReviewNoteBodyEditor: View {
     let sessionID: UUID
     let session: NativeRichTextEditorSession
 
-    private enum Body {
+    private enum PreparedContent {
         case editable(String, NSAttributedString)
         case readable(String, NativeRichTextDisplayRenderResult)
     }
 
     private let contentPadding: CGFloat = 8
-    @State private var preparedBody: Body?
+    @State private var preparedBody: PreparedContent?
 
     var body: some View {
         Group {
