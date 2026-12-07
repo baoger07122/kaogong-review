@@ -26,6 +26,8 @@ struct HomeShortcutView: View {
             CurrentAffairsView()
         case .knowledgePoints:
             KnowledgePointManagerView()
+        case .commonKnowledge:
+            CommonKnowledgeView()
         default:
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {

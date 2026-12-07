@@ -1,4 +1,5 @@
 import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 @testable import KaogongReviewNative
@@ -362,6 +363,30 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertGreaterThan(LibraryKnowledgePointTagLayout.estimatedHeight(
             for: [longTag, "考点"], width: 160, starredPoints: starred, firstTagTrailingSpace: 56
         ), fullWidth)
+    }
+
+    func testRenderedCardHeaderAddsNoStandaloneQuestionTypeRow() {
+        let width: CGFloat = 200
+        let constraint = CGSize(width: width, height: 500)
+        let shortTag = LibraryCardTopTag(text: "范围区分", kind: .knowledgePoint)
+        let longTag = LibraryCardTopTag(
+            text: String(repeating: "结合上下文判断", count: 8), kind: .knowledgePoint, isStarred: true
+        )
+        let tagsWithShortFirst = [shortTag, longTag]
+        let fullWidthTags = UIHostingController(rootView:
+            LibraryKnowledgePointTagCloud(cardTags: tagsWithShortFirst).frame(width: width)
+        )
+        let sharedFirstRow = UIHostingController(rootView:
+            LibraryCardTypeHeader(title: "错题复盘", tags: tagsWithShortFirst, width: width)
+        )
+        let firstTagWraps = UIHostingController(rootView:
+            LibraryCardTypeHeader(title: "错题复盘", tags: [longTag, shortTag], width: width)
+        )
+
+        let fullWidthHeight = fullWidthTags.sizeThatFits(in: constraint).height
+        XCTAssertGreaterThan(fullWidthHeight, 40)
+        XCTAssertEqual(sharedFirstRow.sizeThatFits(in: constraint).height, fullWidthHeight, accuracy: 2)
+        XCTAssertGreaterThan(firstTagWraps.sizeThatFits(in: constraint).height, fullWidthHeight)
     }
 
     func testErrorCardUsesSourceNameWithoutQuestionNumber() throws {

@@ -290,47 +290,54 @@ struct HomeView: View {
     }
 
     private var featureGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
-            ForEach(HomeFeature.all) { feature in
-                NavigationLink(value: feature.route) {
-                    VStack(spacing: 8) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: feature.systemImage)
-                                .font(.system(size: 23, weight: .semibold))
-                                .foregroundStyle(feature.color)
-                                .frame(width: 56, height: 56)
-                            if feature.id == "word-review",
-                               let count = currentWordReviewBadgeCount,
-                               count > 0 {
-                                Text("\(count)")
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 4)
-                                    .frame(minWidth: 18, minHeight: 18)
-                                    .background(Color.red, in: Capsule())
-                                    .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
-                                    .offset(x: 5, y: -5)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .background(feature.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                        Text(feature.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.72)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 84)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(NativePressButtonStyle())
-                .accessibilityIdentifier("home-shortcut-\(feature.id)")
-                .accessibilityLabel(feature.id == "word-review"
-                    ? (currentWordReviewBadgeCount.map { "词语复习，待复习 \($0) 项" } ?? "词语复习")
-                    : feature.title)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { featureLinks }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                featureLinks
             }
+        }
+    }
+
+    private var featureLinks: some View {
+        ForEach(HomeFeature.all) { feature in
+            NavigationLink(value: feature.route) {
+                VStack(spacing: 8) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: feature.systemImage)
+                            .font(.system(size: 23, weight: .semibold))
+                            .foregroundStyle(feature.color)
+                            .frame(width: 56, height: 56)
+                        if feature.id == "word-review",
+                           let count = currentWordReviewBadgeCount,
+                           count > 0 {
+                            Text("\(count)")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 18, minHeight: 18)
+                                .background(Color.red, in: Capsule())
+                                .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
+                                .offset(x: 5, y: -5)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .background(feature.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                    Text(feature.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                .frame(minWidth: 56, maxWidth: .infinity, minHeight: 84)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(NativePressButtonStyle())
+            .accessibilityIdentifier("home-shortcut-\(feature.id)")
+            .accessibilityLabel(feature.id == "word-review"
+                ? (currentWordReviewBadgeCount.map { "词语复习，待复习 \($0) 项" } ?? "词语复习")
+                : feature.title)
         }
     }
 
@@ -630,33 +637,76 @@ struct HomeView: View {
             title: id == nil ? "新增便签" : "编辑便签",
             canSave: !stickyContentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             onClose: closeEditor,
-            onSave: saveSticky
+            onSave: saveSticky,
+            preferredSize: CGSize(width: 560, height: 500),
+            spacing: 12
         ) {
-            VStack(alignment: .leading, spacing: 10) {
-                NativeRichTextEditor(html: $stickyContentDraft, minHeight: 105, mode: .compact)
-                Menu {
-                    Button("无标签") { stickyTagDraft = "" }
-                    ForEach(homeStickyTags) { item in Button(item.name) { stickyTagDraft = item.name } }
-                } label: {
-                    NativePropertyRow(title: "便签标签", value: stickyTagDraft.isEmpty ? "无标签" : stickyTagDraft, systemImage: "tag") {}
-                        .allowsHitTesting(false)
-                }
-                HStack(spacing: 10) {
-                    ForEach(HomeRecordRepository.stickyColors, id: \.self) { hex in
-                        Button { stickyColorDraft = hex } label: {
-                            Circle()
-                                .fill(Color(homeHex: hex))
-                                .frame(width: 26, height: 26)
-                                .overlay { Circle().stroke(stickyColorDraft == hex ? AppTheme.accent : Color.primary.opacity(0.12), lineWidth: stickyColorDraft == hex ? 2.5 : 0.7) }
-                                .overlay { if stickyColorDraft == hex { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(AppTheme.accent) } }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    NativeRichTextEditor(html: $stickyContentDraft, minHeight: 200, mode: .compact, documentStyle: true)
+                        .padding(12)
+                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: AppTheme.controlRadius)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
                         }
-                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home-sticky-editor-body")
+
+                    Menu {
+                        Button("无标签") { stickyTagDraft = "" }
+                        ForEach(homeStickyTags) { item in Button(item.name) { stickyTagDraft = item.name } }
+                    } label: {
+                        NativePropertyRow(title: "便签标签", value: stickyTagDraft.isEmpty ? "无标签" : stickyTagDraft, systemImage: "tag") {}
+                            .allowsHitTesting(false)
                     }
-                    Spacer()
-                    Toggle("置顶", isOn: $stickyPinnedDraft).font(.system(size: 12, weight: .medium)).fixedSize()
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            stickyColors
+                            Spacer(minLength: 0)
+                            stickyPinnedToggle
+                        }
+                        VStack(alignment: .trailing, spacing: 8) {
+                            ScrollView(.horizontal, showsIndicators: false) { stickyColors }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            stickyPinnedToggle
+                        }
+                    }
                 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.never)
         }
+    }
+
+    private var stickyColors: some View {
+        HStack(spacing: 10) {
+            ForEach(HomeRecordRepository.stickyColors, id: \.self) { hex in
+                let selected = stickyColorDraft == hex
+                Button { stickyColorDraft = hex } label: {
+                    Circle()
+                        .fill(Color(homeHex: hex))
+                        .frame(width: 26, height: 26)
+                        .overlay {
+                            Circle().strokeBorder(selected ? AppTheme.accent : Color.primary.opacity(0.12), lineWidth: selected ? 2.5 : 0.7)
+                        }
+                        .overlay {
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var stickyPinnedToggle: some View {
+        Toggle("置顶", isOn: $stickyPinnedDraft)
+            .font(.system(size: 12, weight: .medium))
+            .fixedSize()
     }
 
     private var todayTodos: [HomeTodo] {

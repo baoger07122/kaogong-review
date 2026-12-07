@@ -13,10 +13,11 @@ struct LibraryKnowledgePointTagItem: Identifiable, Hashable {
 struct LibraryTagStarIcon: View {
     static let size: CGFloat = 10
     static let spacing: CGFloat = 4
-    static let color = Color(red: 0.82, green: 0.55, blue: 0.07)
+    static let color = Color(red: 240 / 255.0, green: 178 / 255.0, blue: 27 / 255.0)
 
     var body: some View {
         Image(systemName: "star.fill")
+            .symbolRenderingMode(.monochrome)
             .font(.system(size: Self.size))
             .frame(width: Self.size, height: Self.size)
             .foregroundStyle(Self.color)

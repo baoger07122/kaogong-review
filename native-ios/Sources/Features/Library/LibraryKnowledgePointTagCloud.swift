@@ -10,7 +10,6 @@ struct LibraryKnowledgePointTagLayout: Layout {
 
     let points: [String]
     var starredPoints: Set<String> = []
-    var firstTagTrailingSpace: CGFloat = 0
 
     private var visiblePoints: [String] {
         points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -20,14 +19,15 @@ struct LibraryKnowledgePointTagLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let values = visiblePoints
         let proposedWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
-        let width = max(1, proposedWidth ?? idealWidth(for: values))
-        let sizes = sizes(for: values, availableWidth: width)
-        let usedWidth = sizes.enumerated().map { index, size in size.width + trailingSpace(for: index) }.max() ?? 0
-        return CGSize(width: min(width, usedWidth), height: Self.stackedHeight(sizes))
+        let width = max(1, proposedWidth ?? max(240, values.map {
+            Self.idealWidth(for: $0, isStarred: starredPoints.contains($0))
+        }.max() ?? 0))
+        let sizes = values.map { metrics(for: $0, availableWidth: width) }
+        return CGSize(width: sizes.map(\.width).max() ?? 0, height: Self.stackedHeight(sizes))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = sizes(for: visiblePoints, availableWidth: bounds.width)
+        let sizes = visiblePoints.map { metrics(for: $0, availableWidth: max(1, bounds.width)) }
         var y = bounds.minY
         for (index, subview) in subviews.enumerated() where sizes.indices.contains(index) {
             let size = sizes[index]
@@ -43,10 +43,12 @@ struct LibraryKnowledgePointTagLayout: Layout {
     static func estimatedHeight(
         for points: [String], width: CGFloat, starredPoints: Set<String> = [], firstTagTrailingSpace: CGFloat = 0
     ) -> CGFloat {
-        let layout = LibraryKnowledgePointTagLayout(
-            points: points, starredPoints: starredPoints, firstTagTrailingSpace: firstTagTrailingSpace
-        )
-        return stackedHeight(layout.sizes(for: layout.visiblePoints, availableWidth: width))
+        let layout = LibraryKnowledgePointTagLayout(points: points, starredPoints: starredPoints)
+        let sizes = layout.visiblePoints.enumerated().map { index, point in
+            let available = width - (index == 0 ? firstTagTrailingSpace : 0)
+            return layout.metrics(for: point, availableWidth: max(1, available))
+        }
+        return stackedHeight(sizes)
     }
 
     static func idealWidth(for text: String, isStarred: Bool) -> CGFloat {
@@ -66,21 +68,6 @@ struct LibraryKnowledgePointTagLayout: Layout {
             + CGFloat(max(0, sizes.count - 1)) * rowSpacing
     }
 
-    private func trailingSpace(for index: Int) -> CGFloat { index == 0 ? firstTagTrailingSpace : 0 }
-
-    private func idealWidth(for points: [String]) -> CGFloat {
-        let widestTag = points.enumerated().map { index, point in
-            Self.idealWidth(for: point, isStarred: starredPoints.contains(point)) + trailingSpace(for: index)
-        }.max() ?? 0
-        return max(240, widestTag)
-    }
-
-    private func sizes(for values: [String], availableWidth: CGFloat) -> [CGSize] {
-        values.enumerated().map { index, point in
-            metrics(for: point, availableWidth: max(1, availableWidth - trailingSpace(for: index)))
-        }
-    }
-
     private func metrics(for text: String, availableWidth: CGFloat) -> CGSize {
         let isStarred = starredPoints.contains(text)
         let width = min(availableWidth, Self.idealWidth(for: text, isStarred: isStarred))
@@ -94,6 +81,24 @@ struct LibraryKnowledgePointTagLayout: Layout {
         )
         let textHeight = max(Self.font.lineHeight, ceil(textBounds.height))
         return CGSize(width: width, height: max(Self.minimumTagHeight, textHeight + Self.verticalPadding * 2))
+    }
+}
+
+struct LibraryCardQuestionTypeLabel: View {
+    static let fontSize: CGFloat = 11
+    static let columnSpacing: CGFloat = 8
+
+    let title: String
+    var width: CGFloat? = nil
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: Self.fontSize))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: width, alignment: .trailing)
+            .accessibilityLabel("题型，\(title)")
     }
 }
 
@@ -121,17 +126,17 @@ struct LibraryKnowledgePointTagCloud: View {
 
     private let groups: [TagGroup]
     private let label: String?
-    private let firstTagTrailingSpace: CGFloat
+    private let questionType: LibraryCardQuestionTypeLabel?
 
     init(points: [String], label: String? = nil) {
         let visiblePoints = points.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         groups = [TagGroup(points: visiblePoints, kind: nil)]
         self.label = label
-        firstTagTrailingSpace = 0
+        questionType = nil
     }
 
-    init(cardTags: [LibraryCardTopTag], firstTagTrailingSpace: CGFloat = 0) {
+    init(cardTags: [LibraryCardTopTag], questionType: LibraryCardQuestionTypeLabel? = nil) {
         let kinds: [LibraryCardTopTag.Kind] = [.knowledgePoint, .mistakeTag]
         groups = kinds.compactMap { kind in
             let tags = cardTags.filter { $0.kind == kind }
@@ -140,24 +145,27 @@ struct LibraryKnowledgePointTagCloud: View {
             )
         }
         label = nil
-        self.firstTagTrailingSpace = firstTagTrailingSpace
+        self.questionType = questionType
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: LibraryKnowledgePointTagLayout.rowSpacing) {
             ForEach(groups.indices, id: \.self) { index in
-                tagGroup(groups[index], trailingSpace: index == 0 ? firstTagTrailingSpace : 0)
+                tagGroup(groups[index], questionType: index == 0 ? questionType : nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityLabel(groups.flatMap { group in
-            group.points.map { group.accessibilityText(for: $0) }
-        }.joined(separator: "、"))
+        .accessibilityLabel(accessibilitySummary)
     }
 
-    private func tagGroup(_ group: TagGroup, trailingSpace: CGFloat) -> some View {
-        let isKnowledgePoint = group.kind == .knowledgePoint
-        return HStack(alignment: .top, spacing: Self.accessorySpacing) {
+    private var accessibilitySummary: String {
+        var labels = groups.flatMap { group in group.points.map { group.accessibilityText(for: $0) } }
+        if let questionType { labels.append("题型，\(questionType.title)") }
+        return labels.joined(separator: "、")
+    }
+
+    private func tagGroup(_ group: TagGroup, questionType: LibraryCardQuestionTypeLabel?) -> some View {
+        HStack(alignment: .top, spacing: Self.accessorySpacing) {
             if let label {
                 Text("\(label)：")
                     .font(.system(size: 11, weight: .medium))
@@ -171,33 +179,53 @@ struct LibraryKnowledgePointTagCloud: View {
                     .padding(.top, 4)
                     .accessibilityHidden(true)
             }
-            LibraryKnowledgePointTagLayout(
-                points: group.points, starredPoints: group.starredPoints, firstTagTrailingSpace: trailingSpace
-            ) {
-                ForEach(Array(group.points.enumerated()), id: \.offset) { _, point in
-                    HStack(alignment: .firstTextBaseline, spacing: LibraryTagStarIcon.spacing) {
-                        if group.starredPoints.contains(point) { LibraryTagStarIcon() }
-                        Text(point)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(isKnowledgePoint
-                                ? AppTheme.accent
-                                : Color(red: 34 / 255.0, green: 34 / 255.0, blue: 34 / 255.0))
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: LibraryKnowledgePointTagLayout.rowSpacing) {
+                if let questionType, let first = group.points.first {
+                    HStack(alignment: .top, spacing: LibraryCardQuestionTypeLabel.columnSpacing) {
+                        tag(first, in: group)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        questionType.padding(.top, LibraryKnowledgePointTagLayout.verticalPadding)
                     }
-                        .padding(.horizontal, LibraryKnowledgePointTagLayout.horizontalPadding)
-                        .padding(.vertical, LibraryKnowledgePointTagLayout.verticalPadding)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(isKnowledgePoint ? AppTheme.accent.opacity(0.72) : Color.primary.opacity(0.15), lineWidth: 0.75)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(group.accessibilityText(for: point))
+                    tagStack(Array(group.points.dropFirst()), in: group)
+                } else {
+                    tagStack(group.points, in: group)
                 }
             }
             .accessibilityElement(children: .contain)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder
+    private func tagStack(_ points: [String], in group: TagGroup) -> some View {
+        if !points.isEmpty {
+            LibraryKnowledgePointTagLayout(points: points, starredPoints: group.starredPoints) {
+                ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                    tag(point, in: group)
+                }
+            }
+        }
+    }
+
+    private func tag(_ point: String, in group: TagGroup) -> some View {
+        let isKnowledgePoint = group.kind == .knowledgePoint
+        return HStack(alignment: .firstTextBaseline, spacing: LibraryTagStarIcon.spacing) {
+            if group.starredPoints.contains(point) { LibraryTagStarIcon() }
+            Text(point)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isKnowledgePoint ? AppTheme.accent : Color(white: 34 / 255.0))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, LibraryKnowledgePointTagLayout.horizontalPadding)
+        .padding(.vertical, LibraryKnowledgePointTagLayout.verticalPadding)
+        .frame(minHeight: LibraryKnowledgePointTagLayout.minimumTagHeight)
+        .overlay {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(isKnowledgePoint ? AppTheme.accent.opacity(0.72) : Color.primary.opacity(0.15), lineWidth: 0.75)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(group.accessibilityText(for: point))
     }
 
     @ViewBuilder

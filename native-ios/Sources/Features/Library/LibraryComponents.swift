@@ -836,11 +836,7 @@ private struct LibraryErrorRecordCard: View {
     }
 }
 
-private struct LibraryCardTypeHeader: View {
-    private static let titleSize: CGFloat = 11
-    private static let columnSpacing: CGFloat = 8
-    private static let titleInset = LibraryKnowledgePointTagLayout.verticalPadding
-
+struct LibraryCardTypeHeader: View {
     let title: String
     let tags: [LibraryCardTopTag]
     let width: CGFloat
@@ -848,30 +844,23 @@ private struct LibraryCardTypeHeader: View {
     var body: some View {
         if let first = tags.first {
             let titleWidth = Self.titleWidth(title, beside: first, in: width)
-            LibraryKnowledgePointTagCloud(cardTags: tags, firstTagTrailingSpace: titleWidth + Self.columnSpacing)
-                .overlay(alignment: .topTrailing) {
-                    typeLabel
-                        .frame(width: titleWidth, alignment: .trailing)
-                        .padding(.top, Self.titleInset)
-                }
+            LibraryKnowledgePointTagCloud(
+                cardTags: tags, questionType: LibraryCardQuestionTypeLabel(title: title, width: titleWidth)
+            )
+            .frame(width: width, alignment: .leading)
         } else {
-            typeLabel.frame(maxWidth: .infinity, alignment: .trailing)
+            LibraryCardQuestionTypeLabel(title: title)
+                .frame(width: width, alignment: .trailing)
         }
     }
 
-    private var typeLabel: some View {
-        Text(title)
-            .font(.system(size: Self.titleSize))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .accessibilityLabel("题型，\(title)")
-    }
-
     private static func titleWidth(_ title: String, beside first: LibraryCardTopTag, in width: CGFloat) -> CGFloat {
-        let font = UIFont.systemFont(ofSize: titleSize)
-        let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
-        let available = max(1, width - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth - columnSpacing)
+        let font = UIFont.systemFont(ofSize: LibraryCardQuestionTypeLabel.fontSize)
+        // Round up so the SwiftUI text can still render its full last glyph.
+        let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 1
+        let available = max(
+            1, width - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth - LibraryCardQuestionTypeLabel.columnSpacing
+        )
         let tagWidth = LibraryKnowledgePointTagLayout.idealWidth(for: first.text, isStarred: first.isStarred)
         let wrappingWidth = LibraryKnowledgePointTagLayout.minimumWrappingWidth(isStarred: first.isStarred)
         let preferredTagWidth = min(tagWidth, wrappingWidth, floor(available / 2))
@@ -879,15 +868,15 @@ private struct LibraryCardTypeHeader: View {
     }
 
     static func estimatedHeight(title: String, tags: [LibraryCardTopTag], width: CGFloat) -> CGFloat {
-        let font = UIFont.systemFont(ofSize: titleSize)
+        let font = UIFont.systemFont(ofSize: LibraryCardQuestionTypeLabel.fontSize)
         let titleHeight = ceil(font.lineHeight)
         guard let first = tags.first else { return titleHeight }
-        let trailingSpace = titleWidth(title, beside: first, in: width) + columnSpacing
+        let trailingSpace = titleWidth(title, beside: first, in: width) + LibraryCardQuestionTypeLabel.columnSpacing
         let tagHeight = LibraryKnowledgePointTagLayout.estimatedHeight(
             for: tags.map(\.text), width: width - LibraryKnowledgePointTagCloud.cardLeadingAccessoryWidth,
             starredPoints: Set(tags.filter(\.isStarred).map(\.text)), firstTagTrailingSpace: trailingSpace
         )
-        return max(tagHeight, titleHeight + titleInset)
+        return max(tagHeight, titleHeight + LibraryKnowledgePointTagLayout.verticalPadding)
     }
 }
 

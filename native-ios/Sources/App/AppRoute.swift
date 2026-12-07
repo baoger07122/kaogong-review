@@ -9,6 +9,7 @@ enum AppRoute: Hashable {
     case exams
     case currentAffairs
     case knowledgePoints
+    case commonKnowledge
     case subject(String)
     case module(subject: String, module: String)
     case errorDetail(String)
