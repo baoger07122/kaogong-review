@@ -421,6 +421,7 @@ private struct RichTextCommand: Equatable {
     let kind: RichTextCommandKind
     var imageCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
     var tableCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
+    var wrongQuestionLinksCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
     var tableEditTarget: RichTextTableEditTarget? = nil
 
     static func == (lhs: RichTextCommand, rhs: RichTextCommand) -> Bool {
@@ -861,8 +862,8 @@ struct NativeRichTextEditor: View {
                 .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
                 .padding(.horizontal, documentStyle ? 0 : 5)
         }
-        .background(Color.primary.opacity(documentStyle ? 0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0 : 0.07), lineWidth: 0.7))
+        .background(Color.primary.opacity(documentStyle ? 0.0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
+        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0.0 : 0.07), lineWidth: 0.7))
         .sheet(item: $tableEditorRequest, onDismiss: {
             tableEditTarget = nil
             selectedTable = nil
@@ -1036,7 +1037,7 @@ struct NativeRichTextEditor: View {
             return
         }
         pendingWrongQuestionLinks = nil
-        command = RichTextCommand(kind: .wrongQuestionLinks(links, target), completion: { result in
+        command = RichTextCommand(kind: .wrongQuestionLinks(links, target), wrongQuestionLinksCompletion: { result in
             activeEditorSession.setAuxiliaryPanelPresented(false)
             if case .failure(let error) = result { activeAlert = .blockError(error.localizedDescription) }
         })
@@ -2728,6 +2729,7 @@ private struct RichTextTextView: UIViewRepresentable {
             let commandKind = command.kind
             let imageCompletion = command.imageCompletion
             let tableCompletion = command.tableCompletion
+            let wrongQuestionLinksCompletion = command.wrongQuestionLinksCompletion
             DispatchQueue.main.async {
                 self.command = nil
                 if let imageCompletion {
@@ -2739,6 +2741,9 @@ private struct RichTextTextView: UIViewRepresentable {
                 }
                 if let tableCompletion {
                     tableCompletion(result ?? .failure(NativeRichTextEditorError.tableTargetChanged))
+                }
+                if let wrongQuestionLinksCompletion {
+                    wrongQuestionLinksCompletion(result ?? .failure(NativeRichTextEditorError.invalidSelection))
                 }
             }
         }
@@ -4690,7 +4695,8 @@ private struct RichTextTextView: UIViewRepresentable {
             at target: RichTextTableEditTarget,
             cell: RichTextTable.Cell,
             in body: UITextView,
-            caretNear point: CGPoint? = nil
+            caretNear point: CGPoint? = nil,
+            caretOffset: Int? = nil
         ) {
             guard connectedSession?.isInputLocked != true,
                   let host = body.superview as? RichTextEditorHostView else { return }
@@ -4754,9 +4760,10 @@ private struct RichTextTextView: UIViewRepresentable {
                let range = field.textRange(from: position, to: position) {
                 field.selectedTextRange = range
             } else {
-                let end = NSRange(location: field.textStorage.length, length: 0)
-                field.selectedRange = end
-                field.scrollRangeToVisible(end)
+                let location = min(max(0, caretOffset ?? field.textStorage.length), field.textStorage.length)
+                let caret = NSRange(location: location, length: 0)
+                field.selectedRange = caret
+                field.scrollRangeToVisible(caret)
             }
             if body.isScrollEnabled { body.scrollRectToVisible(body.convert(field.frame, from: host), animated: false) }
             DispatchQueue.main.async { [weak self, weak field] in
@@ -7416,6 +7423,8 @@ private struct RichTextTableEditor: View {
     @State private var table: RichTextTable
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @State private var linkCell: RichTextTable.Cell?
+    @State private var showsLinkPicker = false
     @FocusState private var focusedCell: Int?
     let appearance: NativeRichTextTableAppearance
     let onSave: (RichTextTable, @escaping (Result<Void, NativeRichTextEditorError>) -> Void) -> Void
@@ -7442,6 +7451,17 @@ private struct RichTextTableEditor: View {
                         tableButton("删除行", "minus.rectangle") { removeRow() }
                         tableButton("新增列", "rectangle.split.3x1") { addColumn() }
                         tableButton("删除列", "rectangle.split.2x1") { removeColumn() }
+                        if !table.isFlowchart {
+                            Button("错题链接", systemImage: "link") {
+                                guard let focusedCell else { return }
+                                linkCell = RichTextTable.Cell(row: focusedCell / 8, column: focusedCell % 8)
+                                self.focusedCell = nil
+                                showsLinkPicker = true
+                            }
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(focusedCell == nil || isSaving)
+                        }
                     }
                     if let errorMessage {
                         Text(errorMessage)
