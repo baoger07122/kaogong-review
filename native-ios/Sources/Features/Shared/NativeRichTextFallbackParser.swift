@@ -744,7 +744,8 @@ enum NativeRichTextFallbackParser {
         guard let value = attributeValue(named: "href", in: tag),
               let url = URL(string: decodeEntities(value)),
               let scheme = url.scheme?.lowercased(),
-              ["https", "http", "mailto", "tel"].contains(scheme) else { return nil }
+              (["https", "http", "mailto", "tel"].contains(scheme)
+               || (scheme == "kaogong-review" && NativeRichTextWrongQuestionURL.recordID(from: url) != nil)) else { return nil }
         return url
     }
 

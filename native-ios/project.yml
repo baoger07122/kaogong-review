@@ -1,5 +1,5 @@
 name: KaogongReviewNative
-# Native 12.8.1 release configuration.
+# Native 12.8.2 release configuration.
 options:
   bundleIdPrefix: com.baoger07122
   developmentLanguage: zh-Hans

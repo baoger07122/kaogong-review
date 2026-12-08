@@ -177,7 +177,7 @@ final class StoredRecord {
             keys = ["id", "title", "reviewSource", "questionIDs", "createdAt", "updatedAt"]
         case "notes":
             keys = [
-                "id", "subject", "module", "title", "content", "type", "category", "createdAt", "updatedAt",
+                "id", "subject", "module", "title", "content", "type", "tag", "category", "createdAt", "updatedAt",
                 "knowledgePoint", "knowledgePoints", "quantityStructure", "weaknessTags",
                 "reviewSource", "examType", "paperType", "sourceType", "sourceExamId"
             ]

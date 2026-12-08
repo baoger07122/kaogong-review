@@ -6327,6 +6327,13 @@ private struct RichTextTextView: UIViewRepresentable {
     }
 
     private static func plainTextFromHTMLFragment(_ html: String) -> String? {
+        let fallbackText = NativeRichTextFallbackParser.parse(html).compactMap { run -> String? in
+            switch run {
+            case .text(let text), .styledText(let text, _): text
+            default: nil
+            }
+        }.joined()
+        if !fallbackText.isEmpty { return fallbackText }
         let wrapperTags = try? NSRegularExpression(pattern: #"(?is)</?(html|head|body)\b[^>]*>|<meta\b[^>]*>|<!doctype[^>]*>"#)
         let nonContentTags = try? NSRegularExpression(pattern: #"(?is)<(style|script)\b[^>]*>.*?</\1\s*>"#)
         let source = html as NSString
@@ -6360,8 +6367,8 @@ private struct RichTextTextView: UIViewRepresentable {
             let paragraphRange = nsText.paragraphRange(for: NSRange(location: cursor, length: 0))
             guard paragraphRange.length > 0, paragraphRange.location < value.length else { break }
             let style = ((value.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-            style.headIndent = 12
-            style.firstLineHeadIndent = 12
+            style.headIndent = 14
+            style.firstLineHeadIndent = 14
             value.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
             value.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
             cursor = NSMaxRange(paragraphRange)
