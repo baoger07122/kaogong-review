@@ -778,18 +778,6 @@ struct NativeRichTextEditor: View {
     private var activeEditorSession: NativeRichTextEditorSession { editorSession ?? localEditorSession }
     private var activeEditorDocumentID: String? { editorDocumentID }
     private var activeEditorSessionID: UUID { editorSessionID ?? localEditorSessionID }
-    private var editorBackgroundColor: Color {
-        documentStyle ? .clear : Color.primary.opacity(0.035)
-    }
-    private var editorBorderColor: Color {
-        documentStyle ? .clear : Color.primary.opacity(0.07)
-    }
-    private var editorBorder: some View {
-        RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(
-            editorBorderColor,
-            style: StrokeStyle(lineWidth: 0.7)
-        )
-    }
     private var editorTextSurface: some View {
         VStack(spacing: 0) {
             RichTextTextView(
@@ -843,8 +831,6 @@ struct NativeRichTextEditor: View {
             .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
             .padding(.horizontal, documentStyle ? 0 : 5)
         }
-        .background(editorBackgroundColor, in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
-        .overlay { editorBorder }
     }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
@@ -879,6 +865,8 @@ struct NativeRichTextEditor: View {
 
     var body: some View {
         editorTextSurface
+        .background(Color.primary.opacity(documentStyle ? 0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
+        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0 : 0.07), lineWidth: 0.7))
         .sheet(item: $tableEditorRequest, onDismiss: {
             tableEditTarget = nil
             selectedTable = nil
