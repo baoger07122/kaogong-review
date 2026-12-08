@@ -564,6 +564,36 @@ struct LibraryInlineNoteView: View {
         return preparedPendingDraft
     }
 
+    private var inlineNoteTextEditor: some View {
+        NativeRichTextEditor(
+            html: $draft,
+            minHeight: noteCanvasMinimumHeight,
+            documentStyle: true,
+            noteFormatting: true,
+            readableNoteSpacing: commitMode == .explicit,
+            usesStabilizedInlineNoteMeasurement: commitMode == .explicit,
+            tableAppearance: tableAppearance,
+            textViewAccessibilityIdentifier: "library-inline-note-editor",
+            focusOnAppear: true,
+            initialSelectionOffset: initialSelectionOffset,
+            initialSelectionWidth: initialSelectionWidth,
+            initialBlockCell: initialBlockCell,
+            preparedInitialHTML: editingInitialHTML,
+            preparedInitialAttributedText: editingInitialAttributedText,
+            editorSession: editorSession,
+            editorDocumentID: renderDocumentID,
+            editorSessionID: editingSessionID,
+            onFocusReady: { textView in
+                session.revealWritableArea(in: textView, sessionID: editingSessionID)
+            },
+            onCaretChange: { textView in
+                session.revealWritableArea(in: textView, sessionID: editingSessionID)
+            }
+        )
+        .padding(.horizontal, 8)
+        .padding(.bottom, 96)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -592,33 +622,7 @@ struct LibraryInlineNoteView: View {
                 noteErrorFeedback(errorMessage)
             }
             if editing {
-                NativeRichTextEditor(
-                    html: $draft,
-                    minHeight: noteCanvasMinimumHeight,
-                    documentStyle: true,
-                    noteFormatting: true,
-                    readableNoteSpacing: commitMode == .explicit,
-                    usesStabilizedInlineNoteMeasurement: commitMode == .explicit,
-                    textViewAccessibilityIdentifier: "library-inline-note-editor",
-                    tableAppearance: tableAppearance,
-                    focusOnAppear: true,
-                    initialSelectionOffset: initialSelectionOffset,
-                    initialSelectionWidth: initialSelectionWidth,
-                    initialBlockCell: initialBlockCell,
-                    preparedInitialHTML: editingInitialHTML,
-                    preparedInitialAttributedText: editingInitialAttributedText,
-                    editorSession: editorSession,
-                    editorDocumentID: renderDocumentID,
-                    editorSessionID: editingSessionID,
-                    onFocusReady: { textView in
-                        session.revealWritableArea(in: textView, sessionID: editingSessionID)
-                    },
-                    onCaretChange: { textView in
-                        session.revealWritableArea(in: textView, sessionID: editingSessionID)
-                    }
-                )
-                .padding(.horizontal, 8)
-                .padding(.bottom, 96)
+                inlineNoteTextEditor
             } else {
                 if shouldShowPendingDraftDisplay {
                     pendingDraftDisplay
