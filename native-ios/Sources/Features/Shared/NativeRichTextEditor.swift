@@ -5843,6 +5843,18 @@ private struct RichTextTextView: UIViewRepresentable {
             result.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
         }
 
+        var quotedSourceTexts: [String] = []
+        if let sourceHTML,
+           let expression = try? NSRegularExpression(pattern: #"(?is)<blockquote\b[^>]*>(.*?)</blockquote\s*>"#) {
+            let sourceNSString = sourceHTML as NSString
+            let matches = expression.matches(in: sourceHTML, range: NSRange(location: 0, length: sourceNSString.length))
+            quotedSourceTexts = matches.compactMap { match in
+                guard match.numberOfRanges > 1 else { return nil }
+                let innerHTML = sourceNSString.substring(with: match.range(at: 1))
+                return plainTextFromHTMLFragment(innerHTML)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
         let hasSavedBlockMetadata = paragraphMetadata?.allSatisfy { $0?.isListItem != nil } == true
         if !hasSavedBlockMetadata, let sourceHTML,
            let expression = try? NSRegularExpression(pattern: #"(?is)<blockquote\b[^>]*>(.*?)</blockquote\s*>"#) {
@@ -5920,7 +5932,12 @@ private struct RichTextTextView: UIViewRepresentable {
         for index in paragraphRanges.indices.reversed() {
             let paragraphRange = paragraphRanges[index]
             guard paragraphRange.location < result.length else { continue }
-            let quoted = metadataRows[index]?.blockKind?.includesQuote ?? paragraphQuotes[index]
+            let paragraphText = sourceText.substring(with: paragraphRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedParagraph = String(paragraphText.filter { !$0.isWhitespace })
+            let quoteMatchesSource = !normalizedParagraph.isEmpty && quotedSourceTexts.contains { quote in
+                String(quote.filter { !$0.isWhitespace }).contains(normalizedParagraph)
+            }
+            let quoted = metadataRows[index]?.blockKind?.includesQuote ?? (paragraphQuotes[index] || quoteMatchesSource)
             let cleaned = normalizedStyles[index]
             let style = (result.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
             if let saved = metadataRows[index]?.versionedLayout {
@@ -5958,6 +5975,8 @@ private struct RichTextTextView: UIViewRepresentable {
                 style.tailIndent = CGFloat(indent.tailIndent)
             }
             if quoted {
+                style.headIndent = max(style.headIndent, 14)
+                style.firstLineHeadIndent = max(style.firstLineHeadIndent, 14)
                 style.paragraphSpacing = max(style.paragraphSpacing, 5)
                 result.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
                 NativeRichTextNoteFormatting.removeNeutralQuoteBackground(in: result, range: paragraphRange)

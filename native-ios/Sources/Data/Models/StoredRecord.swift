@@ -60,6 +60,8 @@ final class StoredRecord {
                 + ["compareGroups", "linkedNoteIds", LibraryQuantityErrorCauseCompatibility.authorityKey]
         case "words":
             fields = ["linkedErrors", "relatedErrorIds"]
+        case "notes":
+            fields = ["type", "tag", "category"]
         default:
             return indexed
         }
