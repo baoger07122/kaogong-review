@@ -728,6 +728,7 @@ private enum RichTextEditorAlert {
 
 @MainActor
 struct NativeRichTextEditor: View {
+    @Environment(\.openURL) private var openURL
     @Binding var html: String
     let minHeight: CGFloat
     var mode: RichTextToolbarMode = .full
@@ -1567,7 +1568,6 @@ private func includesWrongQuestionLinks(in text: NSAttributedString) -> Bool {
 
 @MainActor
 struct NativeRichTextDisplay: UIViewRepresentable {
-    @Environment(\.openURL) private var openURL
     @Environment(\.openURL) private var openURL
     let html: String
     var minHeight: CGFloat = 0
