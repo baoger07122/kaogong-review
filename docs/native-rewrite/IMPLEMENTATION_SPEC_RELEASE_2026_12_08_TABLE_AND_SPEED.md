@@ -31,3 +31,10 @@
 - `413b197` 已通过 43 条 Library 模型测试、设备归档和 IPA 打包；聚焦 UI 的前两条通过，链接粘贴用例在检查正文值时失败。Actions 详细日志显示测试查询到的 `library-inline-note-editor` 是 SwiftUI 容器（XCUI 类型 `Other`），此前没有给承载正文的 `UITextView` 设置该标识，辅助函数因而退回查询容器，不能据此证明正文没有插入链接。修正为将相同标识直接传给实际 `UITextView`，并让 UI 辅助函数只查询 `app.textViews`；新候选必须重新验证 URL 正文回写及回到正文继续输入。
 - `2c55751` 的重验证在编译阶段遇到 `LibraryInlineNoteView.body` 类型检查超时（非链接测试失败）。将富文本编辑器构造提取到 `inlineNoteTextEditor` 子视图，并保持正文 `UITextView` 的显式无障碍标识。该构建中设备归档继续成功，但验证 job 未进入 XCTest；后续候选必须重新编译并完整执行聚焦编辑器 UI 用例。
 - 这些修复仍需在新候选 CI 中重新运行对应的 Library 模型和 UI 测试；源码差异检查不能替代其运行结果。
+
+### 12.8.2 最终发布结果
+
+- 发布源码 `f0988943c48b5722508808102f48453e8f573260`，12.8.2／Build 189，Actions run [48076921195](https://github.com/baoger07122/kaogong-review/actions/runs/48076921195) 全部成功。发布后工作流生成 [12.8.2 交付记录](deliveries/12.8.2.md) 和 `downloads/native/latest.json`。
+- 影响范围领域检查、速算行为检查、选定模拟器检查、应用及聚焦测试编译、设备目标归档、dSYM 与资源验证、IPA 打包和 Release 上传均通过。三个聚焦 Library UI 用例均通过，其中网页链接粘贴后回到正文并继续编辑用时 165.757 秒。
+- Release `native-v12.8.2` 的 IPA 资产状态为 uploaded，大小 7,508,846 字节。下载 URL HEAD 请求经 GitHub 302 跳转后最终 HTTP 200；验证未下载 IPA 内容。
+- 待实体 iPad 确认：横向表格滚动和调列、外接键盘行列导航、较长格式内容整格粘贴与方向插入、真实设备链接粘贴及异常退出场景、恢复备份后的笔记类型作用域和筛选、详情菜单最终文案。
