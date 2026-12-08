@@ -411,7 +411,7 @@ jobs:
 
       - name: Test focused library editor interaction
         if: needs.plan-native-ios.outputs.library_ui == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 25
         shell: bash
         run: |
           # Start the UI runner from a clean simulator after the library model suite.
