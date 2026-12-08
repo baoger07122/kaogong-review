@@ -791,8 +791,8 @@ struct NativeRichTextEditor: View {
                 selectionState: $selectionState,
                 internalLinks: internalLinks,
                 onOpenInternalLink: onOpenInternalLink,
-                onOpenWrongQuestionLink: { openURL($0) },
-                onRequestWrongQuestionLinks: mode == .full ? presentWrongQuestionLinks : nil,
+                onOpenWrongQuestionLink: { (url: URL) in openURL(url) },
+                onRequestWrongQuestionLinks: wrongQuestionLinkRequestHandler,
                 onFocusReady: onFocusReady,
                 onCaretChange: onCaretChange,
                 onInlineBlockError: { activeAlert = .blockError($0) },
@@ -834,6 +834,11 @@ struct NativeRichTextEditor: View {
     }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
+    }
+
+    private var wrongQuestionLinkRequestHandler: ((RichTextWrongQuestionLinkTarget) -> Void)? {
+        guard mode == .full else { return nil }
+        return { target in presentWrongQuestionLinks(at: target) }
     }
 
     private var activeAlertPresentation: Binding<Bool> {
