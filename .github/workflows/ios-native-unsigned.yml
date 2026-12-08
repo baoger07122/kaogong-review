@@ -32,6 +32,7 @@ jobs:
       shenlun: ${{ steps.scope.outputs.shenlun }}
       library: ${{ steps.scope.outputs.library }}
       library_ui: ${{ steps.scope.outputs.library_ui }}
+      speed: ${{ steps.scope.outputs.speed }}
     steps:
       - name: Checkout native branch
         uses: actions/checkout@v5
@@ -116,6 +117,15 @@ jobs:
           "$RUNNER_TEMP/estimate-rules-tests"
           swiftc native-ios/Sources/Features/Speed/SpeedModels.swift native-ios/Sources/Features/Speed/SpeedEstimateRules.swift native-ios/Sources/Features/Speed/SpeedHistoryModels.swift native-ios/Tests/SpeedHistoryModelsTests.swift -o "$RUNNER_TEMP/history-model-tests"
           "$RUNNER_TEMP/history-model-tests"
+
+      - name: Test affected speed practice behavior
+        if: needs.plan-native-ios.outputs.speed == 'true' && needs.plan-native-ios.outputs.full != 'true'
+        shell: bash
+        run: |
+          swiftc native-ios/Sources/Features/Speed/SpeedModels.swift native-ios/Sources/Features/Speed/SpeedEstimateRules.swift native-ios/Sources/Features/Speed/SpeedQuestionEngine.swift native-ios/Tests/SpeedEstimateRulesTests.swift -o "$RUNNER_TEMP/estimate-rules-tests"
+          "$RUNNER_TEMP/estimate-rules-tests"
+          swiftc native-ios/Sources/Features/Speed/SpeedModels.swift native-ios/Sources/Features/Speed/SpeedEstimateRules.swift native-ios/Sources/Features/Speed/SpeedPracticeFlow.swift native-ios/Tests/SpeedPracticeFlowTests.swift -o "$RUNNER_TEMP/practice-flow-tests"
+          "$RUNNER_TEMP/practice-flow-tests"
 
       - name: Resolve native test simulator
         if: needs.plan-native-ios.outputs.run == 'true'
@@ -418,6 +428,7 @@ jobs:
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteSavesOnlyWhenDoneIsTapped \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testPastingWebLinkReturnsToResponsiveInlineNote \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1

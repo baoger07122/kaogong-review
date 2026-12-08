@@ -83,6 +83,22 @@ struct SpeedEstimateRulesTests {
         precondition(!insufficientBatch.appendIfUnique(sameAnswerOne), "repeated candidate must not inflate the completed count")
         precondition(!insufficientBatch.isComplete && insufficientBatch.completedQuestions == nil,
                      "an undersized batch must not be exposed as a complete practice round")
+
+        let eligible: Set<String> = ["200 × 4", "201 × 3"]
+        let candidates = (100...999).flatMap { number in ["\(number) × 3", "\(number) × 4"] }
+        let exclusions = Set(candidates).subtracting(eligible)
+        let restricted = SpeedQuestionEngine.questions(
+            types: [.mul3x1], count: 2, sequential: false, estimates: [],
+            customMode: .fixed, fixedNumbers: [3, 4], excludedExpressions: exclusions
+        )
+        precondition(Set(restricted.map(\.expression)) == eligible,
+                     "excluded expressions must be rejected after custom substitution; neighboring expressions are still available")
+        let exhausted = SpeedQuestionEngine.questions(
+            types: [.mul3x1], count: 3, sequential: false, estimates: [],
+            customMode: .fixed, fixedNumbers: [3, 4], excludedExpressions: exclusions
+        )
+        precondition(exhausted.isEmpty, "shortages must not reintroduce excluded expressions")
+
         let legacy = SpeedQuestion(id: "old", type: .add3, expression: "100 + 200", answer: 300)
         let encoded = try JSONEncoder().encode(legacy)
         precondition(!String(decoding: encoded, as: UTF8.self).contains("estimate"))

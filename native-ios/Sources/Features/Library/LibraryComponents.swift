@@ -315,12 +315,20 @@ struct LibraryRecordCard: View {
             if isQuantityRelations, !snapshot.knowledgePoints.isEmpty {
                 quantityTagLine(label: "考点", values: snapshot.knowledgePoints)
             }
-            if let date = snapshot.createdAt {
-                Text(Self.cardDateFormatter.string(from: date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.top, 2)
+            let showsType = !snapshot.noteType.isEmpty && !hiddenTags.contains(snapshot.noteType)
+            if snapshot.createdAt != nil || showsType {
+                HStack(spacing: 6) {
+                    if let date = snapshot.createdAt {
+                        Text(Self.cardDateFormatter.string(from: date)).fixedSize()
+                    }
+                    if showsType {
+                        Spacer(minLength: 0)
+                        Text(verbatim: snapshot.noteType).lineLimit(1)
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
             }
         }
         .padding(14)

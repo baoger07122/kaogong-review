@@ -300,8 +300,15 @@ private enum RichTextCommandKind: Equatable {
     case formula(RichTextFormula)
     case internalLink(RichTextInternalLink)
     case wrongQuestionLinks([RichTextWrongQuestionLink], RichTextWrongQuestionLinkTarget)
-    case link(String)
+    case link(URL, NativeRichTextInsertionTarget)
     case undo, redo
+
+    var insertsLinkAfterPanelDismissal: Bool {
+        switch self {
+        case .link, .wrongQuestionLinks: true
+        default: false
+        }
+    }
 }
 
 struct RichTextInternalLink: Equatable, Identifiable {
@@ -328,6 +335,24 @@ enum NativeRichTextTableAppearance: String, Equatable {
 private struct PendingRichTextTableMarker {
     let marker: String
     let table: RichTextTable
+}
+
+private extension RichTextTableColumnWidthAction {
+    var title: String {
+        switch self {
+        case .widen: "加宽"
+        case .narrow: "缩窄"
+        case .automatic: "恢复自动"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .widen: "plus"
+        case .narrow: "minus"
+        case .automatic: "arrow.counterclockwise"
+        }
+    }
 }
 
 private struct RichTextFormula: Codable, Equatable, Identifiable {
@@ -421,7 +446,7 @@ private struct RichTextCommand: Equatable {
     let kind: RichTextCommandKind
     var imageCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
     var tableCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
-    var wrongQuestionLinksCompletion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
+    var completion: ((Result<Void, NativeRichTextEditorError>) -> Void)? = nil
     var tableEditTarget: RichTextTableEditTarget? = nil
 
     static func == (lhs: RichTextCommand, rhs: RichTextCommand) -> Bool {
@@ -500,9 +525,13 @@ private enum RichTextWrongQuestionLinkTarget: Equatable {
     case cell(RichTextTableEditTarget, RichTextTable.Cell, Int)
 }
 
-private struct RichTextWrongQuestionLinkRequest: Identifiable {
+private struct RichTextLinkPanelRequest: Identifiable {
+    enum Kind {
+        case web(NativeRichTextInsertionTarget)
+        case wrongQuestion(RichTextWrongQuestionLinkTarget)
+    }
     let id = UUID()
-    let target: RichTextWrongQuestionLinkTarget
+    let kind: Kind
 }
 
 private struct RichTextTableEditorRequest: Identifiable {
@@ -722,7 +751,7 @@ private enum NativeRichTextPhotoError: LocalizedError {
 }
 
 private enum RichTextEditorAlert {
-    case linkPrompt
+    case linkError(String)
     case imageError(String)
     case blockError(String)
 }
@@ -756,7 +785,6 @@ struct NativeRichTextEditor: View {
     @State private var localEditorSessionID = UUID()
     @State private var command: RichTextCommand?
     @State private var activeAlert: RichTextEditorAlert?
-    @State private var linkTarget = "https://"
     @State private var selectedTable: RichTextTable?
     @State private var tableEditorRequest: RichTextTableEditorRequest?
     @State private var tableEditTarget: RichTextTableEditTarget?
@@ -766,8 +794,8 @@ struct NativeRichTextEditor: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var internalLinkPicker: InternalLinkPickerRequest?
-    @State private var wrongQuestionLinkPicker: RichTextWrongQuestionLinkRequest?
-    @State private var pendingWrongQuestionLinks: ([RichTextWrongQuestionLink], RichTextWrongQuestionLinkTarget)?
+    @State private var linkPanelRequest: RichTextLinkPanelRequest?
+    @State private var pendingLinkCommand: RichTextCommandKind?
     @State private var isEditing = false
     @State private var toolbarPage: RichTextToolbarPage = .main
     @State private var selectionState = RichTextSelectionState()
@@ -778,6 +806,40 @@ struct NativeRichTextEditor: View {
     private var activeEditorSession: NativeRichTextEditorSession { editorSession ?? localEditorSession }
     private var activeEditorDocumentID: String? { editorDocumentID }
     private var activeEditorSessionID: UUID { editorSessionID ?? localEditorSessionID }
+    private var usesDeferredPhotoPicker: Bool {
+        defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
+    }
+
+    private var activeAlertPresentation: Binding<Bool> {
+        Binding(
+            get: { activeAlert != nil },
+            set: { isPresented in
+                guard !isPresented, activeAlert != nil else { return }
+                activeAlert = nil
+            }
+        )
+    }
+
+    private var alertTitle: String {
+        switch activeAlert {
+        case .linkError: "无法添加链接"
+        case .blockError: "无法更新笔记附件"
+        case .imageError, nil: "无法插入图片"
+        }
+    }
+
+    private var alertMessage: String {
+        switch activeAlert {
+        case .linkError(let message), .imageError(let message), .blockError(let message): message
+        case nil: ""
+        }
+    }
+
+    private var wrongQuestionLinkRequestHandler: ((RichTextWrongQuestionLinkTarget) -> Void)? {
+        guard mode == .full else { return nil }
+        return { target in presentWrongQuestionLinks(at: target) }
+    }
+
     private var editorTextSurface: some View {
         VStack(spacing: 0) {
             RichTextTextView(
@@ -791,7 +853,7 @@ struct NativeRichTextEditor: View {
                 selectionState: $selectionState,
                 internalLinks: internalLinks,
                 onOpenInternalLink: onOpenInternalLink,
-                onOpenWrongQuestionLink: { (url: URL) in openURL(url) },
+                onOpenWrongQuestionLink: { openURL($0) },
                 onRequestWrongQuestionLinks: wrongQuestionLinkRequestHandler,
                 onFocusReady: onFocusReady,
                 onCaretChange: onCaretChange,
@@ -825,51 +887,12 @@ struct NativeRichTextEditor: View {
                 editorSessionID: activeEditorSessionID,
                 usesLazyHTMLInitialization: editorSession != nil && editorDocumentID != nil
             )
-            .modifier(NativeDirectionalTextFieldNavigation(
-                isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
-            ))
-            .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
-            .padding(.horizontal, documentStyle ? 0 : 5)
+                .modifier(NativeDirectionalTextFieldNavigation(
+                    isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
+                ))
+                .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
+                .padding(.horizontal, documentStyle ? 0 : 5)
         }
-    }
-    private var usesDeferredPhotoPicker: Bool {
-        defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
-    }
-
-    private var wrongQuestionLinkRequestHandler: ((RichTextWrongQuestionLinkTarget) -> Void)? {
-        guard mode == .full else { return nil }
-        return { target in presentWrongQuestionLinks(at: target) }
-    }
-
-    private var activeAlertPresentation: Binding<Bool> {
-        Binding(
-            get: { activeAlert != nil },
-            set: { isPresented in
-                guard !isPresented, activeAlert != nil else { return }
-                if case .linkPrompt? = activeAlert { activeEditorSession.setAuxiliaryPanelPresented(false) }
-                activeAlert = nil
-            }
-        )
-    }
-
-    private var alertTitle: String {
-        switch activeAlert {
-        case .linkPrompt: "添加链接"
-        case .blockError: "无法更新笔记附件"
-        case .imageError, nil: "无法插入图片"
-        }
-    }
-
-    private var alertMessage: String {
-        switch activeAlert {
-        case .linkPrompt: "选中文字后添加链接；没有选中文字时会直接插入链接地址。"
-        case .imageError(let message), .blockError(let message): message
-        case nil: ""
-        }
-    }
-
-    var body: some View {
-        editorTextSurface
         .background(Color.primary.opacity(documentStyle ? 0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
         .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0 : 0.07), lineWidth: 0.7))
         .sheet(item: $tableEditorRequest, onDismiss: {
@@ -898,12 +921,8 @@ struct NativeRichTextEditor: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $wrongQuestionLinkPicker, onDismiss: insertPickedWrongQuestionLinks) { request in
-            RichTextWrongQuestionLinkPicker { links in
-                pendingWrongQuestionLinks = (links, request.target)
-                wrongQuestionLinkPicker = nil
-            }
-            .presentationDetents([.medium, .large])
+        .sheet(item: $linkPanelRequest, onDismiss: insertPickedLink) { request in
+            linkPanel(for: request).presentationDetents([.medium, .large])
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
@@ -926,22 +945,7 @@ struct NativeRichTextEditor: View {
             }
         }
         .alert(alertTitle, isPresented: activeAlertPresentation) {
-            switch activeAlert {
-            case .linkPrompt:
-                TextField("https://example.com", text: $linkTarget)
-                    .modifier(NativeDirectionalTextFieldNavigation())
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                Button("取消", role: .cancel) {}
-                Button("添加") {
-                    let value = linkTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !value.isEmpty else { return }
-                    command = RichTextCommand(kind: .link(value))
-                    linkTarget = "https://"
-                }
-            case .imageError, .blockError, nil:
-                Button("好", role: .cancel) {}
-            }
+            Button("好", role: .cancel) {}
         } message: {
             Text(alertMessage)
         }
@@ -1008,8 +1012,7 @@ struct NativeRichTextEditor: View {
                     colorMenu
                     formatButton(.numbers, "list.number", active: selectionState.isNumbered, label: "有序列表")
                     formatButton(.bullets, "list.bullet", active: selectionState.isBulleted, label: "无序列表")
-                    formatButton(.quote, noteFormatting ? NoteParagraphMetrics.quoteSymbol : "text.quote",
-                                 active: selectionState.isQuoted, label: "引用")
+                    formatButton(.quote, "text.quote", active: selectionState.isQuoted, label: "引用")
                     formatButton(.border, "rectangle", active: selectionState.isBordered, label: noteFormatting ? "标注" : "边框")
                     formatButton(.indent, "increase.indent")
                     formatButton(.outdent, "decrease.indent")
@@ -1018,7 +1021,6 @@ struct NativeRichTextEditor: View {
                 formatButton(.redo, "arrow.uturn.forward", disabled: !selectionState.canRedo)
                 if mode == .full {
                     paragraphMenu
-                    toolbarButton("link", label: "错题链接") { openWrongQuestionLinkPicker() }
                     insertMenu
                 }
             }
@@ -1034,20 +1036,58 @@ struct NativeRichTextEditor: View {
     }
 
     private func presentWrongQuestionLinks(at target: RichTextWrongQuestionLinkTarget) {
-        guard activeEditorSession.canFinishEditing else { return }
-        activeEditorSession.setAuxiliaryPanelPresented(true)
-        wrongQuestionLinkPicker = RichTextWrongQuestionLinkRequest(target: target)
+        presentLinkPanel(.wrongQuestion(target))
     }
 
-    private func insertPickedWrongQuestionLinks() {
-        guard let (links, target) = pendingWrongQuestionLinks else {
+    private func openWebLinkPicker() {
+        activeEditorSession.commitCompositionIfNeeded()
+        guard let target = activeEditorSession.captureInsertionTarget(
+            expectedDocumentID: activeEditorDocumentID, expectedSessionID: activeEditorSessionID
+        ) else { return }
+        presentLinkPanel(.web(target))
+    }
+
+    private func presentLinkPanel(_ kind: RichTextLinkPanelRequest.Kind) {
+        guard activeEditorSession.canFinishEditing else { return }
+        activeEditorSession.setAuxiliaryPanelPresented(true)
+        linkPanelRequest = RichTextLinkPanelRequest(kind: kind)
+    }
+
+    @ViewBuilder
+    private func linkPanel(for request: RichTextLinkPanelRequest) -> some View {
+        switch request.kind {
+        case let .web(target):
+            RichTextWebLinkPicker { url in queueLinkInsertion(.link(url, target)) }
+        case let .wrongQuestion(target):
+            RichTextWrongQuestionLinkPicker { links in queueLinkInsertion(.wrongQuestionLinks(links, target)) }
+        }
+    }
+
+    private func queueLinkInsertion(_ kind: RichTextCommandKind) {
+        guard pendingLinkCommand == nil else { return }
+        pendingLinkCommand = kind
+        linkPanelRequest = nil
+    }
+
+    private func insertPickedLink() {
+        guard let kind = pendingLinkCommand else {
             activeEditorSession.setAuxiliaryPanelPresented(false)
             return
         }
-        pendingWrongQuestionLinks = nil
-        command = RichTextCommand(kind: .wrongQuestionLinks(links, target), wrongQuestionLinksCompletion: { result in
-            activeEditorSession.setAuxiliaryPanelPresented(false)
-            if case .failure(let error) = result { activeAlert = .blockError(error.localizedDescription) }
+        pendingLinkCommand = nil
+        let session = activeEditorSession
+        let sessionID = activeEditorSessionID
+        command = RichTextCommand(kind: kind, completion: { result in
+            guard session.sessionID == sessionID else { return }
+            session.setAuxiliaryPanelPresented(false)
+            if case .failure(let error) = result {
+                switch error {
+                case .invalidSelection, .editorSessionChanged, .tableTargetChanged:
+                    activeAlert = .linkError("插入位置已变化，请重新选择位置后再添加链接。")
+                default:
+                    activeAlert = .linkError(error.localizedDescription)
+                }
+            }
         })
     }
 
@@ -1177,10 +1217,7 @@ struct NativeRichTextEditor: View {
                 activeEditorSession.setAuxiliaryPanelPresented(true)
                 formulaEditor = selectedFormula ?? RichTextFormula()
             } label: { Label("公式", systemImage: "function") }
-            Button {
-                activeEditorSession.setAuxiliaryPanelPresented(true)
-                activeAlert = .linkPrompt
-            } label: { Label("网页链接", systemImage: "link") }
+            Button(action: openWebLinkPicker) { Label("网页链接", systemImage: "link") }
             if !internalLinks.isEmpty {
                 Button {
                     activeEditorSession.setAuxiliaryPanelPresented(true)
@@ -1233,9 +1270,7 @@ struct NativeRichTextEditor: View {
                 }
             }
             Divider()
-            Button { run(.quote) } label: {
-                Label("引用", systemImage: noteFormatting ? NoteParagraphMetrics.quoteSymbol : "text.quote")
-            }
+            Button { run(.quote) } label: { Label("引用", systemImage: "text.quote") }
             Button { run(.bullets) } label: { Label("无序列表", systemImage: "list.bullet") }
             Button { run(.numbers) } label: { Label("有序列表", systemImage: "list.number") }
             if noteFormatting {
@@ -1326,6 +1361,7 @@ final class NativeRichTextEditorSession: ObservableObject {
     private var latestHTMLReader: (() -> String?)?
     private var latestAttributedTextReader: (() -> NSAttributedString?)?
     private var snapshotReader: (() -> NativeRichTextEditorSnapshot?)?
+    private var documentRevisionReader: (() -> UInt64?)?
     private var selectionReader: (() -> NSRange?)?
     private var tableInsertionTargetReader: (() -> RichTextTableEditTarget?)?
     private var compositionCommitHandler: (() -> Void)?
@@ -1379,7 +1415,7 @@ final class NativeRichTextEditorSession: ObservableObject {
         guard documentID == expectedDocumentID,
               sessionID == expectedSessionID,
               let range = selectionReader?(),
-              let revision = snapshotReader?()?.documentRevision else { return nil }
+              let revision = documentRevisionReader?() else { return nil }
         return NativeRichTextInsertionTarget(
             documentID: documentID,
             sessionID: expectedSessionID,
@@ -1515,6 +1551,7 @@ final class NativeRichTextEditorSession: ObservableObject {
         latestHTMLReader: @escaping () -> String?,
         latestAttributedTextReader: @escaping () -> NSAttributedString?,
         snapshotReader: @escaping () -> NativeRichTextEditorSnapshot?,
+        documentRevisionReader: @escaping () -> UInt64?,
         selectionReader: @escaping () -> NSRange?,
         tableInsertionTargetReader: @escaping () -> RichTextTableEditTarget?,
         compositionCommitHandler: @escaping () -> Void,
@@ -1524,6 +1561,7 @@ final class NativeRichTextEditorSession: ObservableObject {
         self.latestHTMLReader = latestHTMLReader
         self.latestAttributedTextReader = latestAttributedTextReader
         self.snapshotReader = snapshotReader
+        self.documentRevisionReader = documentRevisionReader
         self.selectionReader = selectionReader
         self.tableInsertionTargetReader = tableInsertionTargetReader
         self.compositionCommitHandler = compositionCommitHandler
@@ -1535,6 +1573,7 @@ final class NativeRichTextEditorSession: ObservableObject {
         latestHTMLReader = nil
         latestAttributedTextReader = nil
         snapshotReader = nil
+        documentRevisionReader = nil
         selectionReader = nil
         tableInsertionTargetReader = nil
         compositionCommitHandler = nil
@@ -1561,13 +1600,14 @@ private func nativeWrongQuestionURL(at point: CGPoint, in view: UITextView) -> U
 }
 
 @MainActor
-private func includesWrongQuestionLinks(in text: NSAttributedString) -> Bool {
+private func includesInteractiveNoteContent(in text: NSAttributedString) -> Bool {
     var found = false
     text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
         let value = attributes[.link]
         let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+        let table = attributes[.attachment] as? NativeTableAttachment
         if url.flatMap(NativeRichTextWrongQuestionURL.recordID(from:)) != nil
-            || (attributes[.attachment] as? NativeTableAttachment)?.table.cellLinks?.isEmpty == false {
+            || table?.table.cellLinks?.isEmpty == false || table?.supportsHorizontalScrolling == true {
             found = true
             stop.pointee = true
         }
@@ -1650,7 +1690,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         var lastRequiresPreparedSnapshot = false
         var lastTableDisplayWidth: CGFloat?
         var fallbackReportedHTML: String?
-        var hasWrongQuestionLinks = false
+        var hasInteractiveContent = false
 
         init(parent: NativeRichTextDisplay) {
             self.parent = parent
@@ -1679,13 +1719,13 @@ struct NativeRichTextDisplay: UIViewRepresentable {
                 parent.openURL(url)
                 return
             }
-            guard let onTapTextOffset = parent.onTapTextOffset else { return }
             let snapshot = view.attributedText.map { $0.copy() as? NSAttributedString ?? $0 }
                 ?? NSAttributedString(string: "")
-            if parent.noteFormatting, parent.tableAppearance == .libraryContent, let hit {
-                onTapTextOffset(hit.range.location, snapshot, view.bounds.width, hit.cell)
+            if parent.noteFormatting, parent.tableAppearance == .libraryContent,
+               let hit {
+                parent.onTapTextOffset?(hit.range.location, snapshot, view.bounds.width, hit.cell)
             } else {
-                onTapTextOffset(max(0, min(offset, snapshot.length)), snapshot, view.bounds.width, nil)
+                parent.onTapTextOffset?(max(0, min(offset, snapshot.length)), snapshot, view.bounds.width, nil)
             }
         }
     }
@@ -1703,16 +1743,15 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         view.isScrollEnabled = false
         view.isUserInteractionEnabled = onTapTextOffset != nil
             && (!requiresPreparedSnapshot || preparedSnapshot != nil)
-        view.textContainerInset = UIEdgeInsets(top: 0, left: noteFormatting ? NoteParagraphMetrics.quoteGutter : 0, bottom: 0, right: 0)
+        view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if onTapTextOffset != nil {
-            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-            tap.cancelsTouchesInView = false
-            view.addGestureRecognizer(tap)
-        }
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
         applyContent(to: view, coordinator: context.coordinator)
+        view.isUserInteractionEnabled = allowsInteraction(context.coordinator)
         context.coordinator.lastHTML = html
         context.coordinator.lastRenderVersion = renderVersion
         context.coordinator.lastTableAppearance = tableAppearance
@@ -1724,18 +1763,16 @@ struct NativeRichTextDisplay: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
-        let leadingInset = noteFormatting ? NoteParagraphMetrics.quoteGutter : 0
-        if view.textContainerInset.left != leadingInset { view.textContainerInset.left = leadingInset }
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = accessibilityIdentifier
-        view.isUserInteractionEnabled = onTapTextOffset != nil
-            && (!requiresPreparedSnapshot || preparedSnapshot != nil)
+        view.isUserInteractionEnabled = allowsInteraction(context.coordinator)
         guard context.coordinator.lastHTML != html
                 || context.coordinator.lastRenderVersion != renderVersion
                 || context.coordinator.lastTableAppearance != tableAppearance
                 || context.coordinator.lastNoteFormatting != noteFormatting
                 || context.coordinator.lastRequiresPreparedSnapshot != requiresPreparedSnapshot else { return }
         applyContent(to: view, coordinator: context.coordinator)
+        view.isUserInteractionEnabled = allowsInteraction(context.coordinator)
         context.coordinator.lastHTML = html
         context.coordinator.lastRenderVersion = renderVersion
         context.coordinator.lastTableAppearance = tableAppearance
@@ -1743,9 +1780,14 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         context.coordinator.lastRequiresPreparedSnapshot = requiresPreparedSnapshot
     }
 
+    private func allowsInteraction(_ coordinator: Coordinator) -> Bool {
+        guard !requiresPreparedSnapshot || preparedSnapshot != nil else { return false }
+        return onTapTextOffset != nil || coordinator.hasInteractiveContent
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        var tableWidth = max(80, floor(width - uiView.textContainerInset.left - uiView.textContainerInset.right))
+        var tableWidth = max(80, floor(width))
         if tableAppearance == .wordDetail {
             tableWidth = min(tableWidth, NativeTableAttachment.defaultDisplayWidth)
         }
@@ -1787,6 +1829,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
             ? NativeRichTextDisplayRenderer.applyingWordDetailSpacing(to: withTables, usedSafeFallback: rendered.usedSafeFallback)
             : withTables
         view.attributedText = displayed
+        coordinator.hasInteractiveContent = includesInteractiveNoteContent(in: displayed)
         view.accessibilityLabel = displayed.string
         guard rendered.usedSafeFallback, coordinator.fallbackReportedHTML != html else { return }
         coordinator.fallbackReportedHTML = html
@@ -2359,6 +2402,7 @@ private final class RichTextPasteTextView: UITextView {
     var onCopy: ((UITextView, Bool) -> Void)?
     var copyStructuredSelection: ((UITextView) -> Bool)?
     var onLayout: ((UITextView) -> Void)?
+    var onNativeTableScroll: ((UITextView) -> Void)?
     var onBoundsChange: ((UITextView) -> Void)?
     var onBackspace: ((UITextView) -> Bool)?
     var onShiftReturn: ((UITextView) -> Bool)?
@@ -2474,11 +2518,78 @@ private final class RichTextEditorHostView: UIView {
     }
 }
 
+private enum RichTextCellAction: CaseIterable, Equatable {
+    case select, copy, cut, paste
+
+    var title: String {
+        switch self {
+        case .select: "选中整格"
+        case .copy: "复制整格"
+        case .cut: "剪切整格"
+        case .paste: "粘贴到整格"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .select: "selection.pin.in.out"
+        case .copy: "doc.on.doc"
+        case .cut: "scissors"
+        case .paste: "clipboard"
+        }
+    }
+}
+
+@MainActor
+private enum RichTextCellClipboard {
+    private static let cellType = "com.kaogong.rich-text-table-cell"
+
+    static func write(_ contents: RichTextTable.CellContents) {
+        guard !contents.text.isEmpty else { return }
+        var item: [String: Any] = [UTType.utf8PlainText.identifier: contents.text]
+        if let data = try? JSONEncoder().encode(contents) { item[cellType] = data }
+        UIPasteboard.general.items = [item]
+    }
+
+    static func read() -> RichTextTable.CellContents? {
+        let pasteboard = UIPasteboard.general
+        if let data = pasteboard.data(forPasteboardType: cellType),
+           data.count <= 48 * 1024,
+           let contents = try? JSONDecoder().decode(RichTextTable.CellContents.self, from: data) {
+            return contents
+        }
+        return pasteboard.string.map { RichTextTable.CellContents(text: $0) }
+    }
+}
+
 @MainActor
 private final class RichTextInlineBlockField: UITextView {
     var switchField: ((Int) -> Void)?
     var moveVertically: ((Int) -> Void)?
+    var performCellAction: ((RichTextCellAction) -> Void)?
     var reportedError: String?
+
+    private var selectsWholeCell: Bool {
+        markedTextRange == nil && selectedRange.location == 0 && selectedRange.length == textStorage.length
+    }
+
+    override func copy(_ sender: Any?) {
+        if selectsWholeCell, let performCellAction {
+            performCellAction(.copy)
+        } else { super.copy(sender) }
+    }
+
+    override func cut(_ sender: Any?) {
+        if selectsWholeCell, let performCellAction {
+            performCellAction(.cut)
+        } else { super.cut(sender) }
+    }
+
+    override func paste(_ sender: Any?) {
+        if selectsWholeCell, let performCellAction {
+            performCellAction(.paste)
+        } else { super.paste(sender) }
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         guard markedTextRange == nil else { return super.keyCommands }
@@ -2574,6 +2685,9 @@ private struct RichTextTextView: UIViewRepresentable {
             coordinator?.updateNativeTableWidths(in: textView)
             coordinator?.positionInlineBlockField(in: textView)
         }
+        view.onNativeTableScroll = { [weak coordinator = context.coordinator] textView in
+            coordinator?.positionInlineBlockField(in: textView)
+        }
         view.onBoundsChange = { [weak coordinator = context.coordinator] textView in
             guard coordinator?.parent.noteFormatting == true else { return }
             coordinator?.parent.onCaretChange?(textView)
@@ -2584,10 +2698,10 @@ private struct RichTextTextView: UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
         if growsWithContent {
             view.isScrollEnabled = false
-            view.textContainerInset = UIEdgeInsets(top: 0, left: noteFormatting ? NoteParagraphMetrics.quoteGutter : 0, bottom: 0, right: 0)
+            view.textContainerInset = .zero
             view.textContainer.lineFragmentPadding = 0
             if let initialSelectionWidth, initialSelectionWidth.isFinite, initialSelectionWidth > 0 {
-                view.textContainer.size.width = max(1, initialSelectionWidth - view.textContainerInset.left)
+                view.textContainer.size.width = initialSelectionWidth
             }
             view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
@@ -2625,10 +2739,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 attributes: [.font: UIFont.systemFont(ofSize: RichTextMetrics.bodySize)]
             )
         }
+        context.coordinator.setPublishedHTML(html)
         if readableNoteSpacing, view.textStorage.length == 0 {
             context.coordinator.restoreReadableTypingSpacing(in: view)
         }
-        context.coordinator.setPublishedHTML(html)
         context.coordinator.rememberManagedDocumentIdentity(
             isManaged: usesLazyHTMLInitialization,
             documentID: editorDocumentID,
@@ -2719,27 +2833,45 @@ private struct RichTextTextView: UIViewRepresentable {
                     appearance: tableAppearance
                 )
                 context.coordinator.setPublishedHTML(html)
+                if readableNoteSpacing, view.textStorage.length == 0 {
+                    context.coordinator.restoreReadableTypingSpacing(in: view)
+                }
             } else if !usesLazyHTMLInitialization || managedDocumentChanged {
                 view.attributedText = NativeRichTextDisplayRenderer.applyingTableAppearance(
                     to: Self.attributed(from: html, noteFormatting: noteFormatting, readableNoteSpacing: readableNoteSpacing),
                     appearance: tableAppearance
                 )
                 context.coordinator.setPublishedHTML(html)
-            }
-            if readableNoteSpacing, view.textStorage.length == 0 {
-                context.coordinator.restoreReadableTypingSpacing(in: view)
+                if readableNoteSpacing, view.textStorage.length == 0 {
+                    context.coordinator.restoreReadableTypingSpacing(in: view)
+                }
             }
         }
         context.coordinator.updateNativeTableWidths(in: view, force: replacingDocumentContent)
         if let command, context.coordinator.lastCommandID != command.id {
-            context.coordinator.lastCommandID = command.id
-            let result = context.coordinator.apply(command.kind, to: view, tableEditTarget: command.tableEditTarget)
+            let coordinator = context.coordinator
+            coordinator.lastCommandID = command.id
+            if command.kind.insertsLinkAfterPanelDismissal {
+                DispatchQueue.main.async { [weak coordinator, weak view] in
+                    guard self.command?.id == command.id else { return }
+                    let result: Result<Void, NativeRichTextEditorError>
+                    if let coordinator, let view, view.window != nil {
+                        result = coordinator.applyLinkInsertion(command.kind, to: view)
+                    } else {
+                        result = .failure(.editorSessionChanged)
+                    }
+                    if self.command?.id == command.id { self.command = nil }
+                    command.completion?(result)
+                }
+                return
+            }
+            let result = coordinator.apply(command.kind, to: view, tableEditTarget: command.tableEditTarget)
             let commandKind = command.kind
             let imageCompletion = command.imageCompletion
+            let completion = command.completion
             let tableCompletion = command.tableCompletion
-            let wrongQuestionLinksCompletion = command.wrongQuestionLinksCompletion
             DispatchQueue.main.async {
-                self.command = nil
+                if self.command?.id == command.id { self.command = nil }
                 if let imageCompletion {
                     imageCompletion(context.coordinator.completeImageInsertion(
                         commandKind,
@@ -2747,11 +2879,11 @@ private struct RichTextTextView: UIViewRepresentable {
                         in: view
                     ))
                 }
+                if let completion {
+                    completion(result ?? .failure(NativeRichTextEditorError.tableTargetChanged))
+                }
                 if let tableCompletion {
                     tableCompletion(result ?? .failure(NativeRichTextEditorError.tableTargetChanged))
-                }
-                if let wrongQuestionLinksCompletion {
-                    wrongQuestionLinksCompletion(result ?? .failure(NativeRichTextEditorError.invalidSelection))
                 }
             }
         }
@@ -2767,7 +2899,6 @@ private struct RichTextTextView: UIViewRepresentable {
         private var pendingEndEditingCompletion: ((String?) -> Void)?
         private var lastEditingSelection = NSRange(location: 0, length: 0)
         private var pendingPublish: DispatchWorkItem?
-        private var pendingReadableSpacingRange: NSRange?
         private var layoutRefreshScheduled = false
         private var layoutRefreshUpdatesToolbar = false
         private var layoutRefreshUpdatesLayout = false
@@ -2817,7 +2948,6 @@ private struct RichTextTextView: UIViewRepresentable {
             let changed = !hasManagedDocumentIdentity
                 || managedDocumentID != documentID
                 || managedSessionID != sessionID
-            if changed { pendingReadableSpacingRange = nil }
             hasManagedDocumentIdentity = true
             managedDocumentID = documentID
             managedSessionID = sessionID
@@ -2974,6 +3104,7 @@ private struct RichTextTextView: UIViewRepresentable {
                     self.publish(snapshot.html)
                     return snapshot
                 },
+                documentRevisionReader: { [weak self] in self?.documentRevision },
                 selectionReader: { [weak self, weak view] in
                     guard let self, let view else { return nil }
                     let selection = self.validSelection(self.lastEditingSelection, in: view)
@@ -3077,11 +3208,6 @@ private struct RichTextTextView: UIViewRepresentable {
             userEditRevision &+= 1
             let isComposing = textView.markedTextRange != nil
             connectedSession?.setComposingText(isComposing)
-            if !isComposing, let range = pendingReadableSpacingRange {
-                pendingReadableSpacingRange = nil
-                RichTextTextView.applyReadableNoteSpacing(to: textView.textStorage, around: range)
-                restoreReadableTypingSpacing(in: textView)
-            }
             if parent.usesStabilizedInlineNoteMeasurement, parent.editorSession != nil {
                 LibraryPerformanceLog.event(
                     "note.editor.change length=\(textView.textStorage.length) selection=\(textView.selectedRange.location):\(textView.selectedRange.length) revision=\(documentRevision) edit=\(userEditRevision) composing=\(isComposing) locked=\(connectedSession?.isInputLocked == true)"
@@ -3124,9 +3250,10 @@ private struct RichTextTextView: UIViewRepresentable {
             }
             // The document still owns the keyboard while a cell is taking focus.
             guard inlineBlockEdit == nil else { return }
-            let latestHTML = publishNow(textView)
             let completion = pendingEndEditingCompletion
             pendingEndEditingCompletion = nil
+            let shouldPublish = connectedSession?.isAuxiliaryPanelPresented != true || completion != nil
+            let latestHTML = shouldPublish ? publishNow(textView) : nil
             connectedSession?.setComposingText(false)
             DispatchQueue.main.async { [weak textView] in
                 if self.inlineBlockEdit == nil, textView?.isFirstResponder != true { self.parent.isEditing = false }
@@ -3145,13 +3272,8 @@ private struct RichTextTextView: UIViewRepresentable {
             let isComposing = textView.markedTextRange != nil
             connectedSession?.setComposingText(isComposing)
             guard !isComposing else { return }
-            if parent.noteFormatting {
-                let selection = textView.selectedRange
-                let anchored = noteBodySelection(in: textView, selection: selection)
-                if anchored != selection {
-                    textView.selectedRange = anchored
-                    useStoredNoteParagraphStyle(in: textView, at: anchored.location)
-                }
+            if parent.noteFormatting, let bodyStart = emptyListBodyStart(for: textView) {
+                textView.selectedRange = NSRange(location: bodyStart, length: 0)
             }
             rememberSelection(textView.selectedRange)
             let tableMatch = tableAttachment(near: textView.selectedRange, view: textView)
@@ -3188,26 +3310,10 @@ private struct RichTextTextView: UIViewRepresentable {
             if parent.noteFormatting {
                 if text.isEmpty, textView.selectedRange.length == 0,
                    NSMaxRange(range) == textView.selectedRange.location, handleNoteBackspace(in: textView) { return false }
-                let isReturn = text == "\n" || text == "\r" || text == "\r\n"
-                if isReturn, handleNoteReturn(in: textView, range: range) { return false }
-                if !isReturn, text.rangeOfCharacter(from: .newlines) != nil,
-                   insertTextBlockContinuation(
-                    NSAttributedString(
-                        string: text, attributes: NativeRichTextNoteFormatting.plainAttributes(from: textView.typingAttributes)
-                    ),
-                    replacing: range, in: textView
-                   ) {
-                    return false
-                }
-                if !text.isEmpty, text != "\n", hasNoteBodyAnchor(before: range.location, in: textView) {
-                    useStoredNoteParagraphStyle(in: textView, at: range.location)
-                }
+                if text == "\n", handleNoteReturn(in: textView, range: range) { return false }
             }
             if text.isEmpty, range.length == 1, removeEmptyListPrefixBeforeBackspace(in: textView, range: range) {
                 return false
-            }
-            if parent.readableNoteSpacing {
-                trackReadableSpacingEdit(in: textView, range: range, replacement: text)
             }
             guard text == "\n" else { return true }
             let source = textView.text as NSString
@@ -3243,14 +3349,8 @@ private struct RichTextTextView: UIViewRepresentable {
             case bullets, numbers, quote, callout
         }
 
-        private func trackReadableSpacingEdit(in view: UITextView, range: NSRange, replacement: String) {
-            let storage = view.textStorage.string as NSString
-            guard range.location >= 0, NSMaxRange(range) <= storage.length else { return }
-            let followsBreak = range.location == 0 || [10, 13, 0x2029].contains(storage.character(at: range.location - 1))
-            guard followsBreak || replacement.rangeOfCharacter(from: .newlines) != nil
-                    || (range.length > 0 && storage.substring(with: range).rangeOfCharacter(from: .newlines) != nil)
-            else { return }
-            pendingReadableSpacingRange = NSRange(location: range.location, length: replacement.utf16.count)
+        private func noteParagraphRange(in view: UITextView, selection: NSRange) -> NSRange {
+            NativeRichTextNoteFormatting.paragraphRange(in: view.textStorage.string as NSString, selection: selection)
         }
 
         func restoreReadableTypingSpacing(in view: UITextView) {
@@ -3270,59 +3370,34 @@ private struct RichTextTextView: UIViewRepresentable {
             view.typingAttributes = attributes
         }
 
-        private func noteParagraphRange(in view: UITextView, selection: NSRange) -> NSRange {
-            NativeRichTextNoteFormatting.paragraphRange(in: view.textStorage.string as NSString, selection: selection)
-        }
-
-        private func noteBodySelection(in view: UITextView, selection: NSRange) -> NSRange {
-            guard selection.length == 0, selection.location < view.textStorage.length else { return selection }
-            let paragraph = noteParagraphRange(in: view, selection: selection)
-            guard paragraph.length > 0 else { return selection }
+        fileprivate func handleQuoteLineBreak(in view: UITextView, range: NSRange) -> Bool {
+            guard parent.noteFormatting, view.markedTextRange == nil,
+                  connectedSession?.isInputLocked != true, inlineBlockEdit == nil,
+                  validSelection(range, in: view) else { return false }
+            let paragraph = noteParagraphRange(in: view, selection: NSRange(location: range.location, length: 0))
+            guard paragraph.length > 0,
+                  NativeRichTextNoteFormatting.isQuoted(view.textStorage, at: paragraph.location) else { return false }
             let attributes = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
-            let block = NativeRichTextNoteFormatting.block(in: attributes)
-            let source = view.textStorage.string as NSString
-            var caret = selection.location
-            var bodyStart = paragraph.location
-            if attributes[NativeRichTextNoteFormatting.listKey] as? Bool == true {
-                let text = source.substring(with: paragraph)
-                guard let marker = NoteListMarker.read(text) else { return selection }
-                bodyStart += marker.prefix.utf16.count
-                if caret < bodyStart, NativeRichTextNoteFormatting.isEmptyBody(text.dropFirst(marker.prefix.count)) {
-                    caret = bodyStart
-                }
-            } else if block == nil || block == .divider {
-                return selection
-            }
-            if caret < NSMaxRange(paragraph), source.character(at: caret) == 0x200B,
-               caret == bodyStart || (caret > bodyStart && source.character(at: caret - 1) == 0x2028) {
-                caret += 1
-            }
-            return NSRange(location: caret, length: 0)
+            let lineBreak = NSAttributedString(
+                string: NativeRichTextNoteFormatting.softLineBreak,
+                attributes: NativeRichTextNoteFormatting.plainAttributes(from: attributes)
+            )
+            return insertTextBlockContinuation(lineBreak, replacing: range, in: view)
         }
 
-        private func useStoredNoteParagraphStyle(in view: UITextView, at location: Int) {
-            guard location >= 0, location <= view.textStorage.length else { return }
-            let paragraph = noteParagraphRange(in: view, selection: NSRange(location: location, length: 0))
-            guard paragraph.length > 0 else { return }
-            let stored = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
-            let block = NativeRichTextNoteFormatting.block(in: stored)
-            let isList = stored[NativeRichTextNoteFormatting.listKey] as? Bool == true
-            guard block != .divider, block != nil || isList,
-                  let style = stored[.paragraphStyle] as? NSParagraphStyle else { return }
-            let keys = [NativeRichTextNoteFormatting.blockKey, NativeRichTextNoteFormatting.quoteKey, NativeRichTextNoteFormatting.listKey]
-            var typing = view.typingAttributes
-            let sameStyle = (typing[.paragraphStyle] as? NSParagraphStyle)?.isEqual(style) == true
-            let sameFormat = NativeRichTextNoteFormatting.block(in: typing) == block
-                && (typing[NativeRichTextNoteFormatting.listKey] as? Bool == true) == isList
-            guard !sameStyle || !sameFormat else { return }
-            typing[.paragraphStyle] = style
-            for key in keys { typing[key] = stored[key] }
-            view.typingAttributes = typing
-        }
-
-        private func hasNoteBodyAnchor(before location: Int, in view: UITextView) -> Bool {
-            location > 0 && location <= view.textStorage.length
-                && (view.textStorage.string as NSString).character(at: location - 1) == 0x200B
+        private func emptyListBodyStart(for view: UITextView) -> Int? {
+            let selection = view.selectedRange
+            guard selection.length == 0, selection.location < view.textStorage.length else { return nil }
+            let paragraph = noteParagraphRange(in: view, selection: selection)
+            guard paragraph.length > 0,
+                  view.textStorage.attribute(NativeRichTextNoteFormatting.listKey, at: paragraph.location, effectiveRange: nil) as? Bool == true
+            else { return nil }
+            let text = (view.textStorage.string as NSString).substring(with: paragraph)
+            guard let marker = NoteListMarker.read(text) else { return nil }
+            let bodyStart = paragraph.location + marker.prefix.utf16.count
+            guard selection.location < bodyStart,
+                  NativeRichTextNoteFormatting.isEmptyBody(text.dropFirst(marker.prefix.count)) else { return nil }
+            return bodyStart
         }
 
         private func noteTextWithoutPlaceholder(_ text: String) -> String {
@@ -3504,18 +3579,10 @@ private struct RichTextTextView: UIViewRepresentable {
             let marker = NoteListMarker.read(in: paragraph)
             let attributes = noteAttributes(in: paragraph, view: view, after: marker)
             let block = NativeRichTextNoteFormatting.block(in: attributes)
-            if block?.includesQuote == true {
-                return exitQuote(in: view, paragraph: paragraph, paragraphRange: paragraphRange, selection: range, attributes: attributes)
-            }
-            if let block, block != .divider {
-                return handleNoteTextBlockReturn(
-                    in: view, paragraph: paragraph, paragraphRange: paragraphRange, selection: range, attributes: attributes
-                )
-            }
-            guard let marker else { return false }
-            let prefixLength = marker.prefix.utf16.count
+            guard marker != nil || (block != nil && block != .divider) else { return false }
+            let prefixLength = marker?.prefix.utf16.count ?? 0
             let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
-            if noteTextWithoutPlaceholder(String(paragraph.string.dropFirst(marker.prefix.count))).isEmpty {
+            if noteTextWithoutPlaceholder(String(paragraph.string.dropFirst(marker?.prefix.count ?? 0))).isEmpty {
                 let cleared = NSMutableAttributedString(attributedString: paragraph)
                 clearNoteBlock(in: cleared, marker: marker, attributes: attributes)
                 return commitNoteEdit(cleared, in: paragraphRange,
@@ -3528,18 +3595,24 @@ private struct RichTextTextView: UIViewRepresentable {
             let first = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(from: NSRange(location: 0, length: start)))
             let second = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(from: NSRange(location: end, length: paragraph.length - end)))
             first.append(NSAttributedString(string: "\n", attributes: attributes))
-            if noteTextWithoutPlaceholder(second.string).isEmpty, !second.string.contains(NativeRichTextNoteFormatting.placeholder) {
-                addNotePlaceholder(to: second, attributes: attributes)
+            let nextPrefix: Int
+            if let marker {
+                if noteTextWithoutPlaceholder(second.string).isEmpty, !second.string.contains(NativeRichTextNoteFormatting.placeholder) {
+                    addNotePlaceholder(to: second, attributes: attributes)
+                }
+                if let style = attributes[.paragraphStyle], second.length > 0 {
+                    second.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: second.length))
+                }
+                NoteListMarker.apply(marker.kind.next, to: second, oldMarker: nil)
+                nextPrefix = marker.kind.next.prefix.utf16.count
+            } else {
+                clearNoteBlock(in: second, marker: nil, attributes: attributes)
+                nextPrefix = 0
             }
-            if let style = attributes[.paragraphStyle], second.length > 0 {
-                second.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: second.length))
-            }
-            let next = marker.kind.next
-            NoteListMarker.apply(next, to: second, oldMarker: nil)
-            let caret = paragraphRange.location + first.length + next.prefix.utf16.count
+            let caret = paragraphRange.location + first.length + nextPrefix
             first.append(second)
             var target = paragraphRange
-            if case let .number(number) = marker.kind {
+            if case let .number(number)? = marker?.kind {
                 let source = view.textStorage.string as NSString
                 let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.firstLineHeadIndent
                 var expected = number + 1
@@ -3554,109 +3627,9 @@ private struct RichTextTextView: UIViewRepresentable {
                     target.length += nextRange.length
                 }
             }
-            return commitNoteEdit(first, in: target, selection: NSRange(location: caret, length: 0), view: view)
-        }
-
-        fileprivate func handleQuoteLineBreak(in view: UITextView, range: NSRange) -> Bool {
-            guard parent.noteFormatting, view.markedTextRange == nil,
-                  connectedSession?.isInputLocked != true, inlineBlockEdit == nil,
-                  validSelection(range, in: view) else { return false }
-            let paragraph = noteParagraphRange(in: view, selection: NSRange(location: range.location, length: 0))
-            guard paragraph.length > 0,
-                  NativeRichTextNoteFormatting.isQuoted(view.textStorage, at: paragraph.location) else { return false }
-            let attributes = view.textStorage.attributes(at: paragraph.location, effectiveRange: nil)
-            let lineBreak = NSAttributedString(
-                string: NativeRichTextNoteFormatting.softLineBreak,
-                attributes: NativeRichTextNoteFormatting.plainAttributes(from: attributes)
-            )
-            return insertTextBlockContinuation(lineBreak, replacing: range, in: view)
-        }
-
-        private func exitQuote(
-            in view: UITextView, paragraph: NSAttributedString, paragraphRange: NSRange, selection: NSRange,
-            attributes: [NSAttributedString.Key: Any]
-        ) -> Bool {
-            let source = paragraph.string as NSString
-            var contentEnd = 0
-            source.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: 0, length: 0))
-            let start = selection.location - paragraphRange.location
-            let end = start + selection.length
-            guard start >= 0, end <= contentEnd else { return false }
-
-            let trailing = NSMutableAttributedString(attributedString: paragraph.attributedSubstring(
-                from: NSRange(location: end, length: paragraph.length - end)
-            ))
-            let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
-            clearNoteBlock(in: trailing, marker: nil, attributes: plain)
-            var retainedLength = start
-            while retainedLength > 0, [0x200B, 0x2028].contains(source.character(at: retainedLength - 1)) {
-                retainedLength -= 1
-            }
-            let retained = NSRange(location: 0, length: retainedLength)
-            let replacement = NSMutableAttributedString(string: "")
-            if !noteTextWithoutPlaceholder(source.substring(with: retained)).isEmpty {
-                replacement.append(paragraph.attributedSubstring(from: retained))
-                replacement.append(NSAttributedString(string: "\n", attributes: attributes))
-            }
-            let caret = paragraphRange.location + replacement.length
-            replacement.append(trailing)
-            return commitNoteEdit(replacement, in: paragraphRange, selection: NSRange(location: caret, length: 0),
-                                  view: view, typingAttributes: plain)
-        }
-
-        private func handleNoteTextBlockReturn(
-            in view: UITextView, paragraph: NSAttributedString, paragraphRange: NSRange, selection: NSRange,
-            attributes: [NSAttributedString.Key: Any]
-        ) -> Bool {
-            let source = paragraph.string as NSString
-            var contentEnd = 0
-            source.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: 0, length: 0))
-            let start = selection.location - paragraphRange.location
-            let end = start + selection.length
-            guard start >= 0, end <= contentEnd else { return false }
-            let softBreak = NativeRichTextNoteFormatting.softLineBreak
-            let preceding = source.range(of: softBreak, options: .backwards, range: NSRange(location: 0, length: start))
-            let following = source.range(of: softBreak, options: [], range: NSRange(location: end, length: contentEnd - end))
-            let lineStart = preceding.location == NSNotFound ? 0 : NSMaxRange(preceding)
-            let lineEnd = following.location == NSNotFound ? contentEnd : following.location
-            let line = source.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
-            guard noteTextWithoutPlaceholder(line).isEmpty else {
-                let anchor = end == lineEnd ? NativeRichTextNoteFormatting.placeholder : ""
-                let continuation = NSAttributedString(string: softBreak + anchor, attributes: attributes)
-                return commitNoteEdit(
-                    continuation, in: selection,
-                    selection: NSRange(location: selection.location + continuation.length, length: 0),
-                    view: view, typingAttributes: attributes
-                )
-            }
-
-            let plain = NativeRichTextNoteFormatting.plainAttributes(from: attributes)
-            let hasPreviousLine = preceding.location != NSNotFound
-            let hasNextLine = following.location != NSNotFound
-            if !hasPreviousLine && !hasNextLine {
-                let cleared = NSMutableAttributedString(attributedString: paragraph)
-                clearNoteBlock(in: cleared, marker: nil, attributes: attributes)
-                return commitNoteEdit(
-                    cleared, in: paragraphRange, selection: NSRange(location: paragraphRange.location, length: 0),
-                    view: view, typingAttributes: plain
-                )
-            }
-
-            let replacement = NSMutableAttributedString(string: "")
-            if hasPreviousLine {
-                replacement.append(NSAttributedString(string: "\n", attributes: attributes))
-            }
-            // Preserve a writable plain paragraph before any following text.
-            if hasNextLine || contentEnd < paragraph.length {
-                replacement.append(NSAttributedString(string: "\n", attributes: plain))
-            }
-            let replacedStart = hasPreviousLine ? preceding.location : lineStart
-            let replacedEnd = hasNextLine ? NSMaxRange(following) : paragraph.length
-            let target = NSRange(location: paragraphRange.location + replacedStart, length: replacedEnd - replacedStart)
-            return commitNoteEdit(
-                replacement, in: target, selection: NSRange(location: target.location + (hasPreviousLine ? 1 : 0), length: 0),
-                view: view, typingAttributes: plain
-            )
+            return commitNoteEdit(first, in: target,
+                                  selection: NSRange(location: caret, length: 0), view: view,
+                                  typingAttributes: marker == nil ? plain : nil)
         }
 
         @discardableResult
@@ -3666,18 +3639,13 @@ private struct RichTextTextView: UIViewRepresentable {
         ) -> Bool {
             guard replaceAttributed(replacement, in: target, view: view, preservesSelection: true) else { return false }
             userEditRevision &+= 1
-            let selection = noteBodySelection(in: view, selection: selection)
             view.selectedRange = selection
-            if let typingAttributes {
-                view.typingAttributes = typingAttributes
+            if let typingAttributes { view.typingAttributes = typingAttributes }
+            else if selection.length == 0, selection.location < view.textStorage.length {
+                view.typingAttributes = view.textStorage.attributes(at: selection.location, effectiveRange: nil)
             } else if selection.length == 0 {
-                let hasAnchor = hasNoteBodyAnchor(before: selection.location, in: view)
-                let typingOffset = selection.location - (hasAnchor ? 1 : 0)
-                view.typingAttributes = typingOffset < view.textStorage.length
-                    ? view.textStorage.attributes(at: typingOffset, effectiveRange: nil)
-                    : NativeRichTextNoteFormatting.plainAttributes(from: view.typingAttributes)
+                view.typingAttributes = NativeRichTextNoteFormatting.plainAttributes(from: view.typingAttributes)
             }
-            if parent.readableNoteSpacing { restoreReadableTypingSpacing(in: view) }
             rememberSelection(selection)
             return true
         }
@@ -3706,17 +3674,14 @@ private struct RichTextTextView: UIViewRepresentable {
                 undoManager: view.undoManager,
                 onReplacement: { [weak self, weak view] replacementRange, replacedText in
                     guard let self, let view else { return }
-                    if self.parent.readableNoteSpacing {
-                        self.pendingReadableSpacingRange = nil
-                        RichTextTextView.applyReadableNoteSpacing(
-                            to: view.textStorage,
-                            around: NSRange(location: replacementRange.location, length: replacedText.length)
-                        )
-                    }
                     if !preservesSelection || !self.validSelection(view.selectedRange, in: view) {
                         view.selectedRange = NSRange(location: replacementRange.location + replacedText.length, length: 0)
                     }
                     if self.parent.readableNoteSpacing { self.restoreReadableTypingSpacing(in: view) }
+                    if (view.undoManager?.isUndoing == true || view.undoManager?.isRedoing == true),
+                       let edit = self.inlineBlockEdit, NSLocationInRange(edit.target.range.location, replacementRange) {
+                        self.refreshInlineCell(in: view)
+                    }
                     if self.parent.noteFormatting {
                         self.measuredHeightNeedsRefresh = true
                         self.forcedNoteHeightMeasurement = (
@@ -3728,19 +3693,6 @@ private struct RichTextTextView: UIViewRepresentable {
                     self.scheduleLayoutAndToolbarRefresh(view, updatesToolbar: true)
                     self.schedulePublish(view)
                 }
-            )
-        }
-
-        private func insertTextBlockContinuation(
-            _ insertion: NSAttributedString, replacing range: NSRange, in view: UITextView
-        ) -> Bool {
-            guard let continuation = NativeRichTextNoteFormatting.continuingTextBlock(
-                with: insertion, in: view.textStorage, replacing: range
-            ) else { return false }
-            return commitNoteEdit(
-                continuation, in: range,
-                selection: NSRange(location: range.location + continuation.length, length: 0),
-                view: view, typingAttributes: continuation.attributes(at: continuation.length - 1, effectiveRange: nil)
             )
         }
 
@@ -3766,10 +3718,6 @@ private struct RichTextTextView: UIViewRepresentable {
             }
             let prepared: NSAttributedString
             if parent.noteFormatting {
-                if insertTextBlockContinuation(replacement, replacing: range, in: textView) {
-                    LibraryPerformanceLog.event("note.paste.applied revision=\(documentRevision) textBlockContinuation=true")
-                    return true
-                }
                 let noteFormatted = RichTextTextView.applyingNoteInsertionParagraphContext(
                     replacement,
                     from: textView,
@@ -4051,7 +3999,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 guard let plainText else { continue }
                 if let markdownHTML = NativeRichTextMarkdown.htmlIfMarkdown(plainText) {
                     return finalizedRichPaste(
-                        RichTextTextView.attributed(from: markdownHTML, noteFormatting: parent.noteFormatting),
+                        RichTextTextView.attributed(
+                            from: markdownHTML, noteFormatting: parent.noteFormatting,
+                            readableNoteSpacing: parent.readableNoteSpacing
+                        ),
                         plainText: plainText,
                         htmlData: nil,
                         sourceHTML: markdownHTML,
@@ -4161,11 +4112,13 @@ private struct RichTextTextView: UIViewRepresentable {
             } else if headingSizes.isEmpty, let htmlData {
                 headingSizes = RichTextTextView.semanticHeadingSizes(in: htmlData)
             }
-            RichTextTextView.markSourceParagraphSemantics(
-                in: richText,
-                metadata: paragraphMetadata,
-                semanticHeadingSizes: headingSizes
-            )
+            if !parent.noteFormatting {
+                RichTextTextView.markSourceParagraphSemantics(
+                    in: richText,
+                    metadata: paragraphMetadata,
+                    semanticHeadingSizes: headingSizes
+                )
+            }
             normalizeResidualMarkdownBold(in: richText)
             RichTextTextView.normalizePastedFonts(in: richText, semanticHeadingSizes: headingSizes)
             if parent.noteFormatting {
@@ -4173,10 +4126,9 @@ private struct RichTextTextView: UIViewRepresentable {
                 let styled = RichTextTextView.applyingNoteParagraphFormatting(
                     to: richText,
                     sourceHTML: markup,
-                    paragraphMetadata: paragraphMetadata,
-                    readableNoteSpacing: parent.readableNoteSpacing
+                    paragraphMetadata: paragraphMetadata
                 )
-                richText.setAttributedString(parent.readableNoteSpacing ? styled : RichTextTextView.normalizingPastedNoteParagraphs(
+                richText.setAttributedString(RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
                     hasStructuredParagraphs: RichTextTextView.hasStructuredParagraphs(in: styled),
                     paragraphMetadata: paragraphMetadata
@@ -4193,9 +4145,9 @@ private struct RichTextTextView: UIViewRepresentable {
             if parent.noteFormatting,
                let markdownHTML = NativeRichTextMarkdown.htmlIfMarkdown(text) {
                 let styled = RichTextTextView.attributed(
-                    from: markdownHTML, noteFormatting: true, readableNoteSpacing: parent.readableNoteSpacing
+                    from: markdownHTML, noteFormatting: true,
+                    readableNoteSpacing: parent.readableNoteSpacing
                 )
-                if parent.readableNoteSpacing { return styled }
                 let metadata = RichTextTextView.alignedParagraphMetadata(in: markdownHTML, matching: styled)
                 return RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
@@ -4215,10 +4167,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 RichTextTextView.markConfirmedPlainTextParagraphs(in: explicitParagraphs)
                 return explicitParagraphs
             }
-            let styled = RichTextTextView.applyingNoteParagraphFormatting(
-                to: plain, sourceHTML: nil, readableNoteSpacing: parent.readableNoteSpacing
-            )
-            if parent.readableNoteSpacing { return styled }
+            let styled = RichTextTextView.applyingNoteParagraphFormatting(to: plain, sourceHTML: nil)
             return RichTextTextView.normalizingPastedNoteParagraphs(in: styled, hasStructuredParagraphs: false)
         }
 
@@ -4239,7 +4188,10 @@ private struct RichTextTextView: UIViewRepresentable {
                     table: RichTextTable(cells: parsed.cells, cellBoldRanges: parsed.boldRanges)
                 ))
             }
-            let imported = RichTextTextView.attributed(from: source as String, noteFormatting: parent.noteFormatting)
+            let imported = RichTextTextView.attributed(
+                from: source as String, noteFormatting: parent.noteFormatting,
+                readableNoteSpacing: parent.readableNoteSpacing
+            )
             let richText = NSMutableAttributedString(attributedString: imported)
             RichTextTextView.restoreNativeTables(in: richText)
             for item in pending {
@@ -4254,15 +4206,13 @@ private struct RichTextTextView: UIViewRepresentable {
             RichTextTextView.normalizePastedFonts(in: richText, semanticHeadingSizes: RichTextTextView.semanticHeadingSizes(in: Data(html.utf8)))
             if parent.noteFormatting {
                 RichTextTextView.applyHTMLListMarkers(from: html, to: richText)
-                let metadataHTML = parent.readableNoteSpacing ? source as String : html
-                let metadata = RichTextTextView.alignedParagraphMetadata(in: metadataHTML, matching: richText)
+                let metadata = RichTextTextView.alignedParagraphMetadata(in: html, matching: richText)
                 let styled = RichTextTextView.applyingNoteParagraphFormatting(
                     to: richText,
                     sourceHTML: html,
-                    paragraphMetadata: metadata,
-                    readableNoteSpacing: parent.readableNoteSpacing
+                    paragraphMetadata: metadata
                 )
-                richText.setAttributedString(parent.readableNoteSpacing ? styled : RichTextTextView.normalizingPastedNoteParagraphs(
+                richText.setAttributedString(RichTextTextView.normalizingPastedNoteParagraphs(
                     in: styled,
                     hasStructuredParagraphs: RichTextTextView.hasStructuredParagraphs(in: styled),
                     paragraphMetadata: metadata
@@ -4358,7 +4308,8 @@ private struct RichTextTextView: UIViewRepresentable {
         private func formattedTextSegment(_ text: String) -> NSAttributedString {
             guard let markdownHTML = NativeRichTextMarkdown.htmlIfMarkdown(text) else { return plainTextPaste(text) }
             return RichTextTextView.attributed(
-                from: markdownHTML, noteFormatting: parent.noteFormatting, readableNoteSpacing: parent.readableNoteSpacing
+                from: markdownHTML, noteFormatting: parent.noteFormatting,
+                readableNoteSpacing: parent.readableNoteSpacing
             )
         }
 
@@ -4464,9 +4415,8 @@ private struct RichTextTextView: UIViewRepresentable {
                 restoreSelection = false
             case let .formula(formula): upsertFormula(formula, view: view, range: range); restoreSelection = false
             case let .internalLink(link): insertInternalLink(link, view: view, range: range); restoreSelection = false
-            case let .wrongQuestionLinks(links, target):
-                return insertWrongQuestionLinks(links, at: target, in: view)
-            case let .link(target): addLink(target, view: view, range: range); restoreSelection = false
+            case .link, .wrongQuestionLinks:
+                return .failure(.invalidSelection)
             case .undo: view.undoManager?.undo(); restoreSelection = false
             case .redo: view.undoManager?.redo(); restoreSelection = false
             }
@@ -4489,21 +4439,44 @@ private struct RichTextTextView: UIViewRepresentable {
         }
 
         private func validSelection(_ range: NSRange, in view: UITextView) -> Bool {
-            range.location >= 0 && range.length >= 0 && NSMaxRange(range) <= view.textStorage.length
+            let length = view.textStorage.length
+            return range.location >= 0 && range.location <= length
+                && range.length >= 0 && range.length <= length - range.location
         }
 
-        private func addLink(_ target: String, view: UITextView, range: NSRange) {
-            guard let url = URL(string: target) else { return }
-            if range.length == 0 {
-                let insertion = NSAttributedString(
-                    string: target,
-                    attributes: [.link: url, .font: UIFont.systemFont(ofSize: RichTextMetrics.bodySize)]
-                )
-                view.textStorage.insert(insertion, at: range.location)
-                view.selectedRange = NSRange(location: range.location + insertion.length, length: 0)
-            } else {
-                view.textStorage.addAttribute(.link, value: url, range: range)
+        fileprivate func applyLinkInsertion(
+            _ command: RichTextCommandKind, to view: UITextView
+        ) -> Result<Void, NativeRichTextEditorError> {
+            guard connectedSession?.isInputLocked != true, closeInlineBlockField(in: view) else {
+                return .failure(.invalidSelection)
             }
+            switch command {
+            case let .link(url, target): return insertWebLink(url, at: target, in: view)
+            case let .wrongQuestionLinks(links, target): return insertWrongQuestionLinks(links, at: target, in: view)
+            default: return .failure(.invalidSelection)
+            }
+        }
+
+        private func insertWebLink(
+            _ url: URL, at target: NativeRichTextInsertionTarget, in view: UITextView
+        ) -> Result<Void, NativeRichTextEditorError> {
+            guard connectedSession?.matches(target) == true,
+                  target.revision == documentRevision,
+                  validSelection(target.range, in: view) else { return .failure(.invalidSelection) }
+            let range = target.range
+            let insertion: NSMutableAttributedString
+            if range.length == 0 {
+                let attributes = view.typingAttributes.filter { $0.key != .attachment && $0.key != .link }
+                insertion = NSMutableAttributedString(string: url.absoluteString, attributes: attributes)
+            } else {
+                insertion = NSMutableAttributedString(attributedString: view.textStorage.attributedSubstring(from: range))
+            }
+            insertion.addAttribute(.link, value: url, range: NSRange(location: 0, length: insertion.length))
+            guard replaceAttributed(insertion, in: range, view: view) else { return .failure(.invalidSelection) }
+            let typingAttributes = view.typingAttributes.filter { $0.key != .link && $0.key != .attachment }
+            restoreLinkInsertionCaret(in: view, at: range.location + insertion.length, typingAttributes: typingAttributes)
+            userEditRevision &+= 1
+            return .success(())
         }
 
         private func insertInternalLink(_ link: RichTextInternalLink, view: UITextView, range: NSRange) {
@@ -4546,9 +4519,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 }
                 guard replaceAttributed(text, in: NSRange(location: offset, length: 0), view: view)
                 else { return .failure(.invalidSelection) }
-                view.selectedRange = NSRange(location: insertion.caret, length: 0)
-                view.typingAttributes = attributes
-                rememberSelection(view.selectedRange)
+                restoreLinkInsertionCaret(in: view, at: insertion.caret, typingAttributes: attributes)
             case let .cell(target, cell, offset):
                 guard target.revision == documentRevision,
                       let attachment = inlineAttachment(at: target, in: view)
@@ -4559,13 +4530,22 @@ private struct RichTextTextView: UIViewRepresentable {
                 let result = upsertTable(table, view: view, target: target)
                 guard case .success = result, let updated = parent.tableEditTarget else { return result }
                 DispatchQueue.main.async { [weak self, weak view] in
-                    guard let self, let view, self.documentRevision == updated.revision else { return }
+                    guard let self = self, let view = view, self.documentRevision == updated.revision else { return }
                     self.editInlineBlock(at: updated, cell: cell, in: view, caretOffset: caret)
                 }
             }
             userEditRevision &+= 1
-            _ = publishNow(view)
             return .success(())
+        }
+
+        private func restoreLinkInsertionCaret(
+            in view: UITextView, at offset: Int, typingAttributes: [NSAttributedString.Key: Any]
+        ) {
+            view.becomeFirstResponder()
+            let caret = NSRange(location: offset, length: 0)
+            view.selectedRange = caret
+            view.typingAttributes = typingAttributes
+            rememberSelection(caret)
         }
 
         private static func wrongQuestionLinkAttributes(_ url: URL) -> [NSAttributedString.Key: Any] {
@@ -4578,13 +4558,11 @@ private struct RichTextTextView: UIViewRepresentable {
             in characterRange: NSRange,
             interaction: UITextItemInteraction
         ) -> Bool {
-            guard URL.scheme == "kaogong-review", URL.host == "record" else { return true }
             if NativeRichTextWrongQuestionURL.recordID(from: URL) != nil {
-                if !textView.isFirstResponder, interaction == .invokeDefaultAction {
-                    parent.onOpenWrongQuestionLink(URL)
-                }
+                parent.onOpenWrongQuestionLink(URL)
                 return false
             }
+            guard URL.scheme == "kaogong-review", URL.host == "record" else { return true }
             let parts = URL.pathComponents.filter { $0 != "/" }
             guard parts.count == 2,
                   let link = parent.internalLinks.first(where: { $0.collection == parts[0] && $0.recordID == parts[1] })
@@ -4620,10 +4598,6 @@ private struct RichTextTextView: UIViewRepresentable {
             guard recognizer.state == .ended, let view = recognizer.view as? UITextView,
                   connectedSession?.isInputLocked != true, view.markedTextRange == nil else { return }
             let point = recognizer.location(in: view)
-            if !view.isFirstResponder, inlineBlockEdit == nil, let url = nativeWrongQuestionURL(at: point, in: view) {
-                parent.onOpenWrongQuestionLink(url)
-                return
-            }
             let editRevision = userEditRevision
             let sessionID = parent.editorSessionID
             DispatchQueue.main.async { [weak self, weak view] in
@@ -4646,11 +4620,6 @@ private struct RichTextTextView: UIViewRepresentable {
             let point = recognizer.location(in: view)
             if parent.usesInlineBlockEditing {
                 guard let hit = NativeTableAttachment.hitTest(point, in: view) else { return }
-                if !view.isFirstResponder, inlineBlockEdit == nil,
-                   let url = hit.attachment.wrongQuestionLink(at: point, in: view, hitRange: hit.range, cell: hit.cell) {
-                    parent.onOpenWrongQuestionLink(url)
-                    return
-                }
                 editInlineBlock(
                     at: makeTableEditTarget(for: hit.attachment, range: hit.range),
                     cell: hit.cell, in: view, caretNear: point
@@ -4686,8 +4655,12 @@ private struct RichTextTextView: UIViewRepresentable {
             guard let edit = inlineBlockEdit,
                   let host = edit.field.superview,
                   let attachment = inlineAttachment(at: edit.target, in: body),
-                  let blockFrame = attachment.frame(in: body, at: edit.target.range.location),
-                  let fieldFrame = attachment.frame(for: edit.cell) else { return }
+                  let blockFrame = attachment.frame(in: body, at: edit.target.range.location) else { return }
+            guard let fieldFrame = attachment.visibleFrame(for: edit.cell) else {
+                edit.field.alpha = 0
+                return
+            }
+            edit.field.alpha = 1
             let bodyFrame = fieldFrame.offsetBy(dx: blockFrame.minX, dy: blockFrame.minY)
             let frame = body.convert(bodyFrame, to: host)
             if edit.field.frame != frame { edit.field.frame = frame }
@@ -4703,8 +4676,7 @@ private struct RichTextTextView: UIViewRepresentable {
             at target: RichTextTableEditTarget,
             cell: RichTextTable.Cell,
             in body: UITextView,
-            caretNear point: CGPoint? = nil,
-            caretOffset: Int? = nil
+            caretNear point: CGPoint? = nil
         ) {
             guard connectedSession?.isInputLocked != true,
                   let host = body.superview as? RichTextEditorHostView else { return }
@@ -4717,6 +4689,7 @@ private struct RichTextTextView: UIViewRepresentable {
                   let attachment = inlineAttachment(at: target, in: body),
                   attachment.table.contains(cell),
                   attachment.frame(for: cell) != nil else { return }
+            if point == nil { attachment.reveal(cell) }
 
             let field = RichTextInlineBlockField(frame: .zero, textContainer: nil)
             let isFlowchart = attachment.table.isFlowchart
@@ -4743,7 +4716,7 @@ private struct RichTextTextView: UIViewRepresentable {
             field.accessibilityLabel = isFlowchart
                 ? "第 \(cell.row + 1) 步\(cell.column == 0 ? "标题" : "说明")"
                 : "第 \(cell.row + 1) 行第 \(cell.column + 1) 列"
-            field.inputAccessoryView = inlineBlockToolbar(for: attachment.table, cell: cell, body: body)
+            field.inputAccessoryView = inlineBlockToolbar(for: attachment, cell: cell, body: body)
             field.switchField = { [weak self, weak body] direction in
                 guard let self, let body else { return }
                 self.switchInlineBlockField(direction: direction, in: body)
@@ -4752,6 +4725,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 field.moveVertically = { [weak self, weak body] offset in
                     guard let self, let body else { return }
                     self.moveInlineBlockRow(by: offset, in: body)
+                }
+                field.performCellAction = { [weak self, weak body, weak field] action in
+                    guard let self, let body, let field, self.inlineBlockEdit?.field === field else { return }
+                    self.applyInlineCellAction(action, in: body)
                 }
             }
 
@@ -4768,10 +4745,9 @@ private struct RichTextTextView: UIViewRepresentable {
                let range = field.textRange(from: position, to: position) {
                 field.selectedTextRange = range
             } else {
-                let location = min(max(0, caretOffset ?? field.textStorage.length), field.textStorage.length)
-                let caret = NSRange(location: location, length: 0)
-                field.selectedRange = caret
-                field.scrollRangeToVisible(caret)
+                let end = NSRange(location: field.textStorage.length, length: 0)
+                field.selectedRange = end
+                field.scrollRangeToVisible(end)
             }
             if body.isScrollEnabled { body.scrollRectToVisible(body.convert(field.frame, from: host), animated: false) }
             DispatchQueue.main.async { [weak self, weak field] in
@@ -4782,20 +4758,54 @@ private struct RichTextTextView: UIViewRepresentable {
         }
 
         private func inlineBlockToolbar(
-            for table: RichTextTable, cell: RichTextTable.Cell, body: UITextView
+            for attachment: NativeTableAttachment, cell: RichTextTable.Cell, body: UITextView
         ) -> UIToolbar {
-            let structureItems: [(RichTextTable.StructureAction, String, String)] = table.isFlowchart
-                ? [(.addRow, "增加步骤", "plus"), (.removeRow, "删除步骤", "minus"),
-                   (.moveUp, "上移步骤", "arrow.up"), (.moveDown, "下移步骤", "arrow.down")]
-                : [(.addRow, "新增行", "plus.rectangle.on.rectangle"), (.removeRow, "删除行", "minus.rectangle"),
-                   (.addColumn, "新增列", "rectangle.split.3x1"), (.removeColumn, "删除列", "rectangle.split.2x1")]
-            let actions = structureItems.map { action, title, symbol in
+            let table = attachment.table
+            func structure(_ action: RichTextTable.StructureAction, _ title: String, _ symbol: String) -> UIAction {
                 UIAction(
                     title: title, image: UIImage(systemName: symbol), attributes: table.canApply(action, at: cell) ? [] : .disabled
                 ) { [weak self, weak body] _ in
-                    guard let self, let body else { return }
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
                     self.applyInlineStructureAction(action, in: body)
                 }
+            }
+            let actions: [UIMenuElement]
+            if table.isFlowchart {
+                actions = [
+                    structure(.addRow, "增加步骤", "plus"), structure(.removeRow, "删除步骤", "minus"),
+                    structure(.moveUp, "上移步骤", "arrow.up"), structure(.moveDown, "下移步骤", "arrow.down")
+                ]
+            } else {
+                let cellActions = RichTextCellAction.allCases.map { action in
+                    UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self, weak body] _ in
+                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                        self.applyInlineCellAction(action, in: body)
+                    }
+                }
+                let width = attachment.frame(for: cell)?.width ?? 0
+                let columnWidthActions = RichTextTableColumnWidthAction.allCases.map { action in
+                    let enabled = action.canApply(displayedWidth: width, manualWidth: table.manualWidth(for: cell.column))
+                    return UIAction(
+                        title: action.title, image: UIImage(systemName: action.symbol), attributes: enabled ? [] : .disabled
+                    ) { [weak self, weak body] _ in
+                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                        self.changeInlineColumnWidth(action, in: body)
+                    }
+                }
+                actions = [
+                    UIMenu(title: "新增行", image: UIImage(systemName: "plus.rectangle.on.rectangle"), children: [
+                        structure(.addRowAbove, "在上方插入", "arrow.up"),
+                        structure(.addRow, "在下方插入", "arrow.down")
+                    ]),
+                    structure(.removeRow, "删除行", "minus.rectangle"),
+                    UIMenu(title: "新增列", image: UIImage(systemName: "rectangle.split.3x1"), children: [
+                        structure(.addColumnLeft, "在左侧插入", "arrow.left"),
+                        structure(.addColumn, "在右侧插入", "arrow.right")
+                    ]),
+                    structure(.removeColumn, "删除列", "rectangle.split.2x1"),
+                    UIMenu(title: "列宽", image: UIImage(systemName: "arrow.left.and.right"), children: columnWidthActions),
+                    UIMenu(title: "单元格", image: UIImage(systemName: "rectangle"), children: cellActions)
+                ]
             }
             let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: body.bounds.width, height: 44))
             bar.autoresizingMask = [.flexibleWidth]
@@ -4817,7 +4827,8 @@ private struct RichTextTextView: UIViewRepresentable {
                     let link = UIAction(title: "错题链接", image: UIImage(systemName: "link")) { [weak self, weak body] _ in
                         guard let self, let body, let edit = self.inlineBlockEdit,
                               edit.cell == cell, self.commitInlineBlockField(in: body),
-                              let attachment = self.inlineAttachment(at: edit.target, in: body) else { return }
+                              let attachment = self.inlineAttachment(at: edit.target, in: body),
+                              self.validSelection(edit.field.selectedRange, in: edit.field) else { return }
                         let target = self.makeTableEditTarget(for: attachment, range: edit.target.range)
                         self.parent.onRequestWrongQuestionLinks?(.cell(target, cell, NSMaxRange(edit.field.selectedRange)))
                     }
@@ -4898,6 +4909,69 @@ private struct RichTextTextView: UIViewRepresentable {
             }
             userEditRevision &+= 1
             editInlineBlock(at: edit.target, cell: destination, in: body)
+        }
+
+        private func changeInlineColumnWidth(_ action: RichTextTableColumnWidthAction, in body: UITextView) {
+            guard connectedSession?.isInputLocked != true,
+                  let edit = inlineBlockEdit, commitInlineBlockField(in: body),
+                  let attachment = inlineAttachment(at: edit.target, in: body),
+                  let width = attachment.frame(for: edit.cell)?.width,
+                  action.canApply(displayedWidth: width, manualWidth: attachment.table.manualWidth(for: edit.cell.column)) else { return }
+            let selection = edit.field.selectedRange
+            let caret = validSelection(selection, in: edit.field) ? NSMaxRange(selection) : nil
+            var table = attachment.table
+            table.setManualWidth(action.width(from: width), for: edit.cell.column)
+            removeInlineBlockField()
+            switch upsertTable(table, view: body, target: edit.target) {
+            case .success: userEditRevision &+= 1
+            case .failure(let error): parent.onInlineBlockError(error.localizedDescription)
+            }
+            editInlineBlock(at: edit.target, cell: edit.cell, in: body, caretOffset: caret)
+        }
+
+        private func applyInlineCellAction(_ action: RichTextCellAction, in body: UITextView) {
+            guard connectedSession?.isInputLocked != true, let edit = inlineBlockEdit else { return }
+            if action == .select {
+                if edit.field.markedTextRange != nil { edit.field.unmarkText() }
+                guard edit.field.markedTextRange == nil else { return }
+                edit.field.becomeFirstResponder()
+                edit.field.selectAll(nil)
+                return
+            }
+            let pasted = action == .paste ? RichTextCellClipboard.read() : nil
+            if action == .paste && pasted == nil { return }
+            guard commitInlineBlockField(in: body),
+                  let attachment = inlineAttachment(at: edit.target, in: body),
+                  let contents = attachment.table.contents(at: edit.cell) else { return }
+            if action == .copy {
+                RichTextCellClipboard.write(contents)
+                return
+            }
+            if action == .cut && contents.text.isEmpty { return }
+            var updated = attachment.table
+            guard updated.replaceContents(at: edit.cell, with: pasted ?? .init(text: "")) else {
+                parent.onInlineBlockError("剪贴板文字过长，无法粘贴到单元格。")
+                return
+            }
+            if case .failure(let error) = upsertTable(updated, view: body, target: edit.target) {
+                parent.onInlineBlockError(error.localizedDescription)
+                return
+            }
+            if action == .cut { RichTextCellClipboard.write(contents) }
+            refreshInlineCell(in: body)
+            userEditRevision &+= 1
+        }
+
+        private func refreshInlineCell(in body: UITextView) {
+            guard let edit = inlineBlockEdit,
+                  let attachment = inlineAttachment(at: edit.target, in: body) else { return }
+            guard attachment.table.contains(edit.cell) else {
+                removeInlineBlockField()
+                return
+            }
+            edit.field.attributedText = attachment.content(for: edit.cell)
+            edit.field.selectedRange = NSRange(location: edit.field.textStorage.length, length: 0)
+            positionInlineBlockField(in: body)
         }
 
         @discardableResult
@@ -5127,12 +5201,6 @@ private struct RichTextTextView: UIViewRepresentable {
             let paragraphRange = (view.text as NSString).paragraphRange(for: range)
             let font = UIFont.systemFont(ofSize: level.size, weight: level.weight)
             applyAttribute(.font, value: font, view: view, range: paragraphRange)
-            if parent.readableNoteSpacing {
-                if level == .body, paragraphRange.length > 0 {
-                    view.textStorage.removeAttribute(NativeRichTextPastePolicy.semanticHeadingParagraph, range: paragraphRange)
-                }
-                RichTextTextView.applyReadableNoteSpacing(to: view.textStorage, around: paragraphRange)
-            }
         }
 
         private func toggleQuote(view: UITextView, range: NSRange) {
@@ -5318,11 +5386,13 @@ private struct RichTextTextView: UIViewRepresentable {
                 }
             }
             let availableWidth = availableTableWidth(in: view)
+            let offset = target.attachmentInstanceID == nil ? 0 : inlineAttachment(at: target, in: view)?.horizontalOffset ?? 0
             let attachment = NativeTableAttachment(
                 table: table,
                 instanceID: target.attachmentInstanceID ?? UUID(),
                 displayWidth: availableWidth,
-                appearance: parent.tableAppearance
+                appearance: parent.tableAppearance,
+                horizontalOffset: offset
             )
             let replacement = NSMutableAttributedString(attributedString: NSAttributedString(attachment: attachment))
             if let attachmentID = target.attachmentInstanceID {
@@ -6272,6 +6342,10 @@ private struct RichTextTextView: UIViewRepresentable {
         while cursor < limit {
             let paragraphRange = nsText.paragraphRange(for: NSRange(location: cursor, length: 0))
             guard paragraphRange.length > 0, paragraphRange.location < value.length else { break }
+            let style = ((value.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.headIndent = 12
+            style.firstLineHeadIndent = 12
+            value.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
             value.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
             cursor = NSMaxRange(paragraphRange)
         }
@@ -6531,7 +6605,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 body = "<p><br></p>"
             } else {
                 let fragment = value.attributedSubstring(from: contentRange)
-                let inner = noteInlineHTML(from: fragment, preservesPlaceholder: block == .divider)
+                let inner = noteInlineHTML(from: fragment)
                 if inner.isEmpty {
                     body = "<p><br></p>"
                 } else if let headingLevel {
@@ -6589,7 +6663,7 @@ private struct RichTextTextView: UIViewRepresentable {
         return isUniformHeading ? level : nil
     }
 
-    private static func noteInlineHTML(from fragment: NSAttributedString, preservesPlaceholder: Bool = false) -> String {
+    private static func noteInlineHTML(from fragment: NSAttributedString) -> String {
         guard fragment.length > 0 else { return "" }
         var output = ""
         let source = fragment.string as NSString
@@ -6599,9 +6673,7 @@ private struct RichTextTextView: UIViewRepresentable {
         func appendPendingRun() {
             guard let range = pendingRange, let style = pendingStyle,
                   range.location >= 0, NSMaxRange(range) <= source.length else { return }
-            let original = source.substring(with: range)
-            let text = preservesPlaceholder ? original : original.replacingOccurrences(of: NativeRichTextNoteFormatting.placeholder, with: "")
-            guard !text.isEmpty else { return }
+            let text = source.substring(with: range)
             let preservesLeadingSpace = range.location == 0
                 || (range.location > 0 && source.character(at: range.location - 1) == 32)
             let preservesTrailingSpace = NSMaxRange(range) == source.length
@@ -6839,21 +6911,29 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     private let originalMarker: String?
     private(set) var displayWidth: CGFloat
     private var fieldFrames: [[CGRect]] = []
+    fileprivate private(set) var fullTableImage: UIImage?
+    fileprivate weak var scrollingView: NativeTableScrollView?
+    fileprivate var horizontalOffset: CGFloat
+
+    var supportsHorizontalScrolling: Bool { appearance == .libraryContent && !table.isFlowchart }
 
     init(
         table: RichTextTable,
         marker: String? = nil,
         instanceID: UUID = UUID(),
         displayWidth: CGFloat = defaultDisplayWidth,
-        appearance: NativeRichTextTableAppearance = .system
+        appearance: NativeRichTextTableAppearance = .system,
+        horizontalOffset: CGFloat = 0
     ) {
         var normalizedTable = table
         normalizedTable.normalizeBoldRanges()
+        normalizedTable.normalizeCellLinks()
         self.table = normalizedTable
         self.instanceID = instanceID
         self.appearance = appearance
         originalMarker = normalizedTable == table ? marker : nil
-        self.displayWidth = max(80, displayWidth)
+        self.displayWidth = max(1, displayWidth)
+        self.horizontalOffset = horizontalOffset
         super.init(data: nil, ofType: "com.kaogong.native-table")
         redraw()
     }
@@ -6861,21 +6941,33 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     required init?(coder: NSCoder) { nil }
 
     func copy(with zone: NSZone? = nil) -> Any {
-        NativeTableAttachment(table: table, marker: originalMarker, instanceID: instanceID, displayWidth: displayWidth, appearance: appearance)
+        NativeTableAttachment(table: table, marker: originalMarker, instanceID: instanceID, displayWidth: displayWidth,
+                              appearance: appearance, horizontalOffset: horizontalOffset)
     }
 
     func replacingAppearance(
         _ appearance: NativeRichTextTableAppearance, displayWidth: CGFloat
     ) -> NativeTableAttachment {
-        NativeTableAttachment(table: table, marker: originalMarker, instanceID: instanceID, displayWidth: displayWidth, appearance: appearance)
+        NativeTableAttachment(table: table, marker: originalMarker, instanceID: instanceID, displayWidth: displayWidth,
+                              appearance: appearance, horizontalOffset: horizontalOffset)
     }
 
+    override func viewProvider(
+        for parentView: UIView?, location: any NSTextLocation, textContainer: NSTextContainer?
+    ) -> NSTextAttachmentViewProvider? {
+        guard supportsHorizontalScrolling, Thread.isMainThread else { return nil }
+        return NativeTableViewProvider(textAttachment: self, parentView: parentView,
+                                       textLayoutManager: textContainer?.textLayoutManager, location: location)
+    }
+
+    @MainActor
     @discardableResult
     func updateDisplayWidth(_ width: CGFloat) -> Bool {
-        let updatedWidth = max(80, floor(width))
+        let updatedWidth = max(1, floor(width))
         guard updatedWidth.isFinite, abs(updatedWidth - displayWidth) > 0.5 else { return false }
         displayWidth = updatedWidth
         redraw()
+        scrollingView?.updateTable()
         return true
     }
 
@@ -6900,6 +6992,9 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
 
     @MainActor
     func frame(in view: UITextView, at offset: Int) -> CGRect? {
+        if let scrollingView, scrollingView.isDescendant(of: view), !scrollingView.bounds.isEmpty {
+            return scrollingView.convert(scrollingView.bounds, to: view)
+        }
         guard let start = view.position(from: view.beginningOfDocument, offset: offset),
               let end = view.position(from: start, offset: 1),
               let range = view.textRange(from: start, to: end) else { return nil }
@@ -6916,7 +7011,26 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         return fieldFrames[cell.row][cell.column]
     }
 
+    func visibleFrame(for cell: RichTextTable.Cell) -> CGRect? {
+        guard let frame = frame(for: cell) else { return nil }
+        let visible = frame.offsetBy(dx: -horizontalOffset, dy: 0)
+            .intersection(CGRect(origin: .zero, size: bounds.size))
+        return visible.isEmpty ? nil : visible
+    }
+
+    @MainActor
+    func reveal(_ cell: RichTextTable.Cell) {
+        guard supportsHorizontalScrolling, let field = frame(for: cell), let fullTableImage else { return }
+        let viewportWidth = bounds.width
+        if field.minX < horizontalOffset || field.maxX > horizontalOffset + viewportWidth {
+            horizontalOffset = max(0, min(field.minX, fullTableImage.size.width - viewportWidth))
+            scrollingView?.setContentOffset(CGPoint(x: horizontalOffset, y: 0), animated: false)
+        }
+    }
+
     func cell(at point: CGPoint) -> RichTextTable.Cell? {
+        guard CGRect(origin: .zero, size: bounds.size).contains(point) else { return nil }
+        let point = CGPoint(x: point.x + horizontalOffset, y: point.y)
         for (row, fields) in fieldFrames.enumerated() {
             if let column = fields.firstIndex(where: { $0.contains(point) }) {
                 return RichTextTable.Cell(row: row, column: column)
@@ -6941,10 +7055,10 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         let inset = appearance.tableCellVerticalInset
         let bottomInset = appearance.usesHorizontalTableRules ? inset : 3
         let contentFrame = CGRect(
-            x: attachmentFrame.minX + field.minX + 7, y: attachmentFrame.minY + field.minY + inset,
+            x: attachmentFrame.minX + field.minX - horizontalOffset + 7, y: attachmentFrame.minY + field.minY + inset,
             width: max(1, field.width - 14), height: max(20, field.height - inset - bottomInset)
         )
-        guard contentFrame.contains(point) else { return nil }
+        guard attachmentFrame.contains(point), contentFrame.contains(point) else { return nil }
         let storage = NSTextStorage(attributedString: content(for: cell))
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: contentFrame.size)
@@ -6962,6 +7076,7 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
 
     private func redraw() {
         let height: CGFloat
+        var viewportWidth = displayWidth
         if table.isFlowchart, table.columnCount == 2, table.cells.allSatisfy({ $0.count == 2 }) {
             let (flowHeight, frames, flowImage) = Self.renderFlowchart(table, width: displayWidth)
             height = flowHeight
@@ -6981,9 +7096,23 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
                 y += rowHeight
                 return fields
             }
-            image = Self.render(table, layout: layout, width: displayWidth, appearance: appearance)
+            let contentWidth = supportsHorizontalScrolling ? layout.columnWidths.reduce(0, +) : displayWidth
+            viewportWidth = min(displayWidth, contentWidth)
+            let rendered = Self.render(table, layout: layout, width: contentWidth, appearance: appearance)
+            if supportsHorizontalScrolling {
+                fullTableImage = rendered
+                horizontalOffset = min(horizontalOffset, max(0, contentWidth - viewportWidth))
+            }
+            if contentWidth > viewportWidth, let fullImage = rendered.cgImage,
+               let clipped = fullImage.cropping(to: CGRect(
+                   x: 0, y: 0, width: ceil(viewportWidth * rendered.scale), height: CGFloat(fullImage.height)
+               )) {
+                image = UIImage(cgImage: clipped, scale: rendered.scale, orientation: .up)
+            } else {
+                image = rendered
+            }
         }
-        bounds = CGRect(x: 0, y: -4, width: displayWidth, height: max(1, height))
+        bounds = CGRect(x: 0, y: -4, width: viewportWidth, height: max(1, height))
     }
 
     private static func renderFlowchart(
@@ -7048,6 +7177,7 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         if let originalMarker { return originalMarker }
         var normalizedTable = table
         normalizedTable.normalizeBoldRanges()
+        normalizedTable.normalizeCellLinks()
         guard let data = try? JSONEncoder().encode(normalizedTable) else { return nil }
         return "[[NATIVE_TABLE:\(data.base64EncodedString())]]"
     }
@@ -7057,12 +7187,55 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         let rowHeights: [CGFloat]
     }
 
+    fileprivate static func documentColumnWidths(_ table: RichTextTable, width: CGFloat) -> [CGFloat] {
+        let measured = (0..<max(1, table.columnCount)).map { column in
+            table.cells.indices.map { row -> CGFloat in
+                guard table.cells[row].indices.contains(column),
+                      !table.cells[row][column].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
+                return ceil(cellAttributedString(table, row: row, column: column, appearance: .libraryContent).size().width) + 14
+            }
+        }
+        return RichTextTableColumnSizing.widths(measuredColumns: measured, availableWidth: width, manualWidths: table.manualColumnWidths)
+    }
+
     private static func layout(
         _ table: RichTextTable,
         width: CGFloat,
         appearance: NativeRichTextTableAppearance
     ) -> TableLayout {
         let columns = max(1, table.columnCount)
+        let columnWidths: [CGFloat]
+        if appearance == .libraryContent, !table.isFlowchart {
+            columnWidths = documentColumnWidths(table, width: width)
+        } else {
+            columnWidths = standardColumnWidths(table, count: columns, width: width, appearance: appearance)
+        }
+        let rowHeights = table.cells.enumerated().map { rowIndex, row in
+            row.enumerated().map { column, _ in
+                let columnWidth = columnWidths[min(column, columnWidths.count - 1)]
+                let attributed = cellAttributedString(table, row: rowIndex, column: column, appearance: appearance)
+                let rect = attributed.boundingRect(
+                    with: CGSize(width: max(1, columnWidth - 14), height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                )
+                let contentHeight = CGFloat(ceil(rect.height))
+                if appearance.usesHorizontalTableRules {
+                    let minimumRowHeight: CGFloat = appearance == .wordDetail ? 36 : 34
+                    return max(minimumRowHeight, contentHeight + 2 * appearance.tableCellVerticalInset)
+                }
+                return max(20, contentHeight)
+            }.max() ?? CGFloat(20)
+        }
+        return TableLayout(columnWidths: columnWidths, rowHeights: rowHeights)
+    }
+
+    private static func standardColumnWidths(
+        _ table: RichTextTable,
+        count columns: Int,
+        width: CGFloat,
+        appearance: NativeRichTextTableAppearance
+    ) -> [CGFloat] {
         let desiredColumnWidths = (0..<columns).map { column in
             let natural = table.cells.indices.compactMap { rowIndex -> CGFloat? in
                 guard table.cells[rowIndex].indices.contains(column) else { return nil }
@@ -7089,24 +7262,7 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
                 }
             }
         }
-        let rowHeights = table.cells.enumerated().map { rowIndex, row in
-            row.enumerated().map { column, _ in
-                let columnWidth = columnWidths[min(column, columnWidths.count - 1)]
-                let attributed = cellAttributedString(table, row: rowIndex, column: column, appearance: appearance)
-                let rect = attributed.boundingRect(
-                    with: CGSize(width: max(1, columnWidth - 14), height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    context: nil
-                )
-                let contentHeight = CGFloat(ceil(rect.height))
-                if appearance.usesHorizontalTableRules {
-                    let minimumRowHeight: CGFloat = appearance == .wordDetail ? 36 : 34
-                    return max(minimumRowHeight, contentHeight + 2 * appearance.tableCellVerticalInset)
-                }
-                return max(20, contentHeight)
-            }.max() ?? CGFloat(20)
-        }
-        return TableLayout(columnWidths: columnWidths, rowHeights: rowHeights)
+        return columnWidths
     }
 
     private static func render(
@@ -7116,7 +7272,9 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         appearance: NativeRichTextTableAppearance
     ) -> UIImage {
         let height = layout.rowHeights.reduce(0, +)
-        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(format.scale, 4096 / max(width, height))
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: max(1, height)), format: format).image { context in
             let libraryStyle = appearance.usesHorizontalTableRules
             let ink = libraryStyle
                 ? UIColor(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0, alpha: 1)
@@ -7200,13 +7358,80 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
             value.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize, weight: .bold), range: NSRange(location: range.location, length: range.length))
         }
         for link in table.cellLinks ?? [] where link.row == row && link.column == column {
-            guard let url = NativeRichTextWrongQuestionURL.make(for: link.recordID) else { continue }
+            guard let url = NativeRichTextWrongQuestionURL.make(for: link.recordID),
+                  link.location >= 0, link.length > 0,
+                  link.location <= value.length, link.length <= value.length - link.location else { continue }
             value.addAttributes(
                 [.link: url, .foregroundColor: UIColor.systemBlue, .underlineStyle: NSUnderlineStyle.single.rawValue],
                 range: NSRange(location: link.location, length: link.length)
             )
         }
         return value
+    }
+}
+
+private final class NativeTableViewProvider: NSTextAttachmentViewProvider {
+    override func loadView() {
+        guard let attachment = textAttachment as? NativeTableAttachment, Thread.isMainThread else { return }
+        MainActor.assumeIsolated {
+            let scrollView = NativeTableScrollView(attachment: attachment)
+            attachment.scrollingView = scrollView
+            view = scrollView
+        }
+    }
+}
+
+@MainActor
+private final class NativeTableScrollView: UIScrollView, UIScrollViewDelegate {
+    private let imageView = UIImageView()
+    private weak var attachment: NativeTableAttachment?
+
+    init(attachment: NativeTableAttachment) {
+        self.attachment = attachment
+        super.init(frame: CGRect(origin: .zero, size: attachment.bounds.size))
+        contentInsetAdjustmentBehavior = .never
+        showsVerticalScrollIndicator = false
+        isDirectionalLockEnabled = true
+        bounces = false
+        delaysContentTouches = false
+        addSubview(imageView)
+        updateTable()
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func updateTable() {
+        guard let attachment, let image = attachment.fullTableImage else { return }
+        let offset = attachment.horizontalOffset
+        imageView.image = image
+        imageView.frame = CGRect(origin: .zero, size: image.size)
+        contentSize = image.size
+        isScrollEnabled = image.size.width > attachment.bounds.width + 0.5
+        setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer {
+            let velocity = panGestureRecognizer.velocity(in: self)
+            guard abs(velocity.x) >= abs(velocity.y) else { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let attachment, attachment.scrollingView === self else { return }
+        let offset = max(0, min(contentOffset.x, contentSize.width - attachment.bounds.width))
+        guard offset != attachment.horizontalOffset else { return }
+        attachment.horizontalOffset = offset
+        var ancestor = superview
+        while let current = ancestor {
+            if let editor = current as? RichTextPasteTextView {
+                editor.onNativeTableScroll?(editor)
+                break
+            }
+            ancestor = current.superview
+        }
     }
 }
 
@@ -7433,6 +7658,10 @@ private struct RichTextTableEditor: View {
     @State private var errorMessage: String?
     @State private var linkCell: RichTextTable.Cell?
     @State private var showsLinkPicker = false
+    @State private var pendingLinks: [RichTextWrongQuestionLink]?
+    @State private var lastCell: RichTextTable.Cell?
+    @State private var selectedWholeCell: RichTextTable.Cell?
+    @State private var tableViewportWidth = NativeTableAttachment.defaultDisplayWidth
     @FocusState private var focusedCell: Int?
     let appearance: NativeRichTextTableAppearance
     let onSave: (RichTextTable, @escaping (Result<Void, NativeRichTextEditorError>) -> Void) -> Void
@@ -7455,20 +7684,17 @@ private struct RichTextTableEditor: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        tableButton("新增行", "plus.rectangle.on.rectangle") { addRow() }
-                        tableButton("删除行", "minus.rectangle") { removeRow() }
-                        tableButton("新增列", "rectangle.split.3x1") { addColumn() }
-                        tableButton("删除列", "rectangle.split.2x1") { removeColumn() }
+                        tableOperations
                         if !table.isFlowchart {
                             Button("错题链接", systemImage: "link") {
-                                guard let focusedCell else { return }
-                                linkCell = RichTextTable.Cell(row: focusedCell / 8, column: focusedCell % 8)
+                                guard let currentCell else { return }
+                                linkCell = currentCell
                                 self.focusedCell = nil
                                 showsLinkPicker = true
                             }
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 44, minHeight: 44)
-                            .disabled(focusedCell == nil || isSaving)
+                            .disabled(currentCell == nil || isSaving)
                         }
                     }
                     if let errorMessage {
@@ -7499,26 +7725,150 @@ private struct RichTextTableEditor: View {
                 }
             }
         }
-        .sheet(isPresented: $showsLinkPicker) {
+        .onChange(of: focusedCell) { _, focused in
+            if let focused {
+                lastCell = RichTextTable.Cell(row: focused / RichTextTable.maximumColumns,
+                                             column: focused % RichTextTable.maximumColumns)
+                selectedWholeCell = nil
+            }
+        }
+        .sheet(isPresented: $showsLinkPicker, onDismiss: insertPickedCellLinks) {
             RichTextWrongQuestionLinkPicker { links in
-                guard let linkCell, table.contains(linkCell) else { return }
-                let end = table.cells[linkCell.row][linkCell.column].utf16.count
-                if table.insertWrongQuestionLinks(links, at: linkCell, offset: end) == nil {
-                    errorMessage = "单元格内容过长，未插入链接。"
-                } else { errorMessage = nil }
+                pendingLinks = links
                 showsLinkPicker = false
             }
             .presentationDetents([.medium, .large])
         }
     }
 
+    private func insertPickedCellLinks() {
+        defer { pendingLinks = nil; linkCell = nil }
+        guard let pendingLinks, let linkCell, table.contains(linkCell) else { return }
+        let end = table.cells[linkCell.row][linkCell.column].utf16.count
+        errorMessage = table.insertWrongQuestionLinks(pendingLinks, at: linkCell, offset: end) == nil
+            ? "单元格内容过长，未插入链接。" : nil
+    }
+
+    private var currentCell: RichTextTable.Cell? {
+        if let focusedCell {
+            return RichTextTable.Cell(row: focusedCell / RichTextTable.maximumColumns,
+                                      column: focusedCell % RichTextTable.maximumColumns)
+        }
+        return lastCell
+    }
+
+    private var tableOperations: some View {
+        Menu {
+            if table.isFlowchart {
+                structureButton("增加步骤", "plus", .addRow)
+                structureButton("删除步骤", "minus", .removeRow)
+                structureButton("上移步骤", "arrow.up", .moveUp)
+                structureButton("下移步骤", "arrow.down", .moveDown)
+            } else {
+                Menu("新增行", systemImage: "plus.rectangle.on.rectangle") {
+                    structureButton("在上方插入", "arrow.up", .addRowAbove)
+                    structureButton("在下方插入", "arrow.down", .addRow)
+                }
+                structureButton("删除行", "minus.rectangle", .removeRow)
+                Menu("新增列", systemImage: "rectangle.split.3x1") {
+                    structureButton("在左侧插入", "arrow.left", .addColumnLeft)
+                    structureButton("在右侧插入", "arrow.right", .addColumn)
+                }
+                structureButton("删除列", "rectangle.split.2x1", .removeColumn)
+                if appearance == .libraryContent {
+                    Menu("列宽", systemImage: "arrow.left.and.right") {
+                        ForEach(RichTextTableColumnWidthAction.allCases, id: \.title) { action in
+                            Button(action.title, systemImage: action.symbol) { applyColumnWidthAction(action) }
+                                .disabled(!canApplyColumnWidthAction(action))
+                        }
+                    }
+                    .disabled(currentCell == nil)
+                }
+                Menu("单元格", systemImage: "rectangle") {
+                    ForEach(RichTextCellAction.allCases, id: \.title) { action in
+                        Button(action.title, systemImage: action.symbol) { applyCellAction(action) }
+                            .disabled(currentCell == nil)
+                    }
+                }
+            }
+        } label: {
+            Label(table.isFlowchart ? "流程图操作" : "表格操作", systemImage: "tablecells")
+                .font(AppTheme.auxiliaryFont)
+                .frame(minHeight: 44)
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(NativeSecondaryButtonStyle())
+        .disabled(isSaving)
+    }
+
+    private func structureButton(_ title: String, _ image: String, _ action: RichTextTable.StructureAction) -> some View {
+        Button(title, systemImage: image) {
+            guard let currentCell, let target = table.apply(action, at: currentCell) else { return }
+            selectedWholeCell = nil
+            lastCell = target
+            focusedCell = cellIndex(for: target)
+        }
+        .disabled(!canApplyStructureAction(action))
+    }
+
+    private func canApplyStructureAction(_ action: RichTextTable.StructureAction) -> Bool {
+        guard let currentCell else { return false }
+        if (action == .addRow || action == .addRowAbove) && table.rowCount >= 12 { return false }
+        return table.canApply(action, at: currentCell)
+    }
+
+    private var currentColumnWidth: CGFloat? {
+        guard let currentCell, table.contains(currentCell) else { return nil }
+        return NativeTableAttachment.documentColumnWidths(table, width: tableViewportWidth)[currentCell.column]
+    }
+
+    private func canApplyColumnWidthAction(_ action: RichTextTableColumnWidthAction) -> Bool {
+        guard let currentCell, let currentColumnWidth else { return false }
+        return action.canApply(displayedWidth: currentColumnWidth, manualWidth: table.manualWidth(for: currentCell.column))
+    }
+
+    private func applyColumnWidthAction(_ action: RichTextTableColumnWidthAction) {
+        guard let currentCell, let currentColumnWidth,
+              action.canApply(displayedWidth: currentColumnWidth, manualWidth: table.manualWidth(for: currentCell.column)) else { return }
+        table.setManualWidth(action.width(from: currentColumnWidth), for: currentCell.column)
+    }
+
+    private func applyCellAction(_ action: RichTextCellAction) {
+        guard let currentCell, let contents = table.contents(at: currentCell) else { return }
+        switch action {
+        case .select:
+            focusedCell = nil
+            selectedWholeCell = currentCell
+        case .copy:
+            RichTextCellClipboard.write(contents)
+        case .cut:
+            guard !contents.text.isEmpty, table.replaceContents(at: currentCell, with: .init(text: "")) else { return }
+            RichTextCellClipboard.write(contents)
+            errorMessage = nil
+        case .paste:
+            guard let pasted = RichTextCellClipboard.read() else { return }
+            errorMessage = table.replaceContents(at: currentCell, with: pasted)
+                ? nil : "剪贴板文字过长，无法粘贴到单元格。"
+        }
+    }
+
+    private func cellIndex(for cell: RichTextTable.Cell) -> Int {
+        cell.row * RichTextTable.maximumColumns + cell.column
+    }
+
+    private func wholeCellHighlight(row: Int, column: Int) -> Color {
+        let cell = RichTextTable.Cell(row: row, column: column)
+        return selectedWholeCell == cell ? AppTheme.accent.opacity(0.13) : .clear
+    }
+
     private var tableFields: some View {
         Group {
             if appearance == .libraryContent {
                 GeometryReader { proxy in
-                    let availableWidth = max(0, proxy.size.width - 32)
-                    let columnWidth = max(108, availableWidth / CGFloat(max(1, table.columnCount)))
-                    documentTableFields(columnWidth: columnWidth)
+                    let availableWidth = max(1, proxy.size.width - 32)
+                    let columnWidths = NativeTableAttachment.documentColumnWidths(table, width: availableWidth)
+                    documentTableFields(columnWidths: columnWidths)
+                        .onChange(of: availableWidth, initial: true) { _, width in tableViewportWidth = width }
                 }
                 .background(Color.white)
             } else {
@@ -7531,7 +7881,8 @@ private struct RichTextTableEditor: View {
                                         .font(AppTheme.inputFont)
                                         .textFieldStyle(NativeTextFieldStyle())
                                         .frame(width: 130)
-                                        .focused($focusedCell, equals: row * 8 + column)
+                                        .background(wholeCellHighlight(row: row, column: column))
+                                        .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
                                         .disabled(isSaving)
                                 }
                             }
@@ -7543,7 +7894,7 @@ private struct RichTextTableEditor: View {
         }
     }
 
-    private func documentTableFields(columnWidth: CGFloat) -> some View {
+    private func documentTableFields(columnWidths: [CGFloat]) -> some View {
         ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(table.cells.indices, id: \.self) { row in
@@ -7555,9 +7906,10 @@ private struct RichTextTableEditor: View {
                                 .lineLimit(1...)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 7)
-                                .frame(width: columnWidth, alignment: .leading)
+                                .frame(width: columnWidths[min(column, columnWidths.count - 1)], alignment: .leading)
                                 .frame(minHeight: 34, alignment: .topLeading)
-                                .focused($focusedCell, equals: row * 8 + column)
+                                .background(wholeCellHighlight(row: row, column: column))
+                                .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
                                 .disabled(isSaving)
                         }
                     }
@@ -7573,7 +7925,7 @@ private struct RichTextTableEditor: View {
                         .frame(height: 1)
                 }
             }
-            .frame(width: columnWidth * CGFloat(max(1, table.columnCount)), alignment: .leading)
+            .frame(width: columnWidths.reduce(0, +), alignment: .leading)
             .padding(16)
         }
     }
@@ -7583,8 +7935,7 @@ private struct RichTextTableEditor: View {
             guard table.cells.indices.contains(row), table.cells[row].indices.contains(column) else { return "" }
             return table.cells[row][column]
         } set: { value in
-            guard table.cells.indices.contains(row), table.cells[row].indices.contains(column) else { return }
-            table.cells[row][column] = value
+            table.replaceText(at: .init(row: row, column: column), with: value)
         }
     }
 
@@ -7605,32 +7956,6 @@ private struct RichTextTableEditor: View {
                 }
             }
         }
-    }
-
-    private func addRow() {
-        guard table.rowCount < 12 else { return }
-        table.cells.append(Array(repeating: "", count: max(1, table.columnCount)))
-    }
-
-    private func removeRow() {
-        guard table.rowCount > 1 else { return }
-        table.cells.removeLast()
-    }
-
-    private func addColumn() {
-        guard table.columnCount < 8 else { return }
-        for row in table.cells.indices { table.cells[row].append("") }
-    }
-
-    private func removeColumn() {
-        guard table.columnCount > 1 else { return }
-        for row in table.cells.indices { table.cells[row].removeLast() }
-    }
-
-    private func tableButton(_ title: String, _ image: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: image).font(AppTheme.auxiliaryFont).frame(maxWidth: .infinity) }
-            .buttonStyle(NativeSecondaryButtonStyle())
-            .disabled(isSaving)
     }
 }
 

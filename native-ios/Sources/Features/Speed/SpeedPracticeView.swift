@@ -7,6 +7,7 @@ struct SpeedPracticeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var keySound = SpeedKeySound()
     @Query(filter: #Predicate<StoredRecord> { $0.collection == "keyvalue" }) private var records: [StoredRecord]
+    @AppStorage("native.speed.excludedExpressions") private var excludedExpressionData = Data()
     @State private var screen: SpeedScreen = .home
     @State private var settings = SpeedSettings()
     @State private var estimateRows: [SpeedEstimateRow] = []
@@ -39,6 +40,10 @@ struct SpeedPracticeView: View {
     @StateObject private var doodleController = PencilDrawingController()
     @State private var settingsSaveTask: Task<Void, Never>?
     @State private var questionGenerationFailure: String?
+
+    private var excludedExpressions: Set<String> {
+        Set((try? JSONDecoder().decode([String].self, from: excludedExpressionData)) ?? [])
+    }
 
     private var practiceTitle: String {
         settings.useCustomPractice == true || activeTypes.count > 1
@@ -207,6 +212,14 @@ struct SpeedPracticeView: View {
 
     var body: some View {
         presentedContent
+        .alert("题目不足", isPresented: Binding(
+            get: { questionGenerationFailure != nil },
+            set: { if !$0 { questionGenerationFailure = nil } }
+        )) {
+            Button("好", role: .cancel) { questionGenerationFailure = nil }
+        } message: {
+            Text(questionGenerationFailure ?? "")
+        }
         .navigationTitle(screenTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(screen != .home)
@@ -303,14 +316,6 @@ struct SpeedPracticeView: View {
                 .buttonStyle(.plain)
                 .disabled(!canStart)
                 .accessibilityIdentifier("speed-start")
-                .alert("题目不足", isPresented: Binding(
-                    get: { questionGenerationFailure != nil },
-                    set: { if !$0 { questionGenerationFailure = nil } }
-                )) {
-                    Button("好", role: .cancel) { questionGenerationFailure = nil }
-                } message: {
-                    Text(questionGenerationFailure ?? "当前设置无法生成所选数量的不同题目，请调整题量或练习设置。")
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -754,7 +759,9 @@ struct SpeedPracticeView: View {
             onRestart: start,
             onRetry: retryWrong,
             onReturn: { screen = .home },
-            growthOnly: isSingleGrowthPractice && isGrowthOnly(questions)
+            growthOnly: isSingleGrowthPractice && isGrowthOnly(questions),
+            excludedExpressions: excludedExpressions,
+            onUpdateExclusions: updateExclusions
         )
         .task { saveResultIfNeeded() }
     }
@@ -1076,6 +1083,7 @@ struct SpeedPracticeView: View {
     private func start() {
         guard canStart else { return }
         exitMeasurements = ""
+        let exclusions = excludedExpressions
         let generated = SpeedQuestionEngine.questions(
             types: activeTypes,
             count: settings.questionCount,
@@ -1084,13 +1092,17 @@ struct SpeedPracticeView: View {
             customMode: settings.useCustomPractice == true ? settings.customNumberMode : nil,
             fixedNumbers: selectedFixedNumbers,
             rangeMinimum: settings.customRangeMinimum ?? 1,
-            rangeMaximum: settings.customRangeMaximum ?? 99
+            rangeMaximum: settings.customRangeMaximum ?? 99,
+            excludedExpressions: exclusions
         )
         guard generated.count == settings.questionCount else {
-            questionGenerationFailure = activeTypes.contains(.est05)
-                && !SpeedEstimateRules.hasUsefulCandidate(rows: estimateRows)
-                ? "估算表没有符合 1.5% 修正门槛的候选题，请调整估算表。"
-                : "当前设置无法生成所选数量的不同题目，请调整题量或练习设置。"
+            if activeTypes.contains(.est05) && !SpeedEstimateRules.hasUsefulCandidate(rows: estimateRows) {
+                questionGenerationFailure = "估算表没有符合 1.5% 修正门槛的候选题，请调整估算表。"
+            } else if exclusions.isEmpty {
+                questionGenerationFailure = "当前设置无法生成所选数量的不同题目，请调整题量或练习设置。"
+            } else {
+                questionGenerationFailure = "符合当前设置且未被剔除的题目不足，请减少题量或调整练习设置。"
+            }
             return
         }
         questionGenerationFailure = nil
@@ -1102,6 +1114,12 @@ struct SpeedPracticeView: View {
         questionStartedAt = .now
         savedResultID = nil
         screen = .practice
+    }
+
+    private func updateExclusions(adding: Set<String>, removing: Set<String>) {
+        guard !adding.isEmpty || !removing.isEmpty else { return }
+        let updated = excludedExpressions.union(adding).subtracting(removing)
+        if let data = try? JSONEncoder().encode(updated.sorted()) { excludedExpressionData = data }
     }
 
     private func submit() {
@@ -1172,9 +1190,10 @@ struct SpeedPracticeView: View {
     }
 
     private func retryWrong() {
-        let retry = SpeedPracticeFlow.retryQuestions(from: questions)
+        let retry = SpeedPracticeFlow.retryQuestions(from: questions, excluding: excludedExpressions)
         guard !retry.isEmpty else {
-            feedback = SpeedFeedbackMessage(text: "本次全对，无需复练", success: nil)
+            let message = questions.contains { $0.isCorrect == false } ? "本轮错题均已剔除" : "本次全对，无需复练"
+            feedback = SpeedFeedbackMessage(text: message, success: nil)
             return
         }
         resetAttemptState()

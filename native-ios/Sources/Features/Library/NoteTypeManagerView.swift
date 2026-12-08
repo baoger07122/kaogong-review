@@ -8,26 +8,29 @@ private struct NoteTypeEditorState: Identifiable {
 
 struct NoteTypeManagerView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query private var records: [StoredRecord]
+    @Query(filter: NoteTypeRepository.catalogPredicate) private var records: [StoredRecord]
     @State private var subject = SubjectDefinition.all[0]
     @State private var module = SubjectDefinition.all[0].modules[0]
     @State private var editor: NoteTypeEditorState?
     @State private var draftName = ""
     @State private var draftColor = NoteTypeRepository.colors[0]
     @State private var deleting: NoteTypeDefinition?
+    @State private var operationError: String?
 
     private var types: [NoteTypeDefinition] {
-        NoteTypeRepository.types(subject: subject.name, module: contextModule, records: records, includeDisabled: true)
+        NoteTypeRepository.types(subject: noteScope.subject, module: noteScope.module, records: records, includeDisabled: true)
     }
-    private var contextModule: String { subject.isFlat ? "" : module }
+    private var noteScope: NoteTypeScope { NoteTypeScope(subject: subject.name, module: module) }
+    private var hasModules: Bool { !subject.libraryModules.isEmpty }
     private var moduleTitle: String {
-        subject.isFlat ? "全部" : SubjectDefinition.moduleTitle(module, subject: subject.name)
+        if !hasModules { return "全部" }
+        return module.isEmpty ? "无模块" : SubjectDefinition.moduleTitle(module, subject: subject.name)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("每个模块拥有独立的笔记标签。删除标签后，原笔记仍保留并自动归入“全部”。")
+                Text("笔记类型按科目和模块管理。删除类型后，原笔记仍显示在“全部”中。")
                     .font(AppTheme.auxiliaryFont).foregroundStyle(.secondary)
                 contextSelectors
                 HStack {
@@ -47,12 +50,20 @@ struct NoteTypeManagerView: View {
             if editor != nil { editorDialog }
             if let deleting {
                 NativeDeleteDialog(
-                    title: "删除笔记标签",
+                    title: "删除笔记类型",
                     message: "确定删除“\(deleting.name)”？所属笔记不会删除，将统一显示在“全部”中。",
                     onDelete: { remove(deleting) },
                     onCancel: { self.deleting = nil }
                 )
             }
+        }
+        .alert("无法更新笔记类型", isPresented: Binding(
+            get: { operationError != nil },
+            set: { if !$0 { operationError = nil } }
+        )) {
+            Button("好", role: .cancel) { operationError = nil }
+        } message: {
+            Text(operationError ?? "")
         }
     }
 
@@ -60,12 +71,13 @@ struct NoteTypeManagerView: View {
         HStack(spacing: 10) {
             Menu {
                 ForEach(SubjectDefinition.all) { value in
-                    Button(value.name) { subject = value; module = value.modules.first ?? "" }
+                    Button(value.name) { subject = value; module = value.libraryModules.first ?? "" }
                 }
             } label: { selector(title: "科目", value: subject.name) }
-            if !subject.isFlat {
+            if hasModules {
                 Menu {
-                    ForEach(subject.modules, id: \.self) { value in
+                    Button("无模块") { module = "" }
+                    ForEach(subject.libraryModules, id: \.self) { value in
                         Button(SubjectDefinition.moduleTitle(value, subject: subject.name)) { module = value }
                     }
                 } label: { selector(title: "模块", value: moduleTitle) }
@@ -98,11 +110,11 @@ struct NoteTypeManagerView: View {
 
     private var editorDialog: some View {
         NativeEditorDialog(
-            title: editor?.original == nil ? "新增笔记标签" : "修改笔记标签",
+            title: editor?.original == nil ? "新增笔记类型" : "修改笔记类型",
             canSave: !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             onClose: { editor = nil }, onSave: saveEditor
         ) {
-            TextField("标签名称", text: $draftName).textFieldStyle(NativeTextFieldStyle())
+            TextField("类型名称", text: $draftName).textFieldStyle(NativeTextFieldStyle())
             HStack(spacing: 12) {
                 ForEach(NoteTypeRepository.colors, id: \.self) { color in
                     Button { draftColor = color } label: {
@@ -136,22 +148,35 @@ struct NoteTypeManagerView: View {
 
     private func saveEditor() {
         guard let editor else { return }
-        if let original = editor.original {
-            try? NoteTypeRepository.rename(original.name, to: draftName, color: draftColor, subject: subject.name, module: contextModule, records: records, context: modelContext)
-        } else {
-            try? NoteTypeRepository.add(draftName, color: draftColor, subject: subject.name, module: contextModule, records: records, context: modelContext)
-        }
-        self.editor = nil
+        if perform({
+            if let original = editor.original {
+                try NoteTypeRepository.rename(original.name, to: draftName, color: draftColor, scope: noteScope, context: modelContext)
+            } else {
+                try NoteTypeRepository.add(draftName, color: draftColor, scope: noteScope, context: modelContext)
+            }
+        }) { self.editor = nil }
     }
 
     private func move(_ item: NoteTypeDefinition, _ offset: Int) {
-        try? NoteTypeRepository.move(item.name, offset: offset, subject: subject.name, module: contextModule, records: records, context: modelContext)
+        perform { try NoteTypeRepository.move(item.name, offset: offset, scope: noteScope, context: modelContext) }
     }
     private func toggle(_ item: NoteTypeDefinition) {
-        try? NoteTypeRepository.setEnabled(item.name, enabled: !item.enabled, subject: subject.name, module: contextModule, records: records, context: modelContext)
+        perform { try NoteTypeRepository.setEnabled(item.name, enabled: !item.enabled, scope: noteScope, context: modelContext) }
     }
     private func remove(_ item: NoteTypeDefinition) {
-        try? NoteTypeRepository.delete(item.name, subject: subject.name, module: contextModule, records: records, context: modelContext)
-        deleting = nil
+        if perform({ try NoteTypeRepository.delete(item.name, scope: noteScope, context: modelContext) }) {
+            deleting = nil
+        }
+    }
+
+    @discardableResult
+    private func perform(_ action: () throws -> Void) -> Bool {
+        do {
+            try action()
+            return true
+        } catch {
+            operationError = error.localizedDescription
+            return false
+        }
     }
 }

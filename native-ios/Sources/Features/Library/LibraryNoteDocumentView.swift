@@ -8,12 +8,14 @@ struct LibraryNoteDocumentView: View {
         var content: String
         var subject: String
         var module: String
+        var type: String
 
         init(_ draft: LibraryRecordDraft) {
             title = draft.title
             content = draft.content
             subject = draft.subject
             module = draft.module
+            type = draft.type
         }
 
         var hasContent: Bool {
@@ -36,12 +38,14 @@ struct LibraryNoteDocumentView: View {
             draft.content = content
             draft.subject = subject
             draft.module = module
+            draft.type = type
             return draft
         }
     }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Query(filter: NoteTypeRepository.catalogPredicate) private var noteTypeCatalog: [StoredRecord]
     @FocusState private var isTitleFocused: Bool
     @StateObject private var editorSession = NativeRichTextEditorSession()
     @State private var editorSessionID = UUID()
@@ -59,10 +63,13 @@ struct LibraryNoteDocumentView: View {
     @State private var confirmsDiscard = false
     private let scope: LibraryScope
 
-    init(scope: LibraryScope, record: StoredRecord? = nil) {
+    init(scope: LibraryScope, record: StoredRecord? = nil, preferredType: String = "") {
         self.scope = scope
         var draft = LibraryRecordDraft(kind: .notes, scope: scope, record: record)
-        if record == nil { draft.id = "note_\(UUID().uuidString.lowercased())" }
+        if record == nil {
+            draft.id = "note_\(UUID().uuidString.lowercased())"
+            draft.type = preferredType
+        }
         _baseline = State(initialValue: draft)
         _savedFields = State(initialValue: Fields(draft))
         let previous = record == nil ? LibraryDraftStore.load(kind: .notes, scope: scope) : nil
@@ -169,8 +176,7 @@ struct LibraryNoteDocumentView: View {
             ForEach(SubjectDefinition.all) { subject in
                 Button(subject.name) {
                     guard subject.name != fields.subject else { return }
-                    fields.subject = subject.name
-                    fields.module = ""
+                    changeClassification(subject: subject.name, module: "")
                 }
             }
         } label: {
@@ -183,9 +189,11 @@ struct LibraryNoteDocumentView: View {
 
         if fields.subject != SubjectDefinition.dataAnalysisSubject {
             Menu {
-                Button("不设置模块") { fields.module = "" }
+                Button("不设置模块") { changeClassification(subject: fields.subject, module: "") }
                 ForEach(modules, id: \.self) { module in
-                    Button(SubjectDefinition.moduleTitle(module, subject: fields.subject)) { fields.module = module }
+                    Button(SubjectDefinition.moduleTitle(module, subject: fields.subject)) {
+                        changeClassification(subject: fields.subject, module: module)
+                    }
                 }
             } label: {
                 classificationLabel(
@@ -194,6 +202,33 @@ struct LibraryNoteDocumentView: View {
                 )
             }
             .accessibilityIdentifier("library-note-module-picker")
+        }
+
+        if !fields.subject.isEmpty {
+            Menu {
+                Button("不设置类型") { fields.type = "" }
+                ForEach(noteTypes) { type in
+                    Button(type.name) { fields.type = type.name }
+                }
+            } label: {
+                classificationLabel("类型", value: fields.type.isEmpty ? "未设置" : fields.type,
+                                    icon: "tag", fitsSingleRow: fitsSingleRow)
+            }
+            .accessibilityIdentifier("library-note-type-picker")
+        }
+    }
+
+    private var noteTypes: [NoteTypeDefinition] {
+        NoteTypeRepository.types(subject: fields.subject, module: fields.module, records: noteTypeCatalog)
+    }
+
+    private func changeClassification(subject: String, module: String) {
+        let previous = NoteTypeScope(subject: fields.subject, module: fields.module)
+        fields.subject = subject
+        fields.module = module
+        if previous != NoteTypeScope(subject: subject, module: module),
+           !noteTypes.contains(where: { $0.name == fields.type }) {
+            fields.type = ""
         }
     }
 
@@ -340,6 +375,16 @@ struct LibraryNoteDocumentView: View {
         do {
             let stored = try storedNote()
             guard (stored != nil) == !wasNew else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
+            let moved = NoteTypeScope(subject: snapshot.subject, module: snapshot.module)
+                != NoteTypeScope(subject: baseline.subject, module: baseline.module)
+            if !snapshot.type.isEmpty, wasNew || moved || snapshot.type != baseline.type {
+                let catalog = try modelContext.fetch(FetchDescriptor<StoredRecord>(predicate: NoteTypeRepository.catalogPredicate))
+                let definitions = NoteTypeRepository.types(subject: snapshot.subject, module: snapshot.module, records: catalog)
+                guard definitions.contains(where: { $0.name == snapshot.type }) else {
+                    saveError = "这个笔记类型已删除或停用，请重新选择。"
+                    return
+                }
+            }
             let draft = snapshot.applying(to: baseline)
             try await LibraryRecordRepository.save(
                 kind: .notes, draft: draft, records: stored.map { [$0] } ?? [], context: modelContext

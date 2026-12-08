@@ -307,6 +307,7 @@ struct LibraryRecordSnapshot: Identifiable {
     let questionPrompt: String
     let summary: String
     let noteCardPreview: String
+    let noteType: String
     let wordCardPreview: String
     let stickyContent: String
     let stickyTag: String
@@ -378,6 +379,7 @@ struct LibraryRecordSnapshot: Identifiable {
     ) {
         self.record = record
         let object = record.compatibilityIndexObject ?? [:]
+        noteType = record.collection == "notes" ? NoteTypeRepository.name(in: object) : ""
         subject = [record.subject, object["subject"] as? String]
             .compactMap { $0 }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
@@ -580,6 +582,8 @@ struct LibraryRecordSnapshot: Identifiable {
         var values: [String] = []
         if record.collection == "words" {
             if let category = WordCategory(rawValue: category) { values.append(category.shortTitle) }
+        } else if record.collection == "notes" {
+            values.append(noteType)
         } else if let type = Self.firstText(in: object, keys: ["type", "category", "errorCause"]) {
             values.append(type)
         }

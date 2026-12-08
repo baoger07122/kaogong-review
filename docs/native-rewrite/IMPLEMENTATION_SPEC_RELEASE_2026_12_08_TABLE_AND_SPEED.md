@@ -1,0 +1,23 @@
+# 2026 年 12 月 8 日原生发布交接
+
+## 已发布基线
+
+- 已核实最新 GitHub Release 为 `native-v12.8.1`，12.8.1／Build 188，源码 `56c407b4725e864b11bcd7f22117d5cfd4d8afbf`，运行 `47986677931`，IPA 状态为 uploaded。发布分支当前为 `8decadfe292410dbb1419678c9ed03ba3127208d`，含交付记录和下载索引。发布前再核实远端分支。
+- 继承 [12.8.1 交付记录](deliveries/12.8.1-implementation.md) 里的常识文档导航、普通笔记手动「完成」与原生错题链接。继承此前已发布的资料分析套题、卡片布局、备注、错题属性命名、笔记模块及编号、引用格式、申论纸面和涂鸦、本地首页入口及便签编辑。
+
+## 全部待发布改动
+
+| 项目 | 实现规格 | 候选源码与检查 |
+| --- | --- | --- |
+| 速算结果页按完整算式逐题剔除，可撤回，后续训练、竞速及复练应用 | [速算逐题剔除](IMPLEMENTATION_SPEC_SPEED_EXCLUSIONS_AND_NOTE_COLUMN_WIDTH.md) | `Features/Speed` 的四个改动文件及相应速算行为测试。保留历史答题结果。 |
+| 按内容分配列宽，并允许表格内横滑、逐列加宽或缩窄、恢复自动 | [表格横滑与列宽](IMPLEMENTATION_SPEC_NATIVE_TABLE_COLUMN_WIDTH_AND_SCROLL.md) | `NativeRichTextTableModel.swift`、`NativeRichTextEditor.swift` 及 `NativeRichTextNoteBehavior.swift`。本规格替换上一份规格中要求所有列挤入窗口的布局。保持短列紧凑、正文换行、手动值随列保存。 |
+| 选中、复制、剪切、粘贴整格，按方向插入行列 | [整格操作与插入方向](IMPLEMENTATION_SPEC_NATIVE_TABLE_CELL_ACTIONS.md) | 同一原生表格编辑器及模型，携带文字、加粗和错题链接。核对宽度与单元格的行列迁移可以并存。 |
+| 添加链接后粘贴卡住或退出 | [链接粘贴稳定性](IMPLEMENTATION_SPEC_NATIVE_NOTE_LINK_PASTE_STABILITY.md) | 合并 `NativeRichTextEditor.swift`、`NativeRichTextFallbackParser.swift`、`RichTextWrongQuestionLinkPicker.swift` 的本轮改动。核对 `testPastingWebLinkReturnsToResponsiveInlineNote` 与有限 ID 的粘贴校验。实机异常退出根因仍未确认。 |
+| 笔记类型新增、删除后在编辑和列表中生效 | [笔记类型应用](IMPLEMENTATION_SPEC_NATIVE_NOTE_TYPES_APPLICATION.md) | 编辑、列表、卡片及 `NoteTypeRepository` 共用同科目／模块目录。补齐索引、字段持久化和 `LibraryErrorEditAndNoteTests` 的两项回归。 |
+| 错题详情更多菜单文案改为「复制链接」 | [复制菜单文案](IMPLEMENTATION_SPEC_NATIVE_NOTE_WRONG_QUESTION_LINKS.md#复制菜单文案调整) | `LibraryRecordDetailView.swift` 的站内链接操作。 |
+
+## 发布执行
+
+1. 从最新发布分支在 Luna 的工作区整合，当前功能工作区仅作为实现来源。保留已发布的 `PreparedContent`、较新的导航与测试定位、资源检查和 CI 选择脚本。功能工作区旧基线的未跟踪文件会在直接对比中呈现为删除，逐项按规格移植，并对照实际源码。
+2. 检查全部六项齐备后，按仓库现行规划执行相关领域检查、编译、链接和表格键盘交互对应的最小模拟器验证，并检查速算与笔记类型。当前 Windows 仅完成静态检查。横滑手势、滚动后的链接命中和外接键盘待实机验证。
+3. 核对远端版本后递增版本与 Build。一次推送到发布分支触发 IPA 流程，跟踪该 SHA 的运行。失败先按实际日志定位和修复。完成时验证上传的同版本 IPA 可下载并记录版本、Build、SHA、运行链接、Release 及待实机事项。

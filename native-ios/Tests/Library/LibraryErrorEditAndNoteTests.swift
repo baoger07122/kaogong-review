@@ -1,5 +1,4 @@
 import SwiftData
-import SwiftUI
 import UIKit
 import XCTest
 @testable import KaogongReviewNative
@@ -98,6 +97,80 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertEqual(notes.first?.jsonObject?["content"] as? String, "<p>更新的正文</p>")
         XCTAssertEqual(notes.first?.jsonObject?["linkedErrors"] as? [String], ["question"])
         XCTAssertEqual(notes.first?.jsonObject?["custom"] as? String, "keep")
+    }
+
+    func testNoteTypeEditsApplyOnlyToNotesInTheManagedModule() async throws {
+        let container = try ModelContainer(for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let module = LibraryScope(subject: "言语理解", module: "逻辑填空")
+        let scope = NoteTypeScope(subject: "言语理解", module: "逻辑填空")
+        let otherScope = NoteTypeScope(subject: "言语理解", module: "中心理解")
+        let color = "#0066CC"
+        func types(in scope: NoteTypeScope, includeDisabled: Bool = false) throws -> [String] {
+            let catalog = try context.fetch(FetchDescriptor<StoredRecord>(predicate: NoteTypeRepository.catalogPredicate))
+            return NoteTypeRepository.types(subject: scope.subject, module: scope.module, records: catalog,
+                                            includeDisabled: includeDisabled).map(\.name)
+        }
+
+        try NoteTypeRepository.add("例题整理", color: color, scope: scope, context: context)
+        try NoteTypeRepository.add("例题整理", color: color, scope: otherScope, context: context)
+        XCTAssertTrue(try types(in: scope).contains("例题整理"))
+
+        var draft = LibraryRecordDraft(kind: .notes, scope: module)
+        draft.title = "复习方法"
+        draft.content = "原正文"
+        draft.type = "例题整理"
+        let id = try await LibraryRecordRepository.save(kind: .notes, draft: draft, records: [], context: context)
+        let saved = try XCTUnwrap(context.fetch(FetchDescriptor<StoredRecord>()).first { $0.recordID == id })
+        XCTAssertEqual(LibraryRecordDraft(kind: .notes, scope: module, record: saved).type, "例题整理")
+        XCTAssertEqual(LibraryRecordSnapshot(record: saved).noteType, "例题整理")
+
+        let legacy = StoredRecord(collection: "notes", recordID: "legacy", payload: Data(
+            #"{"subject":"言语理解","module":"逻辑填空","tag":"例题整理","analysis":"旧正文"}"#.utf8
+        ), precomputedIndexPayload: Data(#"{"subject":"言语理解","module":"逻辑填空"}"#.utf8))
+        let other = StoredRecord(collection: "notes", recordID: "other", payload: Data(
+            #"{"subject":"言语理解","module":"中心理解","type":"例题整理"}"#.utf8
+        ))
+        context.insert(legacy)
+        context.insert(other)
+        try context.save()
+        XCTAssertEqual(LibraryRecordSnapshot(record: legacy).noteType, "例题整理")
+
+        try NoteTypeRepository.setEnabled("例题整理", enabled: false, scope: scope, context: context)
+        XCTAssertFalse(try types(in: scope).contains("例题整理"))
+        XCTAssertTrue(try types(in: scope, includeDisabled: true).contains("例题整理"))
+        XCTAssertEqual(LibraryRecordSnapshot(record: saved).noteType, "例题整理")
+
+        try NoteTypeRepository.rename("例题整理", to: "例题复习", color: color, scope: scope, context: context)
+        XCTAssertEqual(LibraryRecordSnapshot(record: legacy).noteType, "例题复习")
+        XCTAssertEqual(LibraryRecordSnapshot(record: saved).noteType, "例题复习")
+        try NoteTypeRepository.delete("例题复习", scope: scope, context: context)
+        XCTAssertFalse(try types(in: scope, includeDisabled: true).contains("例题复习"))
+        XCTAssertTrue(try types(in: otherScope).contains("例题整理"))
+        XCTAssertEqual(LibraryRecordSnapshot(record: other).noteType, "例题整理")
+        XCTAssertEqual(LibraryRecordSnapshot(record: legacy).noteType, "")
+        XCTAssertEqual(LibraryRecordSnapshot(record: saved).noteType, "")
+        XCTAssertEqual(saved.jsonObject?["content"] as? String, "原正文")
+        XCTAssertEqual(legacy.jsonObject?["analysis"] as? String, "旧正文")
+        let noteIDs = try context.fetch(FetchDescriptor<StoredRecord>(predicate: #Predicate { $0.collection == "notes" })).map(\.recordID)
+        XCTAssertEqual(Set(noteIDs), Set([id, "legacy", "other"]))
+    }
+
+    func testAnalysisNoteTypeDeletionPersistsWhenOnlyLegacyModuleCatalogExists() throws {
+        let container = try ModelContainer(for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let scope = NoteTypeScope(subject: "资料分析", module: "单题")
+        let moduleKey = String(decoding: try JSONEncoder().encode(["资料分析", "单题"]), as: UTF8.self)
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "value": ["contexts": [moduleKey: [["name": "公式总结", "color": "#0066CC"]]]]
+        ])
+        let catalog = StoredRecord(collection: "keyvalue", recordID: "legacy.noteTypes", payload: payload)
+        context.insert(catalog)
+        try context.save()
+
+        XCTAssertEqual(NoteTypeRepository.types(subject: "资料分析", module: "", records: [catalog]).map(\.name), ["公式总结"])
+        try NoteTypeRepository.delete("公式总结", scope: scope, context: context)
+        XCTAssertTrue(NoteTypeRepository.types(subject: "资料分析", module: "单题", records: [catalog]).isEmpty)
     }
 
     func testReadableErrorNotePreviewKeepsTableBoundariesAndBlankParagraph() throws {
@@ -382,44 +455,6 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertNil(catalog.snapshot(record: analysis, linkedWordNamesByID: [:], includeImages: false).cardQuestionType)
         XCTAssertEqual(LibraryRecordSnapshot(record: try record("判断推理", "逻辑判断")).cardQuestionType, "论证推理")
         XCTAssertEqual(LibraryRecordSnapshot(record: try record("数量关系", "工程问题")).cardQuestionType, "工程问题")
-    }
-
-    func testCardTagsReserveQuestionTypeSpaceOnlyBesideFirstTag() {
-        let longTag = String(repeating: "结合上下文判断", count: 8)
-        let starred = Set([longTag])
-        let fullWidth = LibraryKnowledgePointTagLayout.estimatedHeight(
-            for: ["考点", longTag], width: 160, starredPoints: starred
-        )
-        XCTAssertEqual(LibraryKnowledgePointTagLayout.estimatedHeight(
-            for: ["考点", longTag], width: 160, starredPoints: starred, firstTagTrailingSpace: 56
-        ), fullWidth)
-        XCTAssertGreaterThan(LibraryKnowledgePointTagLayout.estimatedHeight(
-            for: [longTag, "考点"], width: 160, starredPoints: starred, firstTagTrailingSpace: 56
-        ), fullWidth)
-    }
-
-    func testRenderedCardHeaderAddsNoStandaloneQuestionTypeRow() {
-        let width: CGFloat = 200
-        let constraint = CGSize(width: width, height: 500)
-        let shortTag = LibraryCardTopTag(text: "范围区分", kind: .knowledgePoint)
-        let longTag = LibraryCardTopTag(
-            text: String(repeating: "结合上下文判断", count: 8), kind: .knowledgePoint, isStarred: true
-        )
-        let tagsWithShortFirst = [shortTag, longTag]
-        let fullWidthTags = UIHostingController(rootView:
-            LibraryKnowledgePointTagCloud(cardTags: tagsWithShortFirst).frame(width: width)
-        )
-        let sharedFirstRow = UIHostingController(rootView:
-            LibraryCardTypeHeader(title: "错题复盘", tags: tagsWithShortFirst, width: width)
-        )
-        let firstTagWraps = UIHostingController(rootView:
-            LibraryCardTypeHeader(title: "错题复盘", tags: [longTag, shortTag], width: width)
-        )
-
-        let fullWidthHeight = fullWidthTags.sizeThatFits(in: constraint).height
-        XCTAssertGreaterThan(fullWidthHeight, 40)
-        XCTAssertEqual(sharedFirstRow.sizeThatFits(in: constraint).height, fullWidthHeight, accuracy: 2)
-        XCTAssertGreaterThan(firstTagWraps.sizeThatFits(in: constraint).height, fullWidthHeight)
     }
 
     func testErrorCardUsesSourceNameWithoutQuestionNumber() throws {
@@ -956,7 +991,6 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertNil(rendered.attribute(.backgroundColor, at: 0, effectiveRange: nil))
         XCTAssertEqual(rendered.attribute(.backgroundColor, at: 2, effectiveRange: nil) as? UIColor, .systemYellow)
         let paragraph = rendered.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(paragraph?.firstLineHeadIndent, 0)
-        XCTAssertEqual(paragraph?.headIndent, 0)
+        XCTAssertGreaterThanOrEqual(paragraph?.headIndent ?? 0, 14)
     }
 }

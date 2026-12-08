@@ -1145,7 +1145,7 @@ struct LibraryRecordDetailView: View {
             }
             .disabled(pendingEditorRequestID != nil)
             if let record, let link = NativeRichTextWrongQuestionURL.make(for: record.recordID) {
-                Button("复制错题链接", systemImage: "link") {
+                Button("复制链接", systemImage: "link") {
                     UIPasteboard.general.string = link.absoluteString
                 }
             }

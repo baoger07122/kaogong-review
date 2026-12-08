@@ -3,22 +3,25 @@ import Foundation
 struct SpeedQuestionBatchAccumulator {
     let targetCount: Int
     private(set) var questions: [SpeedQuestion] = []
-    private(set) var usedExpressions: Set<String> = []
+    private var usedExpressions: Set<String> = []
+    private let excludedExpressions: Set<String>
 
-    init(targetCount: Int) {
+    init(targetCount: Int, excludedExpressions: Set<String> = []) {
         self.targetCount = max(1, targetCount)
+        self.excludedExpressions = excludedExpressions
     }
 
     var isComplete: Bool { questions.count == targetCount }
     var completedQuestions: [SpeedQuestion]? { isComplete ? questions : nil }
 
     func contains(expression: String) -> Bool {
-        usedExpressions.contains(expression)
+        excludedExpressions.contains(expression) || usedExpressions.contains(expression)
     }
 
     @discardableResult
     mutating func appendIfUnique(_ question: SpeedQuestion) -> Bool {
         guard questions.count < targetCount,
+              !excludedExpressions.contains(question.expression),
               usedExpressions.insert(question.expression).inserted else { return false }
         questions.append(question)
         return true
@@ -34,12 +37,17 @@ enum SpeedQuestionEngine {
         customMode: SpeedCustomNumberMode? = nil,
         fixedNumbers: [Int] = [],
         rangeMinimum: Int = 1,
-        rangeMaximum: Int = 99
+        rangeMaximum: Int = 99,
+        excludedExpressions: Set<String> = []
     ) -> [SpeedQuestion] {
         let available = types.filter(\.isAvailable)
         guard !available.isEmpty else { return [] }
         let targetCount = max(1, count)
-        var batch = SpeedQuestionBatchAccumulator(targetCount: targetCount)
+        var batch = SpeedQuestionBatchAccumulator(targetCount: targetCount, excludedExpressions: excludedExpressions)
+        let customOperands = Dictionary(uniqueKeysWithValues: Set(available).map { type in
+            (type, operands(for: type, mode: customMode, fixedNumbers: fixedNumbers,
+                            rangeMinimum: rangeMinimum, rangeMaximum: rangeMaximum))
+        })
         var exhaustedTypes = Set<SpeedTypeKey>()
 
         while !batch.isComplete {
@@ -56,18 +64,13 @@ enum SpeedQuestionEngine {
 
             var nextQuestion: SpeedQuestion?
             for type in candidates where !exhaustedTypes.contains(type) {
+                let operands = customOperands[type] ?? []
                 // Rejection sampling is cheap for the broad practice types. If the
                 // random stream collides repeatedly, switch to a lazy ordered scan
                 // instead of accepting a duplicate or building a full question pool.
                 for _ in 0..<8 {
                     guard let candidate = make(type: type, estimates: estimates) else { break }
-                    let finalQuestion = applyCustomNumber(
-                        to: candidate,
-                        mode: customMode,
-                        fixedNumbers: fixedNumbers,
-                        rangeMinimum: rangeMinimum,
-                        rangeMaximum: rangeMaximum
-                    )
+                    let finalQuestion = replacingOperand(in: candidate, with: operands.randomElement())
                     if !batch.contains(expression: finalQuestion.expression) {
                         nextQuestion = finalQuestion
                         break
@@ -76,12 +79,9 @@ enum SpeedQuestionEngine {
                 if nextQuestion == nil {
                     nextQuestion = firstUnusedQuestion(
                         type: type,
-                        usedExpressions: batch.usedExpressions,
+                        isUnavailable: batch.contains(expression:),
                         estimates: estimates,
-                        customMode: customMode,
-                        fixedNumbers: fixedNumbers,
-                        rangeMinimum: rangeMinimum,
-                        rangeMaximum: rangeMaximum
+                        customOperands: operands
                     )
                     if nextQuestion == nil {
                         exhaustedTypes.insert(type)
@@ -101,25 +101,25 @@ enum SpeedQuestionEngine {
     /// one unused final expression is found.
     private static func firstUnusedQuestion(
         type: SpeedTypeKey,
-        usedExpressions: Set<String>,
+        isUnavailable: (String) -> Bool,
         estimates: [SpeedEstimateRow],
-        customMode: SpeedCustomNumberMode?,
-        fixedNumbers: [Int],
-        rangeMinimum: Int,
-        rangeMaximum: Int
+        customOperands: [Int]
     ) -> SpeedQuestion? {
         var found: SpeedQuestion?
         func accept(_ candidate: SpeedQuestion) -> Bool {
-            let final = applyCustomNumber(
-                to: candidate,
-                mode: customMode,
-                fixedNumbers: fixedNumbers,
-                rangeMinimum: rangeMinimum,
-                rangeMaximum: rangeMaximum
-            )
-            guard !usedExpressions.contains(final.expression) else { return false }
-            found = final
-            return true
+            if customOperands.isEmpty {
+                guard !isUnavailable(candidate.expression) else { return false }
+                found = candidate
+                return true
+            }
+            for operand in customOperands {
+                let final = replacingOperand(in: candidate, with: operand)
+                if !isUnavailable(final.expression) {
+                    found = final
+                    return true
+                }
+            }
+            return false
         }
 
         switch type {
@@ -148,16 +148,9 @@ enum SpeedQuestionEngine {
                 }
             }
         case .div3x1:
-            let allowedDivisors: [Int]
-            if customMode == .fixed {
-                allowedDivisors = Array(Set(fixedNumbers.filter { (2...19).contains($0) })).sorted()
-            } else if customMode == .range {
-                allowedDivisors = (2...19).filter { $0 >= rangeMinimum && $0 <= rangeMaximum }
-            } else {
-                allowedDivisors = []
-            }
+            // In custom mode the final divisor is chosen by accept.
+            let divisors = customOperands.isEmpty ? 2...9 : 2...2
             for n in 100...999 {
-                let divisors = allowedDivisors.isEmpty ? Array(2...9) : allowedDivisors
                 for d in divisors {
                     if accept(SpeedQuestion(id: UUID().uuidString, type: type, expression: "\(n) ÷ \(d)", answer: rounded(Double(n) / Double(d)))) { return found }
                 }
@@ -279,35 +272,36 @@ enum SpeedQuestionEngine {
         rangeMinimum: Int,
         rangeMaximum: Int
     ) -> SpeedQuestion {
-        guard let mode, mode != .none else { return question }
-        // Standard practice remains one-digit; custom practice intentionally
-        // supports divisors through 19 (for example, three-digit / 11).
-        if question.type == .div3x1 {
-            let valid: [Int]
-            switch mode {
-            case .fixed: valid = fixedNumbers.filter { (2...19).contains($0) }
-            case .range: valid = (2...19).filter { $0 >= rangeMinimum && $0 <= rangeMaximum }
-            case .none: return question
-            }
-            guard let divisor = valid.randomElement(),
-                  let numerator = question.expression.components(separatedBy: " ÷ ").first.flatMap(Double.init) else { return question }
-            return SpeedQuestion(id: question.id, type: question.type,
-                expression: "\(Int(numerator)) ÷ \(divisor)", answer: rounded(numerator / Double(divisor)))
+        let values = operands(for: question.type, mode: mode, fixedNumbers: fixedNumbers,
+                              rangeMinimum: rangeMinimum, rangeMaximum: rangeMaximum)
+        return replacingOperand(in: question, with: values.randomElement())
+    }
+
+    private static func operands(
+        for type: SpeedTypeKey, mode: SpeedCustomNumberMode?, fixedNumbers: [Int],
+        rangeMinimum: Int, rangeMaximum: Int
+    ) -> [Int] {
+        switch type {
+        case .spDen, .est05, .base, .growth, .dataReal: return []
+        default: break
         }
-        let replacement: Int
-        switch mode {
-        case .none:
-            return question
+        // Custom three-digit division supports divisors up to 19.
+        let isSingleDivisor = type == .div3x1
+        switch mode ?? .none {
+        case .none: return []
         case .fixed:
-            let values = fixedNumbers.filter { (1...9).contains($0) }
-            guard let value = values.randomElement() else { return question }
-            replacement = value
+            let allowed = isSingleDivisor ? 2...19 : 1...9
+            return fixedNumbers.filter { allowed.contains($0) }
         case .range:
+            if isSingleDivisor { return (2...19).filter { $0 >= rangeMinimum && $0 <= rangeMaximum } }
             let lower = min(max(1, rangeMinimum), 999)
             let upper = min(max(lower, rangeMaximum), 999)
-            replacement = random(lower...upper)
+            return Array(lower...upper)
         }
+    }
 
+    private static func replacingOperand(in question: SpeedQuestion, with operand: Int?) -> SpeedQuestion {
+        guard let replacement = operand else { return question }
         let operators = [" + ", " − ", " × ", " ÷ "]
         guard let operation = operators.first(where: { question.expression.contains($0) }) else { return question }
         let parts = question.expression.components(separatedBy: operation)

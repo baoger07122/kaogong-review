@@ -1,5 +1,44 @@
 import Foundation
 
+enum NativeRichTextLinkInput {
+    static let maximumPasteBytes = 8_192
+    static let maximumWrongQuestionLinks = 24
+
+    static func url(_ source: String) -> URL? {
+        guard source.utf8.prefix(maximumPasteBytes + 1).count <= maximumPasteBytes else { return nil }
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              text.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              let components = URLComponents(string: text), let scheme = components.scheme?.lowercased(),
+              let url = components.url
+        else { return nil }
+        switch scheme {
+        case "http", "https":
+            guard let host = components.host, !host.isEmpty else { return nil }
+        case "mailto", "tel":
+            guard !components.path.isEmpty else { return nil }
+        case "kaogong-review":
+            guard NativeRichTextWrongQuestionURL.recordID(from: url) != nil else { return nil }
+        default: return nil
+        }
+        return url
+    }
+
+    static func wrongQuestionIDs(_ source: String) -> [String]? {
+        guard source.utf8.prefix(maximumPasteBytes + 1).count <= maximumPasteBytes else { return nil }
+        let lines = source.split(whereSeparator: \.isWhitespace)
+        guard !lines.isEmpty, lines.count <= maximumWrongQuestionLinks else { return nil }
+        var seen: Set<String> = []
+        var ids: [String] = []
+        for line in lines {
+            guard let url = URL(string: String(line)),
+                  let id = NativeRichTextWrongQuestionURL.recordID(from: url) else { return nil }
+            if seen.insert(id).inserted { ids.append(id) }
+        }
+        return ids
+    }
+}
+
 enum NativeRichTextWrongQuestionURL {
     static func make(for recordID: String) -> URL? {
         guard !recordID.isEmpty,
@@ -705,8 +744,7 @@ enum NativeRichTextFallbackParser {
         guard let value = attributeValue(named: "href", in: tag),
               let url = URL(string: decodeEntities(value)),
               let scheme = url.scheme?.lowercased(),
-              ["https", "http", "mailto", "tel"].contains(scheme)
-                || NativeRichTextWrongQuestionURL.recordID(from: url) != nil else { return nil }
+              ["https", "http", "mailto", "tel"].contains(scheme) else { return nil }
         return url
     }
 

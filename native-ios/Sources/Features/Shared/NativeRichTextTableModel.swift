@@ -1,5 +1,72 @@
 import Foundation
 
+enum RichTextTableColumnSizing {
+    static let manualLimits = 56...384
+    private static let minimum: CGFloat = 48
+    private static let automaticMaximum: CGFloat = 240
+
+    /// Cell measurements are in row order, with horizontal padding included.
+    static func widths(
+        measuredColumns: [[CGFloat]], availableWidth: CGFloat, manualWidths: [Int?]? = nil
+    ) -> [CGFloat] {
+        guard !measuredColumns.isEmpty, availableWidth.isFinite, availableWidth > 0 else { return [] }
+        let preferred = measuredColumns.map { cells -> CGFloat in
+            let body = cells.dropFirst().filter { $0.isFinite && $0 > 0 }.sorted()
+            let header = cells.first.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+            let usualWidth = body.isEmpty ? header : max(header, body[(body.count - 1) * 2 / 3])
+            let peak = max(usualWidth, body.last ?? 0)
+            // A single long cell can wrap without taking the whole table width.
+            return min(automaticMaximum, max(minimum, usualWidth + (peak - usualWidth) * 0.28))
+        }
+        let manual = preferred.indices.map { index -> CGFloat? in
+            guard let manualWidths, manualWidths.indices.contains(index), let value = manualWidths[index] else { return nil }
+            return CGFloat(clamp(value))
+        }
+        let widths = preferred.indices.map { manual[$0] ?? preferred[$0] }
+        let total = widths.reduce(0, +)
+        let automatic = widths.indices.filter { manual[$0] == nil }
+        if total > availableWidth {
+            let overflowAllowance = min(160, availableWidth * 0.30)
+            let flexible = automatic.reduce(0) { $0 + widths[$1] - minimum }
+            guard flexible > 0 else { return widths }
+            let reduction = min(1, max(0, total - availableWidth - overflowAllowance) / flexible)
+            return widths.indices.map { manual[$0] ?? (widths[$0] - (widths[$0] - minimum) * reduction) }
+        }
+
+        let weights = preferred.map { max(0, $0 - minimum - 8) }
+        let weight = automatic.reduce(0) { $0 + weights[$1] }
+        let extra = availableWidth - total
+        let fillLimit = max(automaticMaximum, min(CGFloat(manualLimits.upperBound), availableWidth / 2))
+        return widths.indices.map { index in
+            if let fixed = manual[index] { return fixed }
+            let share = weight > 0 ? weights[index] / weight : 1 / CGFloat(automatic.count)
+            return min(fillLimit, widths[index] + extra * share)
+        }
+    }
+
+    static func clamp(_ width: Int) -> Int { min(manualLimits.upperBound, max(manualLimits.lowerBound, width)) }
+}
+
+enum RichTextTableColumnWidthAction: CaseIterable {
+    case widen, narrow, automatic
+
+    func canApply(displayedWidth: CGFloat, manualWidth: Int?) -> Bool {
+        switch self {
+        case .widen: displayedWidth < CGFloat(RichTextTableColumnSizing.manualLimits.upperBound)
+        case .narrow: displayedWidth > CGFloat(RichTextTableColumnSizing.manualLimits.lowerBound)
+        case .automatic: manualWidth != nil
+        }
+    }
+
+    func width(from displayedWidth: CGFloat) -> Int? {
+        switch self {
+        case .widen: RichTextTableColumnSizing.clamp(Int(displayedWidth.rounded()) + 24)
+        case .narrow: RichTextTableColumnSizing.clamp(Int(displayedWidth.rounded()) - 24)
+        case .automatic: nil
+        }
+    }
+}
+
 struct RichTextWrongQuestionLink: Equatable, Identifiable {
     let id: String
     let title: String
@@ -40,7 +107,9 @@ struct RichTextWrongQuestionInsertion {
 
 struct RichTextTable: Codable, Equatable, Identifiable {
     enum Presentation: String, Codable { case flow }
-    enum StructureAction { case addRow, removeRow, addColumn, removeColumn, moveUp, moveDown }
+    enum StructureAction: Equatable {
+        case addRowAbove, addRow, removeRow, addColumnLeft, addColumn, removeColumn, moveUp, moveDown
+    }
 
     struct Cell: Equatable {
         let row: Int
@@ -55,6 +124,12 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         let recordID: String
     }
 
+    struct CellContents: Codable, Equatable {
+        let text: String
+        var boldRanges: [NativeRichTextPastedBoldRange] = []
+        var links: [CellLink] = []
+    }
+
     static let maximumRows = 16
     static let maximumColumns = 8
     static let maximumCellBytes = 512
@@ -63,6 +138,7 @@ struct RichTextTable: Codable, Equatable, Identifiable {
     var cells: [[String]] = Array(repeating: Array(repeating: "", count: 2), count: 2)
     var cellBoldRanges: [NativeRichTextPastedBoldRange]? = nil
     var cellLinks: [CellLink]? = nil
+    var manualColumnWidths: [Int?]? = nil
 
     var presentation: Presentation? = nil
 
@@ -74,8 +150,46 @@ struct RichTextTable: Codable, Equatable, Identifiable {
     var rowCount: Int { cells.count }
     var columnCount: Int { cells.first?.count ?? 0 }
 
+    func manualWidth(for column: Int) -> Int? {
+        guard !isFlowchart, let manualColumnWidths, manualColumnWidths.indices.contains(column) else { return nil }
+        return manualColumnWidths[column].map(RichTextTableColumnSizing.clamp)
+    }
+
+    mutating func setManualWidth(_ width: Int?, for column: Int) {
+        guard !isFlowchart, (0..<columnCount).contains(column) else { return }
+        var widths = (0..<columnCount).map(manualWidth(for:))
+        widths[column] = width.map(RichTextTableColumnSizing.clamp)
+        manualColumnWidths = widths.allSatisfy { $0 == nil } ? nil : widths
+    }
+
     func contains(_ cell: Cell) -> Bool {
         cells.indices.contains(cell.row) && cells[cell.row].indices.contains(cell.column)
+    }
+
+    func contents(at cell: Cell) -> CellContents? {
+        guard contains(cell) else { return nil }
+        return CellContents(
+            text: cells[cell.row][cell.column],
+            boldRanges: (cellBoldRanges ?? []).filter { $0.row == cell.row && $0.column == cell.column },
+            links: (cellLinks ?? []).filter { $0.row == cell.row && $0.column == cell.column }
+        )
+    }
+
+    @discardableResult
+    mutating func replaceContents(at cell: Cell, with contents: CellContents) -> Bool {
+        guard contains(cell), contents.text.utf8.count <= Self.maximumCellBytes else { return false }
+        cells[cell.row][cell.column] = contents.text
+        cellBoldRanges = (cellBoldRanges ?? []).filter { $0.row != cell.row || $0.column != cell.column }
+            + contents.boldRanges.map {
+                NativeRichTextPastedBoldRange(row: cell.row, column: cell.column, location: $0.location, length: $0.length)
+            }
+        cellLinks = (cellLinks ?? []).filter { $0.row != cell.row || $0.column != cell.column }
+            + contents.links.map {
+                CellLink(row: cell.row, column: cell.column, location: $0.location, length: $0.length, recordID: $0.recordID)
+            }
+        normalizeBoldRanges()
+        normalizeCellLinks()
+        return true
     }
 
     func plainText() -> String {
@@ -111,57 +225,16 @@ struct RichTextTable: Codable, Equatable, Identifiable {
             }
             return nil
         }
-        cellLinks = Self.remappedLinks(
-            cellLinks, in: cell, replacing: NSRange(location: prefix, length: old.length - prefix - suffix),
-            delta: new.length - old.length
-        )
         normalizeBoldRanges()
-    }
-
-    mutating func insertWrongQuestionLinks(
-        _ links: [RichTextWrongQuestionLink], at cell: Cell, offset: Int
-    ) -> Int? {
-        guard contains(cell), !isFlowchart else { return nil }
-        let text = cells[cell.row][cell.column]
-        let previousLinks = cellLinks
-        let existing = previousLinks?.first {
-            $0.row == cell.row && $0.column == cell.column
-                && $0.location < offset && offset - $0.location < $0.length
-        }
-        let offset = existing.map { $0.location + $0.length } ?? offset
-        guard let insertion = RichTextWrongQuestionInsertion(links: links, source: text, offset: offset) else { return nil }
-        let range = NSRange(location: offset, length: 0)
-        let updated = (text as NSString).replacingCharacters(in: range, with: insertion.text)
-        guard updated.utf8.count <= Self.maximumCellBytes else { return nil }
-        replaceText(at: cell, with: updated)
-        cellLinks = (Self.remappedLinks(previousLinks, in: cell, replacing: range, delta: insertion.text.utf16.count) ?? [])
-            + insertion.spans.map { span in
-                CellLink(row: cell.row, column: cell.column, location: offset + span.range.location,
-                         length: span.range.length, recordID: span.link.id)
-            }
-        return insertion.caret
-    }
-
-    private static func remappedLinks(
-        _ links: [CellLink]?, in cell: Cell, replacing range: NSRange, delta: Int
-    ) -> [CellLink]? {
-        let updated = links?.compactMap { link -> CellLink? in
-            guard link.row == cell.row, link.column == cell.column else { return link }
-            if link.location <= range.location, link.length <= range.location - link.location { return link }
-            guard link.location >= NSMaxRange(range) else { return nil }
-            var shifted = link
-            shifted.location += delta
-            return shifted
-        }
-        return updated?.isEmpty == true ? nil : updated
     }
 
     func canApply(_ action: StructureAction, at cell: Cell) -> Bool {
         guard contains(cell) else { return false }
         switch action {
+        case .addRowAbove: return !isFlowchart && rowCount < Self.maximumRows
         case .addRow: return rowCount < Self.maximumRows
         case .removeRow: return rowCount > 1
-        case .addColumn: return !isFlowchart && columnCount < Self.maximumColumns
+        case .addColumnLeft, .addColumn: return !isFlowchart && columnCount < Self.maximumColumns
         case .removeColumn: return !isFlowchart && columnCount > 1
         case .moveUp: return isFlowchart && cell.row > 0
         case .moveDown: return isFlowchart && cell.row + 1 < rowCount
@@ -175,8 +248,10 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         var row = cell.row
         var column = cell.column
         switch action {
+        case .addRowAbove: rows.insert(nil, at: row)
         case .addRow: row += 1; rows.insert(nil, at: row)
         case .removeRow: rows.remove(at: row); row = min(row, rows.count - 1)
+        case .addColumnLeft: columns.insert(nil, at: column)
         case .addColumn: column += 1; columns.insert(nil, at: column)
         case .removeColumn: columns.remove(at: column); column = min(column, columns.count - 1)
         case .moveUp: row -= 1; rows.swapAt(cell.row, row)
@@ -184,6 +259,8 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         }
 
         let previousCells = cells
+        let widths = columns.map { $0.flatMap(manualWidth(for:)) }
+        manualColumnWidths = widths.allSatisfy { $0 == nil } ? nil : widths
         cells = rows.map { oldRow in
             columns.map { oldColumn in
                 guard let oldRow, let oldColumn, previousCells[oldRow].indices.contains(oldColumn) else { return "" }
@@ -195,30 +272,7 @@ struct RichTextTable: Codable, Equatable, Identifiable {
                   let column = columns.firstIndex(of: range.column) else { return nil }
             return NativeRichTextPastedBoldRange(row: row, column: column, location: range.location, length: range.length)
         }
-        cellLinks = cellLinks?.compactMap { link in
-            guard let row = rows.firstIndex(of: link.row),
-                  let column = columns.firstIndex(of: link.column) else { return nil }
-            var moved = link
-            moved.row = row
-            moved.column = column
-            return moved
-        }
-        normalizeCellLinks()
         return Cell(row: row, column: column)
-    }
-
-    mutating func normalizeCellLinks() {
-        guard let cellLinks else { return }
-        let valid = cellLinks.filter { link in
-            let cell = Cell(row: link.row, column: link.column)
-            guard contains(cell), link.location >= 0, link.length > 0,
-                  NativeRichTextWrongQuestionURL.make(for: link.recordID) != nil else { return false }
-            let text = cells[cell.row][cell.column]
-            guard link.location <= text.utf16.count,
-                  link.length <= text.utf16.count - link.location else { return false }
-            return Range(NSRange(location: link.location, length: link.length), in: text) != nil
-        }
-        self.cellLinks = valid.isEmpty ? nil : valid
     }
 
     mutating func normalizeBoldRanges() {

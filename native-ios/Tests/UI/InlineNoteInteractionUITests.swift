@@ -1,6 +1,39 @@
+import UIKit
 import XCTest
 
 final class InlineNoteInteractionUITests: XCTestCase {
+    @MainActor
+    func testPastingWebLinkReturnsToResponsiveInlineNote() {
+        continueAfterFailure = false
+        let app = openQuestionWithEmptyNote()
+        emptyNoteButton(in: app).tap()
+        let note = inlineNoteEditor(in: app)
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.typeText("粘贴测试 ")
+
+        let insert = app.buttons["插入"].firstMatch
+        XCTAssertTrue(insert.waitForExistence(timeout: 10))
+        insert.tap()
+        let website = app.buttons["网页链接"].firstMatch
+        XCTAssertTrue(website.waitForExistence(timeout: 10))
+        website.tap()
+        let address = app.textFields["native-web-link-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        let url = "https://example.com/paste-test"
+        UIPasteboard.general.string = url
+        address.typeKey("v", modifierFlags: .command)
+        let pasted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", url), object: address)
+        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 10), .completed)
+
+        app.buttons["native-web-link-confirm"].tap()
+        let inserted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", url), object: note)
+        XCTAssertEqual(XCTWaiter.wait(for: [inserted], timeout: 10), .completed)
+        XCTAssertEqual(app.state, .runningForeground)
+        note.typeText("继续编辑")
+        XCTAssertTrue((note.value as? String)?.contains("继续编辑") == true)
+    }
+
     @MainActor
     func testIndependentNoteSavesOnlyWhenDoneIsTapped() {
         continueAfterFailure = false

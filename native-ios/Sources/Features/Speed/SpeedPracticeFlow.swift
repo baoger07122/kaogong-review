@@ -2,8 +2,8 @@ import Foundation
 
 enum SpeedPracticeFlow {
     /// Same questions and order, with only this attempt's answer/timing removed.
-    static func retryQuestions(from questions: [SpeedQuestion]) -> [SpeedQuestion] {
-        questions.filter { $0.isCorrect == false }.map { question in
+    static func retryQuestions(from questions: [SpeedQuestion], excluding expressions: Set<String> = []) -> [SpeedQuestion] {
+        questions.filter { $0.isCorrect == false && !expressions.contains($0.expression) }.map { question in
             var retry = question
             retry.input = ""
             retry.isCorrect = nil

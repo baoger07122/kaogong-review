@@ -34,6 +34,7 @@ struct LibraryView: View {
     @State private var showNewNoteType = false
     @State private var noteTypeDraft = ""
     @State private var noteTypeColor = NoteTypeRepository.colors[0]
+    @State private var noteTypeError: String?
     @State private var deleteTarget: LibraryDeleteTarget?
     @State private var showSearch = false
     @State private var wordCategory: WordCategory = .idiomDefinition
@@ -113,6 +114,12 @@ struct LibraryView: View {
         }
         .onChange(of: selectedErrorType) { _, _ in pruneKnowledgePointFiltersForCurrentScope() }
         .onChange(of: selectedQuantityType) { _, _ in pruneKnowledgePointFiltersForCurrentScope() }
+        .onChange(of: availableNoteTypes.map(\.name)) { _, names in
+            if kind == .notes, !selectedTag.isEmpty, !names.contains(selectedTag) {
+                selectedTag = ""
+                renderLimit = 40
+            }
+        }
         .onChange(of: showsCategoryControl) { oldValue, newValue in
             if oldValue && !newValue {
                 knowledgePointFiltersBySource[scope.reviewSource] = []
@@ -445,7 +452,13 @@ struct LibraryView: View {
     @ViewBuilder
     private func editorDestination(kind: LibraryContentKind, recordID: String?) -> some View {
         if kind == .notes, recordID == nil {
-            LibraryNoteDocumentView(scope: creationScope(for: .notes))
+            LibraryNoteDocumentView(
+                scope: creationScope(for: .notes),
+                preferredType: noteContext.map { context in
+                    NoteTypeRepository.types(subject: context.subject, module: context.module, records: records)
+                        .first(where: { $0.name == selectedTag })?.name ?? ""
+                } ?? ""
+            )
         } else if let recordID {
             if let record = records.first(where: { $0.collection == kind.collection && $0.recordID == recordID }) {
                 if kind == .notes {
@@ -565,7 +578,15 @@ struct LibraryView: View {
                 ? mistakeTagMatches
                 : filterRecords(matching: selectedTag, from: mistakeTagMatches)
         } else if kind == .notes {
-            tagFilteredRecords = scopedRecords
+            if let context = noteContext, !selectedTag.isEmpty {
+                let selectedScope = NoteTypeScope(subject: context.subject, module: context.module)
+                tagFilteredRecords = scopedRecords.filter { record in
+                    NoteTypeScope(record: record) == selectedScope
+                        && NoteTypeRepository.name(in: record.compatibilityIndexObject ?? [:]) == selectedTag
+                }
+            } else {
+                tagFilteredRecords = scopedRecords
+            }
         } else {
             tagFilteredRecords = filterRecords(matching: selectedTag, from: scopedRecords)
         }
@@ -618,6 +639,7 @@ struct LibraryView: View {
                         filterBar(availableTags: visibleTags)
                     }
                     if kind == .words { wordCategoryBar }
+                    if kind == .notes, noteContext != nil { noteTypeBar }
                     if kind == .stickies, stickyContext != nil { stickyTagBar }
                     if visibleRecords.isEmpty {
                         VStack(spacing: 10) {
@@ -1707,7 +1729,7 @@ struct LibraryView: View {
         return snapshots.filter { snapshot in
             let matchesSearch = keyword.isEmpty || normalizedSearch(snapshot.searchableText).contains(keyword)
             let matchesMasteredVisibility = kind != .errors || includesMasteredErrors || snapshot.status != "已掌握"
-            let matchesTag = kind == .words || kind == .notes || selectedTag.isEmpty || snapshot.tags.contains(selectedTag)
+            let matchesTag = kind == .words || selectedTag.isEmpty || snapshot.tags.contains(selectedTag)
             let matchesKnowledgePoint = kind != .errors || LibraryKnowledgePointFilterPolicy.matches(
                 recordReferences: referenceIndex[snapshot.record.compoundID] ?? [],
                 selectedReferences: selectedKnowledgePointFilters
@@ -1913,6 +1935,7 @@ struct LibraryView: View {
                 }
                 Button {
                     noteTypeDraft = ""
+                    noteTypeError = nil
                     noteTypeColor = NoteTypeRepository.colors[0]
                     showNewNoteType = true
                 } label: {
@@ -1961,6 +1984,9 @@ struct LibraryView: View {
             onSave: saveNoteType
         ) {
             TextField("标签名称", text: $noteTypeDraft).textFieldStyle(NativeTextFieldStyle())
+            if let noteTypeError {
+                Text(noteTypeError).font(AppTheme.auxiliaryFont).foregroundStyle(AppTheme.warning)
+            }
             HStack(spacing: 12) {
                 ForEach(NoteTypeRepository.colors, id: \.self) { color in
                     Button { noteTypeColor = color } label: {
@@ -1975,7 +2001,12 @@ struct LibraryView: View {
     private func saveNoteType() {
         guard let context = noteContext else { return }
         let name = noteTypeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        try? NoteTypeRepository.add(name, color: noteTypeColor, subject: context.subject, module: context.module, records: records, context: modelContext)
+        do {
+            try NoteTypeRepository.add(name, color: noteTypeColor, scope: NoteTypeScope(subject: context.subject, module: context.module), context: modelContext)
+        } catch {
+            noteTypeError = error.localizedDescription
+            return
+        }
         selectedTag = name
         showNewNoteType = false
     }

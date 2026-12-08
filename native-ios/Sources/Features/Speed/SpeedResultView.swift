@@ -11,6 +11,10 @@ struct SpeedResultView: View {
     var growthOnly: Bool? = nil
     var showsStandard = true
     var showsFooter = true
+    var excludedExpressions: Set<String> = []
+    var onUpdateExclusions: ((Set<String>, Set<String>) -> Void)?
+
+    @State private var showsExclusions = false
 
     private let ink = Color(red: 31 / 255.0, green: 41 / 255.0, blue: 55 / 255.0)
     private let headerInk = Color(red: 55 / 255.0, green: 65 / 255.0, blue: 81 / 255.0)
@@ -75,6 +79,19 @@ struct SpeedResultView: View {
                         .padding(.top, 16).padding(.bottom, 12)
                     }
 
+                    if onUpdateExclusions != nil && !questions.isEmpty {
+                        Button("剔除题目", systemImage: "line.3.horizontal.decrease.circle") {
+                            showsExclusions = true
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(linkBlue)
+                        .frame(minHeight: 44)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, 16)
+                        .accessibilityIdentifier("speed-result-edit-exclusions")
+                    }
+
                     if isGrowthOnly {
                         ScrollView(.horizontal) {
                             VStack(spacing: 0) {
@@ -111,6 +128,11 @@ struct SpeedResultView: View {
             }
         }
         .background(Color.white)
+        .sheet(isPresented: $showsExclusions) {
+            SpeedResultExclusionEditor(questions: questions, excludedExpressions: excludedExpressions) { added, removed in
+                onUpdateExclusions?(added, removed)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsFooter {
                 HStack(spacing: 10) {
@@ -242,5 +264,71 @@ struct SpeedResultView: View {
                 .background(color, in: RoundedRectangle(cornerRadius: 14)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct SpeedResultExclusionEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String>
+    private let questions: [SpeedQuestion]
+    private let initial: Set<String>
+    private let onSave: (Set<String>, Set<String>) -> Void
+
+    init(
+        questions: [SpeedQuestion],
+        excludedExpressions: Set<String>,
+        onSave: @escaping (Set<String>, Set<String>) -> Void
+    ) {
+        self.questions = questions
+        let initial = excludedExpressions.intersection(questions.map(\.expression))
+        self.initial = initial
+        _selected = State(initialValue: initial)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(questions.enumerated()), id: \.element.id) { offset, question in
+                    let excluded = selected.contains(question.expression)
+                    Button {
+                        if excluded { selected.remove(question.expression) }
+                        else { selected.insert(question.expression) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text("\(offset + 1)")
+                                .font(.system(size: 13).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 24, alignment: .leading)
+                                .accessibilityHidden(true)
+                            Text(question.expression)
+                                .font(AppTheme.inputFont)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .foregroundStyle(.primary)
+                            Image(systemName: excluded ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(excluded ? AppTheme.accent : Color.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(excluded ? .isSelected : [])
+                }
+            }
+            .navigationTitle("剔除题目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        onSave(selected.subtracting(initial), initial.subtracting(selected))
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }

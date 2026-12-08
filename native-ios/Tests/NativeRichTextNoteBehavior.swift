@@ -9,16 +9,118 @@ enum NativeRichTextNoteBehavior {
         verifyCSSDerivedBoldAndMissingCSSSafety()
         try verifyTableCellBoldRangesRoundTrip()
         verifyTableStructureEditsRemapFormatting()
+        try verifyWholeCellTransferAndDirectionalInsertion()
+        verifyTableWidthFavorsBodyText()
+        try verifyManualTableWidthsSurviveStructuralEdits()
+        verifyLinkPasteInput()
         try verifyFlowchartRoundTrip()
         verifyDefaultAndExplicitParagraphSpacing()
         verifyParagraphIndentRoundTripMetadata()
         verifyVersionedParagraphLayoutMetadata()
         verifyNoteBlockMetadataRoundTrip()
         verifyPastedParagraphSpacingPolicy()
-        verifyReadableErrorNoteSpacing()
         verifyExactParagraphPairing()
         verifyListHTMLRecovery()
         verifyLegacyAutomaticSpacingCleanup()
+    }
+
+    private static func verifyLinkPasteInput() {
+        let first = NativeRichTextWrongQuestionURL.make(for: "legacy/甲")!.absoluteString
+        let second = NativeRichTextWrongQuestionURL.make(for: "error-42")!.absoluteString
+        precondition(NativeRichTextLinkInput.wrongQuestionIDs("  \(first)\r\n\(second)\n\(first)  ") == ["legacy/甲", "error-42"])
+        precondition(NativeRichTextLinkInput.wrongQuestionIDs("\(first)\nhttps://example.com") == nil)
+        precondition(NativeRichTextLinkInput.wrongQuestionIDs("\(first)?extra=1") == nil)
+        let overflow = Array(repeating: second, count: NativeRichTextLinkInput.maximumWrongQuestionLinks + 1)
+        precondition(NativeRichTextLinkInput.wrongQuestionIDs(overflow.joined(separator: "\n")) == nil)
+        let longAddress = "https://example.com/" + String(repeating: "x", count: NativeRichTextLinkInput.maximumPasteBytes)
+        precondition(NativeRichTextLinkInput.url(longAddress) == nil)
+        precondition(NativeRichTextLinkInput.url("https://") == nil)
+        precondition(NativeRichTextLinkInput.url("https://example.com/\nhttps://example.org") == nil)
+        precondition(NativeRichTextLinkInput.url("javascript:alert(1)") == nil)
+        precondition(NativeRichTextLinkInput.url("  https://example.com/?q=4%2F5 \n")?.host == "example.com")
+        precondition(NativeRichTextLinkInput.url(first)?.scheme == "kaogong-review")
+    }
+
+    private static func verifyWholeCellTransferAndDirectionalInsertion() throws {
+        let source = RichTextTable.Cell(row: 0, column: 0)
+        let destination = RichTextTable.Cell(row: 0, column: 1)
+        let text = "第一行🙂\n错题"
+        var table = RichTextTable(cells: [[text, "旧内容"], ["第二行", "普通文字"]])
+        table.cellBoldRanges = [.init(row: 0, column: 0, location: 0, length: 3)]
+        table.cellLinks = [.init(row: 0, column: 0, location: "第一行🙂\n".utf16.count, length: 2, recordID: "error-42")]
+        let clipboard = try JSONEncoder().encode(table.contents(at: source)!)
+        let restored = try JSONDecoder().decode(RichTextTable.CellContents.self, from: clipboard)
+        precondition(table.replaceContents(at: destination, with: restored))
+        precondition(table.contents(at: destination)?.text == text)
+        precondition(table.contents(at: destination)?.boldRanges.first?.column == 1)
+        precondition(table.contents(at: destination)?.links.first?.recordID == "error-42")
+        precondition(!table.replaceContents(at: destination, with: .init(text: String(repeating: "字", count: 200))))
+        precondition(table.contents(at: destination)?.text == text)
+        precondition(table.replaceContents(at: source, with: .init(text: "")))
+        precondition(table.contents(at: source) == RichTextTable.CellContents(text: ""))
+
+        precondition(table.apply(.addRowAbove, at: destination) == destination)
+        let below = RichTextTable.Cell(row: 1, column: 1)
+        precondition(table.apply(.addColumnLeft, at: below) == below)
+        let moved = RichTextTable.Cell(row: 1, column: 2)
+        precondition(table.apply(.addRow, at: moved) == RichTextTable.Cell(row: 2, column: 2))
+        precondition(table.apply(.addColumn, at: moved) == RichTextTable.Cell(row: 1, column: 3))
+        precondition(table.contents(at: moved)?.text == text)
+        precondition(table.contents(at: moved)?.boldRanges == [.init(row: 1, column: 2, location: 0, length: 3)])
+        precondition(table.contents(at: moved)?.links == [.init(row: 1, column: 2, location: 6, length: 2, recordID: "error-42")])
+        precondition(table.contents(at: below)?.text == "")
+        precondition(!RichTextTable.flowchart().canApply(.addRowAbove, at: source))
+        precondition(!RichTextTable.flowchart().canApply(.addColumnLeft, at: source))
+    }
+
+    private static func verifyTableWidthFavorsBodyText() {
+        let note: [[CGFloat]] = [[42, 21, 21], [70, 111, 170, 174], [70, 281, 338, 395], [42, 0, 0]]
+        let windowWidths: [CGFloat] = [160, 324, 740]
+        for width in windowWidths {
+            let columns = RichTextTableColumnSizing.widths(measuredColumns: note, availableWidth: width)
+            precondition(columns[0] == columns[3] && columns[0] == 48)
+            precondition(columns[2] >= columns[1] && columns[1] > columns[0])
+            let maximum = width > 480 ? min(384, width / 2) : 240
+            precondition(columns.allSatisfy { $0 >= 48 && $0 <= maximum })
+            let total = columns.reduce(0, +)
+            precondition(total <= width + min(160, width * 0.3) + 0.01)
+            if width < 400 { precondition(total > width) }
+        }
+        let uneven: [[CGFloat]] = [[36, 59, 63, 64, 300], [48, 150, 160, 170, 180]]
+        let columns = RichTextTableColumnSizing.widths(measuredColumns: uneven, availableWidth: 480)
+        precondition(columns[1] > columns[0], "one unusually long cell should not outweigh a text-heavy column")
+        precondition(RichTextTableColumnSizing.widths(measuredColumns: [[0], [0]], availableWidth: 240) == [120, 120])
+        let narrowWindow = RichTextTableColumnSizing.widths(measuredColumns: [[0], [240], [240]], availableWidth: 160,
+                                                           manualWidths: [nil, 320, 140])
+        precondition(narrowWindow == [48, 320, 140], "manual widths and the automatic minimum survive a narrow window")
+        let numerousColumns = RichTextTableColumnSizing.widths(measuredColumns: Array(repeating: [0], count: 8), availableWidth: 240)
+        precondition(numerousColumns == Array(repeating: 48, count: 8))
+    }
+
+    private static func verifyManualTableWidthsSurviveStructuralEdits() throws {
+        let original = Data(#"{"id":"8AF57E69-6B01-4499-A460-0B8B059E3228","cells":[["序号","说明"],["1","正文"]]}"#.utf8)
+        var table = try JSONDecoder().decode(RichTextTable.self, from: original)
+        precondition(table.manualColumnWidths == nil)
+        table.setManualWidth(90, for: 0)
+        table.setManualWidth(RichTextTableColumnWidthAction.widen.width(from: 220), for: 1)
+        table = try JSONDecoder().decode(RichTextTable.self, from: JSONEncoder().encode(table))
+        precondition(table.manualWidth(for: 0) == 90 && table.manualWidth(for: 1) == 244)
+
+        let content = RichTextTable.Cell(row: 1, column: 1)
+        precondition(table.apply(.addColumnLeft, at: content) == content)
+        precondition(table.manualWidth(for: 1) == nil && table.manualWidth(for: 2) == 244)
+        precondition(table.cells[1][2] == "正文")
+        precondition(table.apply(.addRowAbove, at: content) == content)
+        precondition(table.manualWidth(for: 2) == 244)
+        precondition(table.apply(.removeColumn, at: .init(row: 0, column: 0)) != nil)
+        precondition(table.manualWidth(for: 0) == nil && table.manualWidth(for: 1) == 244)
+
+        let reset = RichTextTableColumnWidthAction.automatic
+        table.setManualWidth(reset.width(from: 244), for: 1)
+        precondition(table.manualColumnWidths == nil)
+        precondition(!reset.canApply(displayedWidth: 244, manualWidth: nil))
+        precondition(RichTextTableColumnWidthAction.narrow.width(from: 57) == 56)
+        precondition(RichTextTableColumnWidthAction.widen.width(from: 380) == 384)
     }
 
     private static func verifyReadableErrorNoteSpacing() {

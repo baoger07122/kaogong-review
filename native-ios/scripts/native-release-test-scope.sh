@@ -27,6 +27,7 @@ changed() {
 library=false
 library_ui=false
 shenlun=false
+speed=false
 if changed \
   'native-ios/Sources/Features/Library/Library*.swift' \
   'native-ios/Sources/Features/Shared/NativeRichText*.swift' \
@@ -49,6 +50,15 @@ if changed \
   native-ios/Tests/UI/ShenlunReaderInteractionUITests.swift; then
   shenlun=true
 fi
+if changed \
+  'native-ios/Sources/Features/Speed/SpeedPracticeFlow.swift' \
+  'native-ios/Sources/Features/Speed/SpeedPracticeView.swift' \
+  'native-ios/Sources/Features/Speed/SpeedQuestionEngine.swift' \
+  'native-ios/Sources/Features/Speed/SpeedResultView.swift' \
+  native-ios/Tests/SpeedEstimateRulesTests.swift \
+  native-ios/Tests/SpeedPracticeFlowTests.swift; then
+  speed=true
+fi
 
 run=false
 if [[ "$library" == "true" || "$shenlun" == "true" || "$full" == "true" ]]; then
@@ -57,4 +67,5 @@ fi
 printf '%s\n' \
   "base_sha=$base_sha" "full=$full" "run=$run" \
   "library=$library" "library_ui=$library_ui" "shenlun=$shenlun" \
+  "speed=$speed" \
   "question_bank=$full" "navigation=$full" "contracts=$full"

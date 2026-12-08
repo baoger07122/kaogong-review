@@ -25,6 +25,7 @@ struct SpeedPracticeFlowTests {
         precondition(retries[0].expression == wrong.expression && retries[0].answer == wrong.answer)
         precondition(retries[0].input.isEmpty && retries[0].isCorrect == nil && retries[0].timeUsed == 0)
         precondition(SpeedPracticeFlow.retryQuestions(from: [right]).isEmpty)
+        precondition(SpeedPracticeFlow.retryQuestions(from: [wrong], excluding: [wrong.expression]).isEmpty)
         precondition(wrong.input == "50" && wrong.isCorrect == false) // History source is untouched.
         precondition(SpeedPracticeFlow.durationText(59.6) == "1:00")
         precondition(SpeedPracticeFlow.durationText(2.2) == "0:02")

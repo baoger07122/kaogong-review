@@ -164,6 +164,7 @@ struct LibraryRecordDraft {
             }
         }
         type = LibraryRecordDraft.text(original, keys: ["type", "tag", "category"])
+        if kind == .notes { type = NoteTypeRepository.name(in: original) }
         if kind == .words {
             title = LibraryRecordDraft.firstNonEmptyText(original, keys: ["name", "words", "title", "text"])
             type = LibraryRecordDraft.firstNonEmptyText(original, keys: ["category", "type", "tag"])
@@ -787,6 +788,9 @@ enum LibraryRecordRepository {
             object["title"] = draft.title
             if draft.originalPayload == nil || draft.content != LibraryRecordDraft.noteContent(from: draft.original) {
                 object["content"] = draft.content
+            }
+            if draft.originalPayload == nil || draft.type != NoteTypeRepository.name(in: draft.original) {
+                NoteTypeRepository.setName(draft.type, in: &object)
             }
             object["subject"] = draft.subject
             if draft.module.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
