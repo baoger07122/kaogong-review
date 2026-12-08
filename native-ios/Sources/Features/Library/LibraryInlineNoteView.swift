@@ -599,6 +599,7 @@ struct LibraryInlineNoteView: View {
                     noteFormatting: true,
                     readableNoteSpacing: commitMode == .explicit,
                     usesStabilizedInlineNoteMeasurement: commitMode == .explicit,
+                    textViewAccessibilityIdentifier: "library-inline-note-editor",
                     tableAppearance: tableAppearance,
                     focusOnAppear: true,
                     initialSelectionOffset: initialSelectionOffset,
@@ -616,7 +617,6 @@ struct LibraryInlineNoteView: View {
                         session.revealWritableArea(in: textView, sessionID: editingSessionID)
                     }
                 )
-                .accessibilityIdentifier("library-inline-note-editor")
                 .padding(.horizontal, 8)
                 .padding(.bottom, 96)
             } else {

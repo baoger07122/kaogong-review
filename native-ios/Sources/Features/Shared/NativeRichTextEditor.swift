@@ -767,6 +767,7 @@ struct NativeRichTextEditor: View {
     var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
     var tableAppearance: NativeRichTextTableAppearance = .system
+    var textViewAccessibilityIdentifier: String? = nil
     var focusOnAppear = false
     var initialSelectionOffset: Int? = nil
     var initialSelectionWidth: CGFloat? = nil
@@ -875,6 +876,7 @@ struct NativeRichTextEditor: View {
                 noteFormatting: noteFormatting,
                 readableNoteSpacing: readableNoteSpacing,
                 usesStabilizedInlineNoteMeasurement: usesStabilizedInlineNoteMeasurement,
+                textViewAccessibilityIdentifier: textViewAccessibilityIdentifier,
                 minimumContentHeight: documentStyle ? minHeight : 0,
                 focusOnAppear: focusOnAppear,
                 initialSelectionOffset: initialSelectionOffset,
@@ -2647,6 +2649,7 @@ private struct RichTextTextView: UIViewRepresentable {
     var noteFormatting = false
     var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
+    var textViewAccessibilityIdentifier: String? = nil
     var minimumContentHeight: CGFloat = 0
     var focusOnAppear = false
     var initialSelectionOffset: Int? = nil
@@ -2675,6 +2678,7 @@ private struct RichTextTextView: UIViewRepresentable {
             coordinator?.copyFlowchartSelection(textView) ?? false
         }
         view.delegate = context.coordinator
+        view.accessibilityIdentifier = textViewAccessibilityIdentifier
         view.onBackspace = { [weak coordinator = context.coordinator] textView in
             coordinator?.handleNoteBackspace(in: textView) ?? false
         }
@@ -2803,6 +2807,7 @@ private struct RichTextTextView: UIViewRepresentable {
     func updateUIView(_ host: UIView, context: Context) {
         guard let view = textView(in: host) else { return }
         context.coordinator.parent = self
+        view.accessibilityIdentifier = textViewAccessibilityIdentifier
         view.alignsEmptyNoteCaret = noteFormatting
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
         context.coordinator.updateKeyboardAccessory(
