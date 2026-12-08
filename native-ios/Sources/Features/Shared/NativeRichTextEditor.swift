@@ -967,6 +967,8 @@ struct NativeRichTextEditor: View {
         }
     }
 
+    var body: some View { editorTextSurface }
+
     private var keyboardAccessoryHeight: CGFloat {
         58
     }
@@ -3385,6 +3387,19 @@ private struct RichTextTextView: UIViewRepresentable {
             return insertTextBlockContinuation(lineBreak, replacing: range, in: view)
         }
 
+        private func insertTextBlockContinuation(
+            _ insertion: NSAttributedString, replacing range: NSRange, in view: UITextView
+        ) -> Bool {
+            guard let continuation = NativeRichTextNoteFormatting.continuingTextBlock(
+                with: insertion, in: view.textStorage, replacing: range
+            ) else { return false }
+            return commitNoteEdit(
+                continuation, in: range,
+                selection: NSRange(location: range.location + continuation.length, length: 0),
+                view: view, typingAttributes: continuation.attributes(at: continuation.length - 1, effectiveRange: nil)
+            )
+        }
+
         private func emptyListBodyStart(for view: UITextView) -> Int? {
             let selection = view.selectedRange
             guard selection.length == 0, selection.location < view.textStorage.length else { return nil }
@@ -4676,7 +4691,8 @@ private struct RichTextTextView: UIViewRepresentable {
             at target: RichTextTableEditTarget,
             cell: RichTextTable.Cell,
             in body: UITextView,
-            caretNear point: CGPoint? = nil
+            caretNear point: CGPoint? = nil,
+            caretOffset: Int? = nil
         ) {
             guard connectedSession?.isInputLocked != true,
                   let host = body.superview as? RichTextEditorHostView else { return }
@@ -4745,9 +4761,10 @@ private struct RichTextTextView: UIViewRepresentable {
                let range = field.textRange(from: position, to: position) {
                 field.selectedTextRange = range
             } else {
-                let end = NSRange(location: field.textStorage.length, length: 0)
-                field.selectedRange = end
-                field.scrollRangeToVisible(end)
+                let location = min(max(0, caretOffset ?? field.textStorage.length), field.textStorage.length)
+                let caret = NSRange(location: location, length: 0)
+                field.selectedRange = caret
+                field.scrollRangeToVisible(caret)
             }
             if body.isScrollEnabled { body.scrollRectToVisible(body.convert(field.frame, from: host), animated: false) }
             DispatchQueue.main.async { [weak self, weak field] in

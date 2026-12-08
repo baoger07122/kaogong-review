@@ -114,12 +114,6 @@ struct LibraryView: View {
         }
         .onChange(of: selectedErrorType) { _, _ in pruneKnowledgePointFiltersForCurrentScope() }
         .onChange(of: selectedQuantityType) { _, _ in pruneKnowledgePointFiltersForCurrentScope() }
-        .onChange(of: availableNoteTypes.map(\.name)) { _, names in
-            if kind == .notes, !selectedTag.isEmpty, !names.contains(selectedTag) {
-                selectedTag = ""
-                renderLimit = 40
-            }
-        }
         .onChange(of: showsCategoryControl) { oldValue, newValue in
             if oldValue && !newValue {
                 knowledgePointFiltersBySource[scope.reviewSource] = []
@@ -1942,6 +1936,12 @@ struct LibraryView: View {
                     Image(systemName: "plus").font(.system(size: 11, weight: .bold)).frame(width: 29, height: 29)
                         .background(Color.primary.opacity(0.055), in: Circle())
                 }.buttonStyle(.plain)
+            }
+        }
+        .onChange(of: availableNoteTypes.map(\.name)) { _, names in
+            if kind == .notes, !selectedTag.isEmpty, !names.contains(selectedTag) {
+                selectedTag = ""
+                renderLimit = 40
             }
         }
     }
