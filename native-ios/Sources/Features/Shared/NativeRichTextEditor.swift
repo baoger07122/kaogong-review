@@ -177,7 +177,7 @@ enum NativeRichTextNoteFormatting {
             if block.includesQuote {
                 text.addAttribute(quoteKey, value: true, range: range)
             }
-            let boxInset = block.includesCallout ? NoteParagraphMetrics.calloutInset : 0
+            let boxInset = block.includesCallout ? NoteParagraphMetrics.calloutInset : (block.includesQuote ? 14 : 0)
             style.headIndent = boxInset
             style.firstLineHeadIndent = style.headIndent
             style.tailIndent = -boxInset
@@ -5975,8 +5975,6 @@ private struct RichTextTextView: UIViewRepresentable {
                 style.tailIndent = CGFloat(indent.tailIndent)
             }
             if quoted {
-                style.headIndent = max(style.headIndent, 14)
-                style.firstLineHeadIndent = max(style.firstLineHeadIndent, 14)
                 style.paragraphSpacing = max(style.paragraphSpacing, 5)
                 result.addAttribute(NativeRichTextNoteFormatting.quoteKey, value: true, range: paragraphRange)
                 NativeRichTextNoteFormatting.removeNeutralQuoteBackground(in: result, range: paragraphRange)
