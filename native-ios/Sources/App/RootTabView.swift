@@ -70,6 +70,7 @@ struct RootTabView: View {
     @State private var selection: RootTab = .home
     @State private var selectionGeneration = 0
     @State private var homePath: [AppRoute] = []
+    @State private var libraryPath: [LibraryRoute] = []
     @State private var shenlunPath: [ShenlunWorkspaceRoute] = []
     @State private var settingsPath: [SettingsRoute] = []
     @State private var isReviewSessionActive = false
@@ -85,6 +86,14 @@ struct RootTabView: View {
             }
             .environment(\.rootWindowTopInset, window.safeAreaInsets.top)
             .environment(\.rootTabSelection, $selection)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let recordID = NativeRichTextWrongQuestionURL.recordID(from: url) else { return .systemAction }
+                selectTab(.library)
+                if case .detail(kind: .errors, recordID: let currentID, cardEntry: _)? = libraryPath.last,
+                   currentID == recordID { return .handled }
+                libraryPath.append(.detail(kind: .errors, recordID: recordID))
+                return .handled
+            })
         }
         .tint(AppTheme.accent)
         .overlay { LibraryDoodleRootOverlay(session: libraryDoodleSession) }
@@ -143,7 +152,7 @@ struct RootTabView: View {
                 .environment(\.rootTabBarIsVisible, homePath.isEmpty)
                 .toolbar(homePath.isEmpty ? .visible : .hidden, for: .tabBar)
         case .library:
-            LibraryTabNavigationStack()
+            LibraryTabNavigationStack(path: $libraryPath)
                 .environmentObject(libraryDoodleSession)
         case .shenlun:
             NavigationStack(path: $shenlunPath) {
@@ -170,7 +179,7 @@ struct RootTabView: View {
 }
 
 private struct LibraryTabNavigationStack: View {
-    @State private var path: [LibraryRoute] = []
+    @Binding var path: [LibraryRoute]
 
     var body: some View {
         NavigationStack(path: $path) { LibraryView(navigationPath: $path) }

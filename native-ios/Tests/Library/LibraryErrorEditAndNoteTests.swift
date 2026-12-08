@@ -6,6 +6,39 @@ import XCTest
 
 @MainActor
 final class LibraryErrorEditAndNoteTests: XCTestCase {
+    func testWrongQuestionLinksSurviveTableCodingAndStructuralEdits() throws {
+        let first = RichTextWrongQuestionLink(id: "legacy/甲 ①", title: "第一题")
+        let second = RichTextWrongQuestionLink(id: "error-2", title: "第二题")
+        let cell = RichTextTable.Cell(row: 1, column: 1)
+        var table = try JSONDecoder().decode(
+            RichTextTable.self,
+            from: Data(#"{"id":"8AF57E69-6B01-4499-A460-0B8B059E3228","cells":[["标题","说明"],["考点","原文🙂"]]}"#.utf8)
+        )
+        XCTAssertNil(table.cellLinks)
+        let caret = table.insertWrongQuestionLinks([first, second, first], at: cell, offset: "原文🙂".utf16.count)
+        XCTAssertEqual(table.cells[1][1], "原文🙂\n第一题\n第二题")
+        XCTAssertEqual(caret, table.cells[1][1].utf16.count)
+        XCTAssertEqual(table.cellLinks?.map(\.recordID), [first.id, second.id])
+        let firstURL = try XCTUnwrap(first.url)
+        XCTAssertEqual(NativeRichTextWrongQuestionURL.recordID(from: firstURL), first.id)
+        let noteURL = try XCTUnwrap(URL(string: "kaogong-review://record/notes/not-an-error"))
+        XCTAssertNil(NativeRichTextWrongQuestionURL.recordID(from: noteURL))
+        XCTAssertTrue(NativeRichTextFallbackParser.parse("<a href=\"\(firstURL.absoluteString)\">第一题</a>").contains {
+            if case let .styledText(_, style) = $0 { return style.link == firstURL }
+            return false
+        })
+
+        table = try JSONDecoder().decode(RichTextTable.self, from: JSONEncoder().encode(table))
+        table.replaceText(at: cell, with: "补充" + table.cells[1][1])
+        XCTAssertEqual(table.cellLinks?.map(\.location), [7, 11])
+        XCTAssertNotNil(table.apply(.addRow, at: .init(row: 0, column: 0)))
+        XCTAssertNotNil(table.apply(.addColumn, at: .init(row: 0, column: 0)))
+        XCTAssertEqual(table.cellLinks?.map(\.row), [2, 2])
+        XCTAssertEqual(table.cellLinks?.map(\.column), [2, 2])
+        XCTAssertNotNil(table.apply(.removeColumn, at: .init(row: 2, column: 2)))
+        XCTAssertNil(table.cellLinks)
+    }
+
     func testNoteListSeparatesModulesAndKeepsLegacyNotesInSubjectOverview() {
         let logic = StoredRecord(
             collection: "notes", recordID: "logic", payload: Data(#"{"reviewSource":"mock"}"#.utf8),

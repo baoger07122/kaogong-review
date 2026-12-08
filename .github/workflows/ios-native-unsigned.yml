@@ -417,6 +417,7 @@ jobs:
             -parallel-testing-enabled NO \
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteSavesOnlyWhenDoneIsTapped \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1
@@ -776,7 +777,7 @@ jobs:
             INTERACTION_LINE="- Interactive acceptance remains to be confirmed on an iPad. See the implementation specifications for the relevant scenarios."
           fi
           if [ "$RUN_LIBRARY_UI_TESTS" = "true" ]; then
-            LIBRARY_UI_TEST_LINE="- Library simulator interaction: save-to-detail and inline note editing passed."
+            LIBRARY_UI_TEST_LINE="- Library simulator interaction: manual-save, save-to-detail and inline note editing passed."
           else
             LIBRARY_UI_TEST_LINE="- Library simulator interaction: not selected for this source change."
           fi

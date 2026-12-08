@@ -1,5 +1,33 @@
 import Foundation
 
+enum NativeRichTextWrongQuestionURL {
+    static func make(for recordID: String) -> URL? {
+        guard !recordID.isEmpty,
+              recordID.rangeOfCharacter(from: .controlCharacters) == nil,
+              let encoded = recordID.addingPercentEncoding(
+                withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%?#"))
+              ) else { return nil }
+        var components = URLComponents()
+        components.scheme = "kaogong-review"
+        components.host = "record"
+        components.percentEncodedPath = "/errors/" + encoded
+        return components.url
+    }
+
+    static func recordID(from url: URL) -> String? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "kaogong-review", parts.host == "record",
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil else { return nil }
+        let prefix = "/errors/"
+        guard parts.percentEncodedPath.hasPrefix(prefix) else { return nil }
+        let encoded = parts.percentEncodedPath.dropFirst(prefix.count)
+        guard !encoded.contains("/"), let id = String(encoded).removingPercentEncoding,
+              Self.make(for: id) != nil else { return nil }
+        return id
+    }
+}
+
 enum NativeRichTextFallbackImageLimits {
     static let maximumDataURLBytes = 4 * 1024 * 1024
     static let maximumDecodedBytes = 4 * 1024 * 1024
@@ -677,7 +705,8 @@ enum NativeRichTextFallbackParser {
         guard let value = attributeValue(named: "href", in: tag),
               let url = URL(string: decodeEntities(value)),
               let scheme = url.scheme?.lowercased(),
-              ["https", "http", "mailto", "tel"].contains(scheme) else { return nil }
+              ["https", "http", "mailto", "tel"].contains(scheme)
+                || NativeRichTextWrongQuestionURL.recordID(from: url) != nil else { return nil }
         return url
     }
 

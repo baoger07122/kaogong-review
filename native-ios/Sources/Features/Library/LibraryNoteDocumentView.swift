@@ -42,19 +42,19 @@ struct LibraryNoteDocumentView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
-    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isTitleFocused: Bool
     @StateObject private var editorSession = NativeRichTextEditorSession()
     @State private var editorSessionID = UUID()
     @State private var baseline: LibraryRecordDraft
     @State private var fields: Fields
     @State private var savedFields: Fields
+    @State private var restoredDraft: Bool
     @State private var preparedBody: (html: String, text: NSAttributedString)?
     @State private var readableBody: NativeRichTextDisplayRenderResult?
     @State private var quantityModules: [String] = []
-    @State private var saveTask: Task<Bool, Never>?
+    @State private var isSaving = false
     @State private var saveError: String?
-    @State private var isLeaving = false
+    @State private var isResolvingInput = false
     @State private var confirmsDelete = false
     @State private var confirmsDiscard = false
     private let scope: LibraryScope
@@ -65,13 +65,14 @@ struct LibraryNoteDocumentView: View {
         if record == nil { draft.id = "note_\(UUID().uuidString.lowercased())" }
         _baseline = State(initialValue: draft)
         _savedFields = State(initialValue: Fields(draft))
-        if record == nil, let previous = LibraryDraftStore.load(kind: .notes, scope: scope) {
-            previous.applying(to: &draft)
-        }
+        let previous = record == nil ? LibraryDraftStore.load(kind: .notes, scope: scope) : nil
+        _restoredDraft = State(initialValue: previous != nil)
+        previous?.applying(to: &draft)
         _fields = State(initialValue: Fields(draft))
     }
 
     private var hasSavedRecord: Bool { baseline.originalPayload != nil }
+    private var isBusy: Bool { isResolvingInput || isSaving }
     private var needsSave: Bool {
         fields != savedFields && (hasSavedRecord || fields.hasContent)
     }
@@ -90,11 +91,9 @@ struct LibraryNoteDocumentView: View {
                     VStack(alignment: .leading, spacing: 2) { classification(fitsSingleRow: false) }
                 }
                 if let saveError {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(saveError).foregroundStyle(AppTheme.warning)
-                        Button("重试") { Task { await savePending() } }
-                    }
-                    .font(AppTheme.auxiliaryFont)
+                    Text(saveError)
+                        .font(AppTheme.auxiliaryFont)
+                        .foregroundStyle(AppTheme.warning)
                 }
                 noteBody
             }
@@ -102,7 +101,7 @@ struct LibraryNoteDocumentView: View {
             .padding(.vertical, 14)
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
-            .disabled(isLeaving)
+            .disabled(isBusy)
         }
         .background(Color.white.ignoresSafeArea())
         .toolbarBackground(Color.white, for: .navigationBar)
@@ -112,11 +111,11 @@ struct LibraryNoteDocumentView: View {
         .navigationTitle("笔记")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
-        .interactiveDismissDisabled(needsSave || saveTask != nil)
+        .interactiveDismissDisabled(needsSave || isBusy)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(action: leave) { Label("返回", systemImage: "chevron.left").labelStyle(.iconOnly) }
-                    .disabled(isLeaving)
+                    .disabled(isBusy)
                     .accessibilityIdentifier("library-note-document-back")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -124,13 +123,19 @@ struct LibraryNoteDocumentView: View {
                     .font(AppTheme.auxiliaryFont)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("library-note-document-save-status")
+                Button("完成", action: finishEditing)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(isBusy || (preparedBody == nil && readableBody == nil)
+                        || editorSession.isMediaOperationInProgress || editorSession.isAuxiliaryPanelPresented)
+                    .accessibilityIdentifier("library-note-document-done")
                 if hasSavedRecord {
                     Menu {
                         Button("删除笔记", role: .destructive) { confirmsDelete = true }
                     } label: {
                         Label("笔记选项", systemImage: "ellipsis").labelStyle(.iconOnly)
                     }
-                    .disabled(saveTask != nil || isLeaving)
+                    .disabled(isBusy)
                 }
             }
         }
@@ -150,39 +155,10 @@ struct LibraryNoteDocumentView: View {
             })
             quantityModules = QuantityQuestionTypeRepository.types(records: (try? modelContext.fetch(descriptor)) ?? [])
         }
-        .task(id: fields) {
-            guard needsSave, !isLeaving else { return }
-            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
-            guard !isLeaving else { return }
-            await savePending()
-        }
-        .onChange(of: fields) { previous, value in
-            guard !hasSavedRecord else { return }
-            if value.hasContent {
-                var draft = value.applying(to: baseline)
-                draft.title = value.title
-                LibraryDraftStore.save(LibraryDraftSnapshot(draft), kind: .notes, scope: scope)
-            } else if previous.hasContent {
-                LibraryDraftStore.clear(kind: .notes, scope: scope)
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .background, !isLeaving else { return }
-            isTitleFocused = false
-            editorSession.commitCompositionIfNeeded()
-            if editorSession.canFinishEditing {
-                editorSession.endEditing { html in
-                    if let html { fields.content = html }
-                    Task { await savePending() }
-                }
-            } else {
-                Task { await savePending() }
-            }
-        }
     }
 
     private var saveStatus: String {
-        if saveTask != nil { return "保存中…" }
+        if isSaving { return "保存中…" }
         if saveError != nil { return "保存失败" }
         if needsSave { return "未保存" }
         return hasSavedRecord ? "已保存" : ""
@@ -299,37 +275,56 @@ struct LibraryNoteDocumentView: View {
     }
 
     private func leave() {
-        guard !isLeaving else { return }
+        resolveEditorContents {
+            if needsSave {
+                confirmsDiscard = true
+            } else {
+                discardAndLeave()
+            }
+        }
+    }
+
+    private func finishEditing() {
+        resolveEditorContents {
+            guard needsSave else { return }
+            let snapshot = fields
+            isSaving = true
+            Task { await save(snapshot) }
+        }
+    }
+
+    private func resolveEditorContents(then action: @escaping () -> Void) {
+        guard !isBusy else { return }
         editorSession.commitCompositionIfNeeded()
         guard editorSession.canFinishEditing else {
             saveError = "请先完成正在输入的内容或关闭当前编辑面板。"
             return
         }
-        isLeaving = true
+        saveError = nil
+        isResolvingInput = true
         isTitleFocused = false
         editorSession.endEditing { html in
+            isResolvingInput = false
             guard html != nil || preparedBody == nil else {
-                isLeaving = false
-                saveError = "当前正文还未提交。请完成输入后再返回。"
+                saveError = "当前正文还未提交，请完成输入后重试。"
                 return
             }
             if let html { fields.content = html }
-            Task { @MainActor in
-                await Task.yield()
-                let saved = await savePending()
-                isLeaving = false
-                if saved {
-                    dismiss()
-                } else {
-                    confirmsDiscard = true
-                }
-            }
+            action()
         }
     }
 
     private func discardAndLeave() {
-        if !hasSavedRecord { LibraryDraftStore.clear(kind: .notes, scope: scope) }
-        dismiss()
+        guard restoredDraft else {
+            dismiss()
+            return
+        }
+        isResolvingInput = true
+        Task {
+            await LibraryDraftStore.clearAndWait(kind: .notes, scope: scope)
+            isResolvingInput = false
+            dismiss()
+        }
     }
 
     private func storedNote() throws -> StoredRecord? {
@@ -339,41 +334,30 @@ struct LibraryNoteDocumentView: View {
         return try modelContext.fetch(descriptor).first
     }
 
-    @discardableResult
-    private func savePending() async -> Bool {
-        while let saveTask {
-            guard await saveTask.value else { return false }
-        }
-        guard !Task.isCancelled else { return false }
-        guard needsSave else { return true }
-        let snapshot = fields
+    private func save(_ snapshot: Fields) async {
+        defer { isSaving = false }
         let wasNew = !hasSavedRecord
-        let task = Task { @MainActor in
-            defer { saveTask = nil }
-            saveError = nil
-            do {
-                let stored = try storedNote()
-                guard (stored != nil) == !wasNew else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
-                let draft = snapshot.applying(to: baseline)
-                try await LibraryRecordRepository.save(
-                    kind: .notes, draft: draft, records: stored.map { [$0] } ?? [], context: modelContext
-                )
-                guard let saved = try storedNote() else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
-                baseline = LibraryRecordDraft(kind: .notes, scope: scope, record: saved)
-                savedFields = snapshot
-                if wasNew { LibraryDraftStore.clear(kind: .notes, scope: scope) }
-                return true
-            } catch {
-                saveError = error.localizedDescription
-                return false
+        do {
+            let stored = try storedNote()
+            guard (stored != nil) == !wasNew else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
+            let draft = snapshot.applying(to: baseline)
+            try await LibraryRecordRepository.save(
+                kind: .notes, draft: draft, records: stored.map { [$0] } ?? [], context: modelContext
+            )
+            guard let saved = try storedNote() else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
+            baseline = LibraryRecordDraft(kind: .notes, scope: scope, record: saved)
+            savedFields = snapshot
+            if restoredDraft {
+                await LibraryDraftStore.clearAndWait(kind: .notes, scope: scope)
+                restoredDraft = false
             }
+        } catch {
+            saveError = error.localizedDescription
         }
-        saveTask = task
-        return await task.value
     }
 
     private func deleteNote() {
-        guard saveTask == nil else { return }
+        guard !isBusy else { return }
         do {
             guard let record = try storedNote(), record.payload == baseline.originalPayload else {
                 throw LibraryRecordSaveError.recordChanged(baseline.id)

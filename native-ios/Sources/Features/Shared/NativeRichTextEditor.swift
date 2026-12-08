@@ -299,6 +299,7 @@ private enum RichTextCommandKind: Equatable {
     case image(String, NativeRichTextInsertionTarget)
     case formula(RichTextFormula)
     case internalLink(RichTextInternalLink)
+    case wrongQuestionLinks([RichTextWrongQuestionLink], RichTextWrongQuestionLinkTarget)
     case link(String)
     case undo, redo
 }
@@ -491,6 +492,16 @@ private struct RichTextTableEditTarget: Equatable {
     let attachmentInstanceID: UUID?
     let range: NSRange
     let revision: UInt64
+}
+
+private enum RichTextWrongQuestionLinkTarget: Equatable {
+    case body(NativeRichTextInsertionTarget)
+    case cell(RichTextTableEditTarget, RichTextTable.Cell, Int)
+}
+
+private struct RichTextWrongQuestionLinkRequest: Identifiable {
+    let id = UUID()
+    let target: RichTextWrongQuestionLinkTarget
 }
 
 private struct RichTextTableEditorRequest: Identifiable {
@@ -753,6 +764,8 @@ struct NativeRichTextEditor: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var internalLinkPicker: InternalLinkPickerRequest?
+    @State private var wrongQuestionLinkPicker: RichTextWrongQuestionLinkRequest?
+    @State private var pendingWrongQuestionLinks: ([RichTextWrongQuestionLink], RichTextWrongQuestionLinkTarget)?
     @State private var isEditing = false
     @State private var toolbarPage: RichTextToolbarPage = .main
     @State private var selectionState = RichTextSelectionState()
@@ -807,6 +820,8 @@ struct NativeRichTextEditor: View {
                 selectionState: $selectionState,
                 internalLinks: internalLinks,
                 onOpenInternalLink: onOpenInternalLink,
+                onOpenWrongQuestionLink: { openURL($0) },
+                onRequestWrongQuestionLinks: mode == .full ? presentWrongQuestionLinks : nil,
                 onFocusReady: onFocusReady,
                 onCaretChange: onCaretChange,
                 onInlineBlockError: { activeAlert = .blockError($0) },
@@ -870,6 +885,13 @@ struct NativeRichTextEditor: View {
         .sheet(item: $internalLinkPicker, onDismiss: { activeEditorSession.setAuxiliaryPanelPresented(false) }) { _ in
             RichTextInternalLinkPicker(links: internalLinks) { link in
                 command = RichTextCommand(kind: .internalLink(link))
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $wrongQuestionLinkPicker, onDismiss: insertPickedWrongQuestionLinks) { request in
+            RichTextWrongQuestionLinkPicker { links in
+                pendingWrongQuestionLinks = (links, request.target)
+                wrongQuestionLinkPicker = nil
             }
             .presentationDetents([.medium, .large])
         }
@@ -986,10 +1008,37 @@ struct NativeRichTextEditor: View {
                 formatButton(.redo, "arrow.uturn.forward", disabled: !selectionState.canRedo)
                 if mode == .full {
                     paragraphMenu
+                    toolbarButton("link", label: "错题链接") { openWrongQuestionLinkPicker() }
                     insertMenu
                 }
             }
         }
+    }
+
+    private func openWrongQuestionLinkPicker() {
+        activeEditorSession.commitCompositionIfNeeded()
+        guard let target = activeEditorSession.captureInsertionTarget(
+            expectedDocumentID: activeEditorDocumentID, expectedSessionID: activeEditorSessionID
+        ) else { return }
+        presentWrongQuestionLinks(at: .body(target))
+    }
+
+    private func presentWrongQuestionLinks(at target: RichTextWrongQuestionLinkTarget) {
+        guard activeEditorSession.canFinishEditing else { return }
+        activeEditorSession.setAuxiliaryPanelPresented(true)
+        wrongQuestionLinkPicker = RichTextWrongQuestionLinkRequest(target: target)
+    }
+
+    private func insertPickedWrongQuestionLinks() {
+        guard let (links, target) = pendingWrongQuestionLinks else {
+            activeEditorSession.setAuxiliaryPanelPresented(false)
+            return
+        }
+        pendingWrongQuestionLinks = nil
+        command = RichTextCommand(kind: .wrongQuestionLinks(links, target), completion: { result in
+            activeEditorSession.setAuxiliaryPanelPresented(false)
+            if case .failure(let error) = result { activeAlert = .blockError(error.localizedDescription) }
+        })
     }
 
     @MainActor
@@ -1485,7 +1534,41 @@ final class NativeRichTextEditorSession: ObservableObject {
 }
 
 @MainActor
+private func nativeWrongQuestionURL(at point: CGPoint, in view: UITextView) -> URL? {
+    guard let position = view.closestPosition(to: point) else { return nil }
+    let offset = view.offset(from: view.beginningOfDocument, to: position)
+    for index in [offset, offset - 1] where (0..<view.textStorage.length).contains(index) {
+        let value = view.textStorage.attribute(.link, at: index, effectiveRange: nil)
+        guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)),
+              NativeRichTextWrongQuestionURL.recordID(from: url) != nil,
+              let start = view.position(from: view.beginningOfDocument, offset: index),
+              let end = view.position(from: start, offset: 1),
+              let range = view.textRange(from: start, to: end),
+              view.firstRect(for: range).contains(point) else { continue }
+        return url
+    }
+    return nil
+}
+
+@MainActor
+private func includesWrongQuestionLinks(in text: NSAttributedString) -> Bool {
+    var found = false
+    text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
+        let value = attributes[.link]
+        let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+        if url.flatMap(NativeRichTextWrongQuestionURL.recordID(from:)) != nil
+            || (attributes[.attachment] as? NativeTableAttachment)?.table.cellLinks?.isEmpty == false {
+            found = true
+            stop.pointee = true
+        }
+    }
+    return found
+}
+
+@MainActor
 struct NativeRichTextDisplay: UIViewRepresentable {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.openURL) private var openURL
     let html: String
     var minHeight: CGFloat = 0
     var tableAppearance: NativeRichTextTableAppearance = .system
@@ -1558,6 +1641,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         var lastRequiresPreparedSnapshot = false
         var lastTableDisplayWidth: CGFloat?
         var fallbackReportedHTML: String?
+        var hasWrongQuestionLinks = false
 
         init(parent: NativeRichTextDisplay) {
             self.parent = parent
@@ -1578,13 +1662,21 @@ struct NativeRichTextDisplay: UIViewRepresentable {
             let point = recognizer.location(in: view)
             guard let position = view.closestPosition(to: point) else { return }
             let offset = view.offset(from: view.beginningOfDocument, to: position)
+            let hit = NativeTableAttachment.hitTest(point, in: view, near: offset)
+            let tableLink = hit.flatMap {
+                $0.attachment.wrongQuestionLink(at: point, in: view, hitRange: $0.range, cell: $0.cell)
+            }
+            if let url = tableLink ?? nativeWrongQuestionURL(at: point, in: view) {
+                parent.openURL(url)
+                return
+            }
+            guard let onTapTextOffset = parent.onTapTextOffset else { return }
             let snapshot = view.attributedText.map { $0.copy() as? NSAttributedString ?? $0 }
                 ?? NSAttributedString(string: "")
-            if parent.noteFormatting, parent.tableAppearance == .libraryContent,
-               let hit = NativeTableAttachment.hitTest(point, in: view, near: offset) {
-                parent.onTapTextOffset?(hit.range.location, snapshot, view.bounds.width, hit.cell)
+            if parent.noteFormatting, parent.tableAppearance == .libraryContent, let hit {
+                onTapTextOffset(hit.range.location, snapshot, view.bounds.width, hit.cell)
             } else {
-                parent.onTapTextOffset?(max(0, min(offset, snapshot.length)), snapshot, view.bounds.width, nil)
+                onTapTextOffset(max(0, min(offset, snapshot.length)), snapshot, view.bounds.width, nil)
             }
         }
     }
@@ -2420,6 +2512,8 @@ private struct RichTextTextView: UIViewRepresentable {
     @Binding var selectionState: RichTextSelectionState
     let internalLinks: [RichTextInternalLink]
     let onOpenInternalLink: ((RichTextInternalLink) -> Void)?
+    let onOpenWrongQuestionLink: (URL) -> Void
+    let onRequestWrongQuestionLinks: ((RichTextWrongQuestionLinkTarget) -> Void)?
     let onFocusReady: ((UITextView) -> Void)?
     let onCaretChange: ((UITextView) -> Void)?
     let onInlineBlockError: (String) -> Void
@@ -4357,6 +4451,8 @@ private struct RichTextTextView: UIViewRepresentable {
                 restoreSelection = false
             case let .formula(formula): upsertFormula(formula, view: view, range: range); restoreSelection = false
             case let .internalLink(link): insertInternalLink(link, view: view, range: range); restoreSelection = false
+            case let .wrongQuestionLinks(links, target):
+                return insertWrongQuestionLinks(links, at: target, in: view)
             case let .link(target): addLink(target, view: view, range: range); restoreSelection = false
             case .undo: view.undoManager?.undo(); restoreSelection = false
             case .redo: view.undoManager?.redo(); restoreSelection = false
@@ -4411,6 +4507,58 @@ private struct RichTextTextView: UIViewRepresentable {
             replaceAttributed(insertion, in: range, view: view)
         }
 
+        private func insertWrongQuestionLinks(
+            _ links: [RichTextWrongQuestionLink],
+            at target: RichTextWrongQuestionLinkTarget,
+            in view: UITextView
+        ) -> Result<Void, NativeRichTextEditorError> {
+            switch target {
+            case let .body(target):
+                guard connectedSession?.matches(target) == true,
+                      target.revision == documentRevision,
+                      validSelection(target.range, in: view) else { return .failure(.invalidSelection) }
+                var offset = NSMaxRange(target.range)
+                if offset < view.textStorage.length {
+                    var existingRange = NSRange()
+                    if view.textStorage.attribute(.link, at: offset, effectiveRange: &existingRange) != nil,
+                       offset > existingRange.location { offset = NSMaxRange(existingRange) }
+                }
+                guard let insertion = RichTextWrongQuestionInsertion(links: links, source: view.textStorage.string, offset: offset)
+                else { return .failure(.invalidSelection) }
+                let attributes = view.typingAttributes.filter { ![.link, .underlineStyle, .foregroundColor, .attachment].contains($0.key) }
+                let text = NSMutableAttributedString(string: insertion.text, attributes: attributes)
+                for span in insertion.spans {
+                    guard let url = span.link.url else { continue }
+                    text.addAttributes(Self.wrongQuestionLinkAttributes(url), range: span.range)
+                }
+                guard replaceAttributed(text, in: NSRange(location: offset, length: 0), view: view)
+                else { return .failure(.invalidSelection) }
+                view.selectedRange = NSRange(location: insertion.caret, length: 0)
+                view.typingAttributes = attributes
+                rememberSelection(view.selectedRange)
+            case let .cell(target, cell, offset):
+                guard target.revision == documentRevision,
+                      let attachment = inlineAttachment(at: target, in: view)
+                else { return .failure(.tableTargetChanged) }
+                var table = attachment.table
+                guard let caret = table.insertWrongQuestionLinks(links, at: cell, offset: offset)
+                else { return .failure(.tablePayloadTooLarge) }
+                let result = upsertTable(table, view: view, target: target)
+                guard case .success = result, let updated = parent.tableEditTarget else { return result }
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let self, let view, self.documentRevision == updated.revision else { return }
+                    self.editInlineBlock(at: updated, cell: cell, in: view, caretOffset: caret)
+                }
+            }
+            userEditRevision &+= 1
+            _ = publishNow(view)
+            return .success(())
+        }
+
+        private static func wrongQuestionLinkAttributes(_ url: URL) -> [NSAttributedString.Key: Any] {
+            [.link: url, .foregroundColor: UIColor.systemBlue, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        }
+
         func textView(
             _ textView: UITextView,
             shouldInteractWith URL: URL,
@@ -4418,6 +4566,12 @@ private struct RichTextTextView: UIViewRepresentable {
             interaction: UITextItemInteraction
         ) -> Bool {
             guard URL.scheme == "kaogong-review", URL.host == "record" else { return true }
+            if NativeRichTextWrongQuestionURL.recordID(from: URL) != nil {
+                if !textView.isFirstResponder, interaction == .invokeDefaultAction {
+                    parent.onOpenWrongQuestionLink(URL)
+                }
+                return false
+            }
             let parts = URL.pathComponents.filter { $0 != "/" }
             guard parts.count == 2,
                   let link = parent.internalLinks.first(where: { $0.collection == parts[0] && $0.recordID == parts[1] })
@@ -4453,6 +4607,10 @@ private struct RichTextTextView: UIViewRepresentable {
             guard recognizer.state == .ended, let view = recognizer.view as? UITextView,
                   connectedSession?.isInputLocked != true, view.markedTextRange == nil else { return }
             let point = recognizer.location(in: view)
+            if !view.isFirstResponder, inlineBlockEdit == nil, let url = nativeWrongQuestionURL(at: point, in: view) {
+                parent.onOpenWrongQuestionLink(url)
+                return
+            }
             let editRevision = userEditRevision
             let sessionID = parent.editorSessionID
             DispatchQueue.main.async { [weak self, weak view] in
@@ -4475,6 +4633,11 @@ private struct RichTextTextView: UIViewRepresentable {
             let point = recognizer.location(in: view)
             if parent.usesInlineBlockEditing {
                 guard let hit = NativeTableAttachment.hitTest(point, in: view) else { return }
+                if !view.isFirstResponder, inlineBlockEdit == nil,
+                   let url = hit.attachment.wrongQuestionLink(at: point, in: view, hitRange: hit.range, cell: hit.cell) {
+                    parent.onOpenWrongQuestionLink(url)
+                    return
+                }
                 editInlineBlock(
                     at: makeTableEditTarget(for: hit.attachment, range: hit.range),
                     cell: hit.cell, in: view, caretNear: point
@@ -4635,6 +4798,19 @@ private struct RichTextTextView: UIViewRepresentable {
             let spacing = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
             var items = [menu, spacing]
             if !table.isFlowchart {
+                if parent.onRequestWrongQuestionLinks != nil {
+                    let link = UIAction(title: "错题链接", image: UIImage(systemName: "link")) { [weak self, weak body] _ in
+                        guard let self, let body, let edit = self.inlineBlockEdit,
+                              edit.cell == cell, self.commitInlineBlockField(in: body),
+                              let attachment = self.inlineAttachment(at: edit.target, in: body) else { return }
+                        let target = self.makeTableEditTarget(for: attachment, range: edit.target.range)
+                        self.parent.onRequestWrongQuestionLinks?(.cell(target, cell, NSMaxRange(edit.field.selectedRange)))
+                    }
+                    let item = UIBarButtonItem(title: nil, image: link.image, primaryAction: link, menu: nil)
+                    item.accessibilityLabel = "错题链接"
+                    item.accessibilityIdentifier = "native-wrong-question-links-cell"
+                    items.append(item)
+                }
                 items += [
                     inlineVerticalNavigationButton(table: table, cell: cell, offset: -1, body: body),
                     inlineVerticalNavigationButton(table: table, cell: cell, offset: 1, body: body),
@@ -6741,6 +6917,34 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         return Self.cellAttributedString(table, row: cell.row, column: cell.column, appearance: appearance)
     }
 
+    @MainActor
+    func wrongQuestionLink(at point: CGPoint, in view: UITextView, hitRange: NSRange, cell: RichTextTable.Cell) -> URL? {
+        guard !table.isFlowchart,
+              table.cellLinks?.contains(where: { $0.row == cell.row && $0.column == cell.column }) == true,
+              let attachmentFrame = frame(in: view, at: hitRange.location),
+              let field = frame(for: cell) else { return nil }
+        let inset = appearance.tableCellVerticalInset
+        let bottomInset = appearance.usesHorizontalTableRules ? inset : 3
+        let contentFrame = CGRect(
+            x: attachmentFrame.minX + field.minX + 7, y: attachmentFrame.minY + field.minY + inset,
+            width: max(1, field.width - 14), height: max(20, field.height - inset - bottomInset)
+        )
+        guard contentFrame.contains(point) else { return nil }
+        let storage = NSTextStorage(attributedString: content(for: cell))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: contentFrame.size)
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let location = CGPoint(x: point.x - contentFrame.minX, y: point.y - contentFrame.minY)
+        let glyph = layout.glyphIndex(for: location, in: container)
+        guard glyph < layout.numberOfGlyphs,
+              layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(location)
+        else { return nil }
+        let offset = layout.characterIndexForGlyph(at: glyph)
+        return storage.attribute(.link, at: offset, effectiveRange: nil) as? URL
+    }
+
     private func redraw() {
         let height: CGFloat
         if table.isFlowchart, table.columnCount == 2, table.cells.allSatisfy({ $0.count == 2 }) {
@@ -6979,6 +7183,13 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
                   range.location <= value.length,
                   range.length <= value.length - range.location else { continue }
             value.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize, weight: .bold), range: NSRange(location: range.location, length: range.length))
+        }
+        for link in table.cellLinks ?? [] where link.row == row && link.column == column {
+            guard let url = NativeRichTextWrongQuestionURL.make(for: link.recordID) else { continue }
+            value.addAttributes(
+                [.link: url, .foregroundColor: UIColor.systemBlue, .underlineStyle: NSUnderlineStyle.single.rawValue],
+                range: NSRange(location: link.location, length: link.length)
+            )
         }
         return value
     }
@@ -7259,6 +7470,17 @@ private struct RichTextTableEditor: View {
                         .disabled(isSaving)
                 }
             }
+        }
+        .sheet(isPresented: $showsLinkPicker) {
+            RichTextWrongQuestionLinkPicker { links in
+                guard let linkCell, table.contains(linkCell) else { return }
+                let end = table.cells[linkCell.row][linkCell.column].utf16.count
+                if table.insertWrongQuestionLinks(links, at: linkCell, offset: end) == nil {
+                    errorMessage = "单元格内容过长，未插入链接。"
+                } else { errorMessage = nil }
+                showsLinkPicker = false
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 

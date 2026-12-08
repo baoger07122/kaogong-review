@@ -2,6 +2,55 @@ import XCTest
 
 final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
+    func testIndependentNoteSavesOnlyWhenDoneIsTapped() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { app.terminate() }
+        app.launch()
+
+        let library = app.buttons["root-tab-library"].firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 60))
+        if !library.isSelected { library.tap() }
+        let notes = app.buttons["library-kind-笔记"].firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout: 30))
+        if !notes.isSelected { notes.tap() }
+        let add = app.buttons["library-add-record"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 30))
+        add.tap()
+
+        let title = app.descendants(matching: .any)["library-note-document-title"].firstMatch
+        let status = app.staticTexts["library-note-document-save-status"]
+        let done = app.buttons["library-note-document-done"]
+        let back = app.buttons["library-note-document-back"]
+        let savedTitle = "Manual note " + String(UUID().uuidString.prefix(8))
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeText(savedTitle)
+
+        let autoSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已保存"), object: status)
+        autoSave.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [autoSave], timeout: 2), .completed)
+        XCTAssertEqual(status.label, "未保存")
+        XCTAssertTrue(done.waitForExistence(timeout: 5) && done.isEnabled)
+        done.tap()
+        let manualSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已保存"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [manualSave], timeout: 10), .completed)
+        XCTAssertTrue(title.exists, "保存后应停留在笔记页")
+
+        title.tap()
+        title.typeText("changed")
+        back.tap()
+        let discard = app.buttons["放弃未保存的修改并返回"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", savedTitle)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, savedTitle, "放弃后应恢复上次手动保存的标题")
+    }
+
+    @MainActor
     func testOneCharacterDoneAndTopAlignedEditor() throws {
         continueAfterFailure = false
         let app = openQuestionWithEmptyNote()

@@ -1144,6 +1144,11 @@ struct LibraryRecordDetailView: View {
                 Label("编辑错题", systemImage: "pencil")
             }
             .disabled(pendingEditorRequestID != nil)
+            if let record, let link = NativeRichTextWrongQuestionURL.make(for: record.recordID) {
+                Button("复制错题链接", systemImage: "link") {
+                    UIPasteboard.general.string = link.absoluteString
+                }
+            }
             if record?.dataAnalysisSetID == nil {
                 Button(role: .destructive) {
                     noteSession.finish { saved in
