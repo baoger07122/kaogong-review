@@ -784,6 +784,12 @@ struct NativeRichTextEditor: View {
     private var editorBorderColor: Color {
         documentStyle ? .clear : Color.primary.opacity(0.07)
     }
+    private var editorBorder: some View {
+        RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(
+            editorBorderColor,
+            style: StrokeStyle(lineWidth: 0.7)
+        )
+    }
     private var editorTextSurface: some View {
         VStack(spacing: 0) {
             RichTextTextView(
@@ -838,10 +844,7 @@ struct NativeRichTextEditor: View {
             .padding(.horizontal, documentStyle ? 0 : 5)
         }
         .background(editorBackgroundColor, in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(
-            editorBorderColor,
-            style: StrokeStyle(lineWidth: 0.7)
-        ))
+        .overlay { editorBorder }
     }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
