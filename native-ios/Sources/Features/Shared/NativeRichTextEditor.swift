@@ -784,38 +784,7 @@ struct NativeRichTextEditor: View {
     private var editorBorderColor: Color {
         documentStyle ? .clear : Color.primary.opacity(0.07)
     }
-    private var usesDeferredPhotoPicker: Bool {
-        defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
-    }
-
-    private var activeAlertPresentation: Binding<Bool> {
-        Binding(
-            get: { activeAlert != nil },
-            set: { isPresented in
-                guard !isPresented, activeAlert != nil else { return }
-                if case .linkPrompt? = activeAlert { activeEditorSession.setAuxiliaryPanelPresented(false) }
-                activeAlert = nil
-            }
-        )
-    }
-
-    private var alertTitle: String {
-        switch activeAlert {
-        case .linkPrompt: "添加链接"
-        case .blockError: "无法更新笔记附件"
-        case .imageError, nil: "无法插入图片"
-        }
-    }
-
-    private var alertMessage: String {
-        switch activeAlert {
-        case .linkPrompt: "选中文字后添加链接；没有选中文字时会直接插入链接地址。"
-        case .imageError(let message), .blockError(let message): message
-        case nil: ""
-        }
-    }
-
-    var body: some View {
+    private var editorTextSurface: some View {
         VStack(spacing: 0) {
             RichTextTextView(
                 html: $html,
@@ -862,14 +831,48 @@ struct NativeRichTextEditor: View {
                 editorSessionID: activeEditorSessionID,
                 usesLazyHTMLInitialization: editorSession != nil && editorDocumentID != nil
             )
-                .modifier(NativeDirectionalTextFieldNavigation(
-                    isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
-                ))
-                .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
-                .padding(.horizontal, documentStyle ? 0 : 5)
+            .modifier(NativeDirectionalTextFieldNavigation(
+                isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
+            ))
+            .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
+            .padding(.horizontal, documentStyle ? 0 : 5)
         }
         .background(editorBackgroundColor, in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
         .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(editorBorderColor, lineWidth: 0.7))
+    }
+    private var usesDeferredPhotoPicker: Bool {
+        defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
+    }
+
+    private var activeAlertPresentation: Binding<Bool> {
+        Binding(
+            get: { activeAlert != nil },
+            set: { isPresented in
+                guard !isPresented, activeAlert != nil else { return }
+                if case .linkPrompt? = activeAlert { activeEditorSession.setAuxiliaryPanelPresented(false) }
+                activeAlert = nil
+            }
+        )
+    }
+
+    private var alertTitle: String {
+        switch activeAlert {
+        case .linkPrompt: "添加链接"
+        case .blockError: "无法更新笔记附件"
+        case .imageError, nil: "无法插入图片"
+        }
+    }
+
+    private var alertMessage: String {
+        switch activeAlert {
+        case .linkPrompt: "选中文字后添加链接；没有选中文字时会直接插入链接地址。"
+        case .imageError(let message), .blockError(let message): message
+        case nil: ""
+        }
+    }
+
+    var body: some View {
+        editorTextSurface
         .sheet(item: $tableEditorRequest, onDismiss: {
             tableEditTarget = nil
             selectedTable = nil
