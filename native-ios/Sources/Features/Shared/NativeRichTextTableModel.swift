@@ -225,7 +225,53 @@ struct RichTextTable: Codable, Equatable, Identifiable {
             }
             return nil
         }
+        cellLinks = Self.remappedLinks(
+            cellLinks,
+            in: cell,
+            replacing: NSRange(location: prefix, length: old.length - prefix - suffix),
+            delta: new.length - old.length
+        )
         normalizeBoldRanges()
+        normalizeCellLinks()
+    }
+
+    mutating func insertWrongQuestionLinks(
+        _ links: [RichTextWrongQuestionLink], at cell: Cell, offset: Int
+    ) -> Int? {
+        guard contains(cell), !isFlowchart else { return nil }
+        let text = cells[cell.row][cell.column]
+        let previousLinks = cellLinks
+        let existing = previousLinks?.first {
+            $0.row == cell.row && $0.column == cell.column
+                && $0.location < offset && offset - $0.location < $0.length
+        }
+        let insertionOffset = existing.map { $0.location + $0.length } ?? offset
+        guard let insertion = RichTextWrongQuestionInsertion(links: links, source: text, offset: insertionOffset) else { return nil }
+        let range = NSRange(location: insertionOffset, length: 0)
+        let updated = (text as NSString).replacingCharacters(in: range, with: insertion.text)
+        guard updated.utf8.count <= Self.maximumCellBytes else { return nil }
+        replaceText(at: cell, with: updated)
+        cellLinks = (Self.remappedLinks(previousLinks, in: cell, replacing: range, delta: insertion.text.utf16.count) ?? [])
+            + insertion.spans.map { span in
+                CellLink(row: cell.row, column: cell.column, location: insertionOffset + span.range.location,
+                         length: span.range.length, recordID: span.link.id)
+            }
+        normalizeCellLinks()
+        return insertion.caret
+    }
+
+    private static func remappedLinks(
+        _ links: [CellLink]?, in cell: Cell, replacing range: NSRange, delta: Int
+    ) -> [CellLink]? {
+        let updated = links?.compactMap { link -> CellLink? in
+            guard link.row == cell.row, link.column == cell.column else { return link }
+            if link.location <= range.location, link.length <= range.location - link.location { return link }
+            guard link.location >= NSMaxRange(range) else { return nil }
+            var shifted = link
+            shifted.location += delta
+            return shifted
+        }
+        return updated?.isEmpty == true ? nil : updated
     }
 
     func canApply(_ action: StructureAction, at cell: Cell) -> Bool {
@@ -272,7 +318,27 @@ struct RichTextTable: Codable, Equatable, Identifiable {
                   let column = columns.firstIndex(of: range.column) else { return nil }
             return NativeRichTextPastedBoldRange(row: row, column: column, location: range.location, length: range.length)
         }
+        cellLinks = cellLinks?.compactMap { link in
+            guard let row = rows.firstIndex(of: link.row),
+                  let column = columns.firstIndex(of: link.column) else { return nil }
+            return CellLink(row: row, column: column, location: link.location, length: link.length, recordID: link.recordID)
+        }
+        normalizeCellLinks()
         return Cell(row: row, column: column)
+    }
+
+    mutating func normalizeCellLinks() {
+        guard let cellLinks else { return }
+        let valid = cellLinks.filter { link in
+            let cell = Cell(row: link.row, column: link.column)
+            guard contains(cell), link.location >= 0, link.length > 0,
+                  NativeRichTextWrongQuestionURL.make(for: link.recordID) != nil else { return false }
+            let text = cells[cell.row][cell.column]
+            guard link.location <= text.utf16.count,
+                  link.length <= text.utf16.count - link.location else { return false }
+            return Range(NSRange(location: link.location, length: link.length), in: text) != nil
+        }
+        self.cellLinks = valid.isEmpty ? nil : valid
     }
 
     mutating func normalizeBoldRanges() {
