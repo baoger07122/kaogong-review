@@ -838,7 +838,10 @@ struct NativeRichTextEditor: View {
             .padding(.horizontal, documentStyle ? 0 : 5)
         }
         .background(editorBackgroundColor, in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(editorBorderColor, lineWidth: 0.7))
+        .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(
+            editorBorderColor,
+            style: StrokeStyle(lineWidth: 0.7)
+        ))
     }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
