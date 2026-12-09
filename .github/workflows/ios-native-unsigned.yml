@@ -428,8 +428,31 @@ jobs:
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteSavesOnlyWhenDoneIsTapped \
-            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteTablesSurviveWrongQuestionLinkRoundTrip \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testPastingWebLinkReturnsToResponsiveInlineNote \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Test independent note table link round trip
+        if: needs.plan-native-ios.outputs.library_ui == 'true'
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          # Keep the end-to-end table/link flow isolated: the previous four-case
+          # Library UI group spent 20 minutes in simulator accessibility calls.
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+          xcrun simctl boot "$SIMULATOR_ID"
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          RESULT_PATH=build/LibraryTableLinkRoundTrip.xcresult
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NativeTestDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteTablesSurviveWrongQuestionLinkRoundTrip \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1

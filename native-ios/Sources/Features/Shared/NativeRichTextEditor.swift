@@ -7788,6 +7788,7 @@ private struct RichTextTableEditor: View {
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 44, minHeight: 44)
                             .disabled(currentCell == nil || isSaving)
+                            .accessibilityIdentifier("native-rich-text-table-link-cell")
                         }
                     }
                     if let errorMessage {
@@ -7807,6 +7808,7 @@ private struct RichTextTableEditor: View {
                         .buttonStyle(NativePrimaryButtonStyle())
                         .frame(maxWidth: 210)
                         .disabled(isSaving)
+                        .accessibilityIdentifier("native-rich-text-table-save")
                 }
                 .padding(14)
                 .background(.regularMaterial)
@@ -7977,6 +7979,7 @@ private struct RichTextTableEditor: View {
                                         .background(wholeCellHighlight(row: row, column: column))
                                         .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
                                         .disabled(isSaving)
+                                        .accessibilityIdentifier("native-rich-text-table-cell-\(row)-\(column)")
                                 }
                             }
                         }
@@ -8004,6 +8007,7 @@ private struct RichTextTableEditor: View {
                                 .background(wholeCellHighlight(row: row, column: column))
                                 .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
                                 .disabled(isSaving)
+                                .accessibilityIdentifier("native-rich-text-table-cell-\(row)-\(column)")
                         }
                     }
                     if row < table.rowCount - 1 {

@@ -123,11 +123,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
         func insertTable(withLink: Bool, marker: String) {
             app.buttons["插入"].firstMatch.tap()
             app.buttons["表格"].firstMatch.tap()
-            let cell = app.textViews["第 1 行第 1 列"].firstMatch
+            let cell = app.textFields["native-rich-text-table-cell-0-0"].firstMatch
             XCTAssertTrue(cell.waitForExistence(timeout: 10))
             cell.typeText(marker)
             if withLink {
-                let linkButton = app.buttons["native-wrong-question-links-cell"].firstMatch
+                let linkButton = app.buttons["native-rich-text-table-link-cell"].firstMatch
                 XCTAssertTrue(linkButton.waitForExistence(timeout: 5) && linkButton.isEnabled)
                 linkButton.tap()
                 let target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", questionTitle)).firstMatch
@@ -137,9 +137,14 @@ final class InlineNoteInteractionUITests: XCTestCase {
                 XCTAssertTrue(insertLink.waitForExistence(timeout: 5) && insertLink.isEnabled)
                 insertLink.tap()
             }
-            let doneCell = app.buttons["完成单元格"].firstMatch
-            XCTAssertTrue(doneCell.waitForExistence(timeout: 5))
-            doneCell.tap()
+            let saveTable = app.buttons["native-rich-text-table-save"].firstMatch
+            XCTAssertTrue(saveTable.waitForExistence(timeout: 5) && saveTable.isEnabled)
+            saveTable.tap()
+            let tableEditor = app.navigationBars["编辑表格"].firstMatch
+            let tableEditorClosed = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: tableEditor
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [tableEditorClosed], timeout: 10), .completed)
         }
 
         insertTable(withLink: true, marker: "第一张表格")
