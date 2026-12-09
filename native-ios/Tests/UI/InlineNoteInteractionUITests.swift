@@ -410,7 +410,8 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func openNewQuestion(questionTitle: String = "模拟排查题干") -> XCUIApplication {
+    private func openNewQuestion(questionTitle: String? = nil) -> XCUIApplication {
+        let questionTitle = questionTitle ?? "模拟排查题干 \(String(UUID().uuidString.prefix(8)))"
         let app = XCUIApplication()
         addTeardownBlock { app.terminate() }
         app.launch()
