@@ -116,7 +116,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         title.tap()
         title.typeText("Table return " + String(UUID().uuidString.prefix(8)))
-        let note = app.textViews["library-independent-note-body"].firstMatch
+        let note = app.descendants(matching: .any)["library-independent-note-body"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
 
