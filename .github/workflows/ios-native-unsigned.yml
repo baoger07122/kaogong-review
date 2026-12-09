@@ -428,7 +428,27 @@ jobs:
             -resultBundlePath "$RESULT_PATH" \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testOneCharacterDoneAndTopAlignedEditor \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteSavesOnlyWhenDoneIsTapped \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentNoteTablesSurviveWrongQuestionLinkRoundTrip \
             -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testPastingWebLinkReturnsToResponsiveInlineNote \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Test speed result transition
+        if: needs.plan-native-ios.outputs.speed == 'true' && needs.plan-native-ios.outputs.run == 'true' && needs.plan-native-ios.outputs.full != 'true'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          RESULT_PATH=build/SpeedResultInteraction.xcresult
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NativeTestDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            -only-testing:SpeedInteractionUITests/SpeedInteractionUITests/testValidTwoDigitRunTransitionsToResultAndOpensExclusions \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
             xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
             exit 1

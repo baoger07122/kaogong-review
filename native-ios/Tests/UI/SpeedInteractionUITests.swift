@@ -31,6 +31,66 @@ final class SpeedInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testValidTwoDigitRunTransitionsToResultAndOpensExclusions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { app.terminate() }
+        app.launch()
+
+        let shortcut = app.buttons["速算练习"].firstMatch
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 15))
+        shortcut.tap()
+        let start = app.buttons["speed-start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        app.buttons["speed-type-addsub2"].tap()
+        start.tap()
+
+        let answer = app.descendants(matching: .any)["speed-answer"].firstMatch
+        for completed in 0..<10 {
+            XCTAssertTrue(answer.waitForExistence(timeout: 10), "第 \(completed + 1) 题未就绪")
+            guard let value = twoDigitAnswer(from: answer.label) else {
+                XCTFail("无法从当前题目读取两位数加减式：\(answer.label)")
+                return
+            }
+            for digit in String(value) {
+                let key = app.buttons["speed-key-\(digit)"]
+                XCTAssertTrue(key.waitForExistence(timeout: 5) && key.isHittable)
+                key.tap()
+            }
+            let submit = app.buttons["speed-key-checkmark"]
+            XCTAssertTrue(submit.waitForExistence(timeout: 5) && submit.isHittable)
+            submit.tap()
+            if completed < 9 {
+                XCTAssertTrue(app.staticTexts["\(completed + 2)/10"].waitForExistence(timeout: 5),
+                              "正确作答后应进入下一题")
+            }
+        }
+
+        let resultMenu = app.buttons["speed-result-actions"]
+        XCTAssertTrue(resultMenu.waitForExistence(timeout: 10), "最后一题提交后应立即显示结果页菜单")
+        resultMenu.tap()
+        let edit = app.buttons["speed-result-edit-exclusions"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "结果菜单应提供剔除题目入口")
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["剔除题目"].waitForExistence(timeout: 5))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(resultMenu.waitForExistence(timeout: 5), "取消后应返回结果页")
+    }
+
+    private func twoDigitAnswer(from label: String) -> Int? {
+        guard let expression = label.components(separatedBy: " 等于 ").first else { return nil }
+        let regex = try! NSRegularExpression(pattern: #"^\s*(\d+)\s*([+−])\s*(\d+)\s*$"#)
+        let range = NSRange(expression.startIndex..<expression.endIndex, in: expression)
+        guard let match = regex.firstMatch(in: expression, range: range),
+              let lhsRange = Range(match.range(at: 1), in: expression),
+              let operatorRange = Range(match.range(at: 2), in: expression),
+              let rhsRange = Range(match.range(at: 3), in: expression),
+              let lhs = Int(expression[lhsRange]), let rhs = Int(expression[rhsRange])
+        else { return nil }
+        return expression[operatorRange] == "+" ? lhs + rhs : lhs - rhs
+    }
+
+    @MainActor
     private func measureRootTabBarGeometry(assertStable: Bool) async throws {
         continueAfterFailure = false
         let app = XCUIApplication()

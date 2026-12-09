@@ -21,3 +21,7 @@
 - `SpeedResultView.swift` 保留原表格编号和作答数据；普通算式显示中灰删除线与「已剔除」，窄列时标签下移；增长率表的基期和增长率值都划线，仅增长率列显示状态。状态加入无障碍组合读取。
 - 当前 Windows 工具检查：`git diff --check` 通过；两个修改文件经 Tree-sitter Swift 语法树解析，均无 ERROR/MISSING 节点。环境无 Swift/Xcode/xcrun，未做 Swift 类型检查、iOS 编译或模拟器交互测试。
 - 工具栏真实位置、涂鸦切换、编辑取消/完成后刷新、历史只读、增长率表和窄窗口布局均待 iPad 实机验收。改动保持本地待发布，未推送自动发布分支、未递增版本、未触发 IPA。
+
+## 后续发布状态
+
+- 2026-12-09：此功能进入 12.9.1／Build 190 候选，与速算历史及普通笔记阅读/表格恢复一同发布；结果页、增长率和窄窗行为已纳入 `SpeedInteractionUITests.testValidTwoDigitRunTransitionsToResultAndOpensExclusions` 的结果入口覆盖。实际通过状态以该发布运行记录为准。

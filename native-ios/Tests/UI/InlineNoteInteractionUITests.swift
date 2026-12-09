@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import Vision
 
 final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
@@ -93,6 +94,89 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
         XCTAssertEqual(readingTitle.label, savedTitle, "放弃后应恢复上次手动保存的标题")
         XCTAssertFalse(title.exists, "打开已有笔记应默认阅读")
+    }
+
+    @MainActor
+    func testIndependentNoteTablesSurviveWrongQuestionLinkRoundTrip() {
+        continueAfterFailure = false
+        let questionTitle = "Note link target " + String(UUID().uuidString.prefix(8))
+        let app = openNewQuestion(questionTitle: questionTitle)
+        let detailBack = app.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 10))
+        detailBack.tap()
+
+        let notes = app.buttons["library-kind-笔记"].firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout: 15))
+        if !notes.isSelected { notes.tap() }
+        let add = app.buttons["library-add-record"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10) && add.isHittable)
+        add.tap()
+
+        let title = app.descendants(matching: .any)["library-note-document-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeText("Table return " + String(UUID().uuidString.prefix(8)))
+        let note = app.textViews["library-independent-note-body"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+
+        func insertTable(withLink: Bool, marker: String) {
+            app.buttons["插入"].firstMatch.tap()
+            app.buttons["表格"].firstMatch.tap()
+            let cell = app.textViews["第 1 行第 1 列"].firstMatch
+            XCTAssertTrue(cell.waitForExistence(timeout: 10))
+            cell.typeText(marker)
+            if withLink {
+                let linkButton = app.buttons["native-wrong-question-links-cell"].firstMatch
+                XCTAssertTrue(linkButton.waitForExistence(timeout: 5) && linkButton.isEnabled)
+                linkButton.tap()
+                let target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", questionTitle)).firstMatch
+                XCTAssertTrue(target.waitForExistence(timeout: 10))
+                target.tap()
+                let insertLink = app.buttons["native-wrong-question-links-confirm"]
+                XCTAssertTrue(insertLink.waitForExistence(timeout: 5) && insertLink.isEnabled)
+                insertLink.tap()
+            }
+            let doneCell = app.buttons["完成单元格"].firstMatch
+            XCTAssertTrue(doneCell.waitForExistence(timeout: 5))
+            doneCell.tap()
+        }
+
+        insertTable(withLink: true, marker: "第一张表格")
+        insertTable(withLink: false, marker: "第二张表格")
+        let done = app.buttons["library-note-document-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5) && done.isEnabled)
+        done.tap()
+
+        let reading = app.descendants(matching: .any)
+            .matching(identifier: "library-note-document-reading").firstMatch
+        XCTAssertTrue(reading.waitForExistence(timeout: 10))
+        let beforeNavigation = app.screenshot()
+        let linkObservation = recognizedObservations(in: beforeNavigation).first {
+            $0.topCandidates(1).first?.string.contains(questionTitle) == true
+        }
+        XCTAssertNotNil(linkObservation, "阅读态应绘制表格里的错题链接文字")
+        if let box = linkObservation?.boundingBox {
+            app.coordinate(withNormalizedOffset: CGVector(dx: box.midX, dy: 1 - box.midY)).tap()
+        }
+
+        let linkedDetail = app.descendants(matching: .scrollView)
+            .matching(identifier: "library-record-detail-scroll").firstMatch
+        XCTAssertTrue(linkedDetail.waitForExistence(timeout: 10), "点击链接后应进入目标错题详情")
+        let returnButton = app.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(returnButton.waitForExistence(timeout: 5) && returnButton.isHittable)
+        returnButton.tap()
+
+        XCTAssertTrue(reading.waitForExistence(timeout: 10), "返回后应回到原笔记阅读页")
+        let screenshot = app.screenshot()
+        let renderedText = recognizedText(in: screenshot)
+        XCTAssertTrue(renderedText.contains("第一张表格"), "返回后第一张表格文字仍应绘制")
+        XCTAssertTrue(renderedText.contains("第二张表格"), "返回后第二张表格文字仍应绘制")
+        XCTAssertFalse(app.buttons["library-note-document-done"].exists, "返回后不应进入笔记编辑态")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Independent note tables after wrong-question link round trip"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor
@@ -321,7 +405,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func openNewQuestion() -> XCUIApplication {
+    private func openNewQuestion(questionTitle: String = "模拟排查题干") -> XCUIApplication {
         let app = XCUIApplication()
         addTeardownBlock { app.terminate() }
         app.launch()
@@ -357,9 +441,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(simulatedSource.waitForExistence(timeout: 10), "错题来源选项未加载")
         simulatedSource.tap()
         question.tap()
-        question.typeText("模拟排查题干")
+        question.typeText(questionTitle)
         let questionUpdated = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "模拟排查题干"),
+            predicate: NSPredicate(format: "value == %@", questionTitle),
             object: question
         )
         XCTAssertEqual(XCTWaiter.wait(for: [questionUpdated], timeout: 10), .completed,
@@ -393,11 +477,31 @@ final class InlineNoteInteractionUITests: XCTestCase {
         }
         let stem = scroll.textViews["library-record-detail-stem"].firstMatch
         XCTAssertTrue(stem.waitForExistence(timeout: 15), "保存后详情未加载题干")
-        XCTAssertEqual(stem.value as? String, "模拟排查题干", "保存后应打开刚录入的错题")
+        XCTAssertEqual(stem.value as? String, questionTitle, "保存后应打开刚录入的错题")
         return app
     }
 
     private func inlineNoteEditor(in app: XCUIApplication) -> XCUIElement {
         app.textViews["library-inline-note-editor"]
+    }
+
+    private func recognizedText(in screenshot: XCUIScreenshot) -> String {
+        recognizedObservations(in: screenshot)
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: "\n")
+    }
+
+    private func recognizedObservations(in screenshot: XCUIScreenshot) -> [VNRecognizedTextObservation] {
+        guard let image = screenshot.image.cgImage else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        do {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return request.results ?? []
+        } catch {
+            XCTFail("无法读取笔记阅读态截图中的表格文字：\(error)")
+            return []
+        }
     }
 }
