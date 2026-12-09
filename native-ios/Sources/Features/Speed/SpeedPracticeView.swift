@@ -22,6 +22,7 @@ struct SpeedPracticeView: View {
     @State private var didLoad = false
     @State private var showSettings = false
     @State private var showCustomSettings = false
+    @State private var showResultExclusions = false
     @State private var showExitConfirmation = false
     @State private var showLegacyExitConfirmation = false
     @State private var exitMeasurements = ""
@@ -167,6 +168,27 @@ struct SpeedPracticeView: View {
         ToolbarItem(placement: .topBarLeading) { backControl }
         ToolbarItem(placement: .topBarTrailing) { trailingControls }
             .documentToolbarBackground()
+        if screen == .result && !showDoodle && !questions.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) { resultActionsMenu }
+                .documentToolbarBackground()
+        }
+    }
+
+    private var resultActionsMenu: some View {
+        Menu {
+            Button("剔除题目", systemImage: "minus.circle") {
+                showResultExclusions = true
+            }
+            .accessibilityIdentifier("speed-result-edit-exclusions")
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.black)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("结果操作")
+        .accessibilityIdentifier("speed-result-actions")
     }
 
     @ViewBuilder
@@ -760,9 +782,15 @@ struct SpeedPracticeView: View {
             onRetry: retryWrong,
             onReturn: { screen = .home },
             growthOnly: isSingleGrowthPractice && isGrowthOnly(questions),
-            excludedExpressions: excludedExpressions,
-            onUpdateExclusions: updateExclusions
+            excludedExpressions: excludedExpressions
         )
+        .sheet(isPresented: $showResultExclusions) {
+            SpeedResultExclusionEditor(
+                questions: questions,
+                excludedExpressions: excludedExpressions,
+                onSave: updateExclusions
+            )
+        }
         .task { saveResultIfNeeded() }
     }
 
@@ -779,7 +807,8 @@ struct SpeedPracticeView: View {
                     onReturn: {},
                     growthOnly: isGrowthOnlyHistory(record),
                     showsStandard: false,
-                    showsFooter: false
+                    showsFooter: false,
+                    excludedExpressions: excludedExpressions
                 )
             } else {
                 ScrollView {

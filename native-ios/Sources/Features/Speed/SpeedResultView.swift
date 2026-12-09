@@ -12,9 +12,6 @@ struct SpeedResultView: View {
     var showsStandard = true
     var showsFooter = true
     var excludedExpressions: Set<String> = []
-    var onUpdateExclusions: ((Set<String>, Set<String>) -> Void)?
-
-    @State private var showsExclusions = false
 
     private let ink = Color(red: 31 / 255.0, green: 41 / 255.0, blue: 55 / 255.0)
     private let headerInk = Color(red: 55 / 255.0, green: 65 / 255.0, blue: 81 / 255.0)
@@ -79,19 +76,6 @@ struct SpeedResultView: View {
                         .padding(.top, 16).padding(.bottom, 12)
                     }
 
-                    if onUpdateExclusions != nil && !questions.isEmpty {
-                        Button("剔除题目", systemImage: "line.3.horizontal.decrease.circle") {
-                            showsExclusions = true
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(linkBlue)
-                        .frame(minHeight: 44)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.horizontal, 16)
-                        .accessibilityIdentifier("speed-result-edit-exclusions")
-                    }
-
                     if isGrowthOnly {
                         ScrollView(.horizontal) {
                             VStack(spacing: 0) {
@@ -128,11 +112,6 @@ struct SpeedResultView: View {
             }
         }
         .background(Color.white)
-        .sheet(isPresented: $showsExclusions) {
-            SpeedResultExclusionEditor(questions: questions, excludedExpressions: excludedExpressions) { added, removed in
-                onUpdateExclusions?(added, removed)
-            }
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsFooter {
                 HStack(spacing: 10) {
@@ -162,17 +141,53 @@ struct SpeedResultView: View {
 
     private func tableRow(_ question: SpeedQuestion, number: Int, width: CGFloat) -> some View {
         let correct = question.isCorrect == true
+        let excluded = excludedExpressions.contains(question.expression)
         let error = SpeedQuestionEngine.errorPercentage(input: question.input, answer: question.answer)
         return HStack(spacing: 0) {
             cell("\(number)", width: 40, size: 13, color: tertiaryInk)
-            cell(question.expression, width: width - 316, size: 15, weight: .medium)
+            if excluded {
+                excludedExpressionCell(question.expression, width: width - 316)
+            } else {
+                cell(question.expression, width: width - 316, size: 15, weight: .medium)
+            }
             cell("= \(SpeedQuestionEngine.answerText(question.answer))", width: 76, size: 15)
             cell(question.input + (correct ? "✓" : "✗"), width: 84, size: 15, weight: .bold, color: correct ? blue : red)
             cell(error.map { String(format: "%.1f%%", $0) } ?? "—", width: 60, size: 13, weight: .semibold, color: correct ? green : red)
             cell(String(format: "%.1fs", question.timeUsed), width: 56, size: 13, color: secondaryInk)
         }
-        .frame(height: 47)
+        .frame(minHeight: 47, maxHeight: excluded ? nil : 47)
         .overlay(alignment: .bottom) { Color.black.opacity(0.045).frame(height: 0.5) }
+    }
+
+    private var exclusionLabel: some View {
+        Text("已剔除")
+            .font(.system(size: 11))
+            .foregroundStyle(secondaryInk)
+            .fixedSize()
+    }
+
+    private func excludedExpressionCell(_ expression: String, width: CGFloat) -> some View {
+        let formula = Text(expression)
+            .font(.system(size: 15, weight: .medium))
+            .strikethrough(true, color: secondaryInk)
+            .foregroundStyle(secondaryInk)
+            .multilineTextAlignment(.center)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                exclusionLabel.hidden().accessibilityHidden(true)
+                formula
+                exclusionLabel
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 6) {
+                formula
+                exclusionLabel
+            }
+            .padding(.vertical, 3)
+        }
+        .frame(width: width)
+        .accessibilityElement(children: .combine)
     }
 
     private func growthTableHeader(widths: [CGFloat]) -> some View {
@@ -192,6 +207,7 @@ struct SpeedResultView: View {
 
     private func growthTableRow(_ question: SpeedQuestion, number: Int, widths: [CGFloat]) -> some View {
         let correct = question.isCorrect == true
+        let excluded = excludedExpressions.contains(question.expression)
         let error = SpeedQuestionEngine.errorPercentage(input: question.input, answer: question.answer)
         let presentation = SpeedGrowthPresentation.parse(question.expression)
 
@@ -200,15 +216,20 @@ struct SpeedResultView: View {
             if presentation.isStructured,
                let baseValue = presentation.baseValue,
                let growthRate = presentation.growthRate {
-                growthCell(baseValue, width: widths[1])
-                growthCell("\(growthRate)%", width: widths[2])
+                growthCell(baseValue, width: widths[1], strikethrough: excluded)
+                growthCell("\(growthRate)%", width: widths[2], strikethrough: excluded, showsExclusionLabel: excluded)
             } else {
-                Text(presentation.fallbackExpression)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .frame(width: widths[1] + widths[2], alignment: .leading)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(presentation.fallbackExpression)
+                        .font(.system(size: 13, weight: .medium))
+                        .strikethrough(excluded, color: secondaryInk)
+                        .foregroundStyle(excluded ? secondaryInk : ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if excluded { exclusionLabel }
+                }
+                .padding(.horizontal, 8)
+                .frame(width: widths[1] + widths[2], alignment: .leading)
+                .accessibilityElement(children: .combine)
             }
             growthCell(SpeedQuestionEngine.answerText(question.answer), width: widths[3])
             growthAnswerCell(question.input, correct: correct, width: widths[4])
@@ -225,15 +246,22 @@ struct SpeedResultView: View {
         size: CGFloat = 14,
         weight: Font.Weight = .regular,
         color: Color? = nil,
-        alignment: Alignment = .trailing
+        alignment: Alignment = .trailing,
+        strikethrough: Bool = false,
+        showsExclusionLabel: Bool = false
     ) -> some View {
-        Text(text)
-            .font(.system(size: size, weight: weight).monospacedDigit())
-            .foregroundStyle(color ?? ink)
-            .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .padding(.horizontal, 8)
-            .frame(width: width, alignment: alignment)
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(text)
+                .font(.system(size: size, weight: weight).monospacedDigit())
+                .strikethrough(strikethrough, color: secondaryInk)
+                .foregroundStyle(strikethrough ? secondaryInk : color ?? ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            if showsExclusionLabel { exclusionLabel }
+        }
+        .padding(.horizontal, 8)
+        .frame(width: width, alignment: alignment)
+        .accessibilityElement(children: .combine)
     }
 
     private func growthAnswerCell(_ input: String, correct: Bool, width: CGFloat) -> some View {
@@ -267,7 +295,7 @@ struct SpeedResultView: View {
     }
 }
 
-private struct SpeedResultExclusionEditor: View {
+struct SpeedResultExclusionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String>
     private let questions: [SpeedQuestion]
