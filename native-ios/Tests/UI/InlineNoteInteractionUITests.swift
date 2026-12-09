@@ -108,9 +108,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let notes = app.buttons["library-kind-笔记"].firstMatch
         XCTAssertTrue(notes.waitForExistence(timeout: 15))
         if !notes.isSelected { notes.tap() }
-        let add = app.buttons["library-add-record"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 10) && add.isHittable)
-        add.tap()
+        let addButton = app.buttons["library-add-record"].firstMatch
+        XCTAssertTrue(addButton.waitForExistence(timeout: 10) && addButton.isHittable)
+        addButton.tap()
 
         let title = app.descendants(matching: .any)["library-note-document-title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 10))
