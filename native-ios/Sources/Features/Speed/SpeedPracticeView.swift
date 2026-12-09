@@ -6,7 +6,8 @@ struct SpeedPracticeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var keySound = SpeedKeySound()
-    @Query(filter: #Predicate<StoredRecord> { $0.collection == "keyvalue" }) private var records: [StoredRecord]
+    @Query(filter: SpeedRepository.practiceOptions) private var records: [StoredRecord]
+    @State private var historySession = SpeedHistorySession.shared
     @AppStorage("native.speed.excludedExpressions") private var excludedExpressionData = Data()
     @State private var screen: SpeedScreen = .home
     @State private var settings = SpeedSettings()
@@ -18,7 +19,6 @@ struct SpeedPracticeView: View {
     @State private var startedAt = Date()
     @State private var questionStartedAt = Date()
     @State private var selectedHistory: SpeedRecord?
-    @State private var savedResultID: String?
     @State private var didLoad = false
     @State private var showSettings = false
     @State private var showCustomSettings = false
@@ -82,7 +82,7 @@ struct SpeedPracticeView: View {
         return (["自定义练习", typeNames, numberDescription].filter { !$0.isEmpty }).joined(separator: " ")
     }
 
-    private var history: [SpeedRecord] { SpeedRepository.history(from: records).sorted { $0.date > $1.date } }
+    private var history: [SpeedRecord] { historySession.history }
     private var historyGroups: [SpeedHistoryDayGroup] { SpeedHistoryGrouping.groups(history) }
 
     private var screenTitle: String {
@@ -234,6 +234,21 @@ struct SpeedPracticeView: View {
 
     var body: some View {
         presentedContent
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if screen != .practice && screen != .estimateTable, let message = historySession.failureMessage {
+                HStack(spacing: 12) {
+                    Text(message)
+                        .font(AppTheme.auxiliaryFont)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("重试") { historySession.refresh(in: modelContext.container) }
+                        .foregroundStyle(AppTheme.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color(uiColor: .systemBackground))
+            }
+        }
         .alert("题目不足", isPresented: Binding(
             get: { questionGenerationFailure != nil },
             set: { if !$0 { questionGenerationFailure = nil } }
@@ -267,11 +282,15 @@ struct SpeedPracticeView: View {
                 .onAppear { prepareCustomDraft() }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active { historySession.refresh(in: modelContext.container) }
             if phase == .active, settings.soundEnabled != false {
                 keySound.prepare()
             } else {
                 keySound.stop()
             }
+        }
+        .onChange(of: screen) { _, page in
+            if page == .history || page == .statistics { historySession.refresh(in: modelContext.container) }
         }
         .task {
             guard !didLoad else { return }
@@ -283,6 +302,7 @@ struct SpeedPracticeView: View {
             }
             estimateRows = SpeedRepository.estimateRows(from: records)
             if settings.soundEnabled != false { keySound.prepare() }
+            historySession.refresh(in: modelContext.container)
         }
     }
 
@@ -791,7 +811,6 @@ struct SpeedPracticeView: View {
                 onSave: updateExclusions
             )
         }
-        .task { saveResultIfNeeded() }
     }
 
     private var historyView: some View {
@@ -813,10 +832,18 @@ struct SpeedPracticeView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("按练习类型对比")
-                            .font(.system(size: 14, weight: .semibold))
-                            .padding(.bottom, 12)
-                        if history.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("按练习类型对比")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("保留最近 \(SpeedHistoryRetention.days) 天的练习记录")
+                                .font(AppTheme.auxiliaryFont)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.bottom, 12)
+                        if historySession.isLoading {
+                            ProgressView("正在加载练习历史")
+                                .frame(maxWidth: .infinity)
+                        } else if history.isEmpty {
                             NativeStatusCard(title: "暂无练习历史", detail: "完成一轮练习后自动保存", systemImage: "clock", color: AppTheme.accent)
                         } else {
                             ForEach(historyGroups) { group in
@@ -908,7 +935,17 @@ struct SpeedPracticeView: View {
         return date.formatted(.dateTime.month().day())
     }
 
+    @ViewBuilder
     private var statistics: some View {
+        if historySession.isLoading {
+            ProgressView("正在加载练习统计")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            statisticsContent
+        }
+    }
+
+    private var statisticsContent: some View {
         let snapshot = SpeedStatisticsSnapshot(
             records: history,
             selectedType: speedStatisticsTypeFilter,
@@ -1141,7 +1178,6 @@ struct SpeedPracticeView: View {
         currentInput = ""
         startedAt = .now
         questionStartedAt = .now
-        savedResultID = nil
         screen = .practice
     }
 
@@ -1178,8 +1214,12 @@ struct SpeedPracticeView: View {
         showDoodle = false
         currentInput = ""
         if index + 1 >= questions.count {
-            saveResultIfNeeded()
+            let record = SpeedRecord(
+                id: UUID().uuidString, date: .now, name: practiceTitle, mode: settings.mode,
+                totalTime: totalTime, correctCount: correctCount, totalCount: questions.count, details: questions
+            )
             screen = .result
+            historySession.append(record, in: modelContext.container)
         } else {
             index += 1
             drawingData = ""
@@ -1215,7 +1255,6 @@ struct SpeedPracticeView: View {
         showDoodle = false
         isClosingDoodle = false
         drawingData = ""
-        savedResultID = nil
     }
 
     private func retryWrong() {
@@ -1364,15 +1403,6 @@ struct SpeedPracticeView: View {
             ? "固定 " + preset.fixedNumbers.sorted().map(String.init).joined(separator: "、")
             : "\(preset.rangeMinimum)–\(preset.rangeMaximum)"
         return "\(types) · \(numbers)"
-    }
-
-    private func saveResultIfNeeded() {
-        guard savedResultID == nil, !questions.isEmpty else { return }
-        let id = UUID().uuidString
-        let name = practiceTitle
-        let record = SpeedRecord(id: id, date: .now, name: name, mode: settings.mode, totalTime: totalTime, correctCount: correctCount, totalCount: questions.count, details: questions)
-        try? SpeedRepository.saveHistory([record] + history, records: records, context: modelContext)
-        savedResultID = id
     }
 
     private func internalHeader(title: String, back: @escaping () -> Void) -> some View {

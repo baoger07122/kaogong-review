@@ -1,5 +1,25 @@
 import Foundation
 
+enum SpeedHistoryRetention {
+    static let days = 30
+
+    static func updatedRecords(
+        _ records: [SpeedRecord],
+        adding additions: [SpeedRecord],
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> [SpeedRecord] {
+        let cutoff = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: now))
+        var seen = Set<String>()
+        return (records + additions).filter { record in
+            (cutoff.map { record.date >= $0 } ?? true) && seen.insert(record.id).inserted
+        }
+        .sorted { lhs, rhs in
+            lhs.date == rhs.date ? lhs.id > rhs.id : lhs.date > rhs.date
+        }
+    }
+}
+
 struct SpeedHistoryDayGroup: Identifiable {
     let date: Date
     let blocks: [SpeedHistoryBlock]

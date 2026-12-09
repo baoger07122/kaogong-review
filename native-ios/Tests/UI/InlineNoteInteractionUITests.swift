@@ -68,8 +68,19 @@ final class InlineNoteInteractionUITests: XCTestCase {
         done.tap()
         let manualSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已保存"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [manualSave], timeout: 10), .completed)
-        XCTAssertTrue(title.exists, "保存后应停留在笔记页")
-
+        let readingTitle = app.staticTexts["library-note-document-rendered-title"]
+        XCTAssertTrue(readingTitle.waitForExistence(timeout: 10), "保存后应返回同一页的阅读模式")
+        XCTAssertEqual(readingTitle.label, savedTitle)
+        readingTitle.tap()
+        XCTAssertFalse(title.exists)
+        XCTAssertFalse(done.exists)
+        let menu = app.buttons["library-note-document-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let editNote = app.buttons["library-note-document-edit"]
+        XCTAssertTrue(editNote.waitForExistence(timeout: 5))
+        editNote.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
         title.tap()
         title.typeText("changed")
         back.tap()
@@ -79,8 +90,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", savedTitle)).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         card.tap()
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
-        XCTAssertEqual(title.value as? String, savedTitle, "放弃后应恢复上次手动保存的标题")
+        XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(readingTitle.label, savedTitle, "放弃后应恢复上次手动保存的标题")
+        XCTAssertFalse(title.exists, "打开已有笔记应默认阅读")
     }
 
     @MainActor

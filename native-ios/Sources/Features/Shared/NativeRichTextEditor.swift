@@ -766,6 +766,7 @@ struct NativeRichTextEditor: View {
     var noteFormatting = false
     var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
+    var tablePresentationRevision: UInt64 = 0
     var tableAppearance: NativeRichTextTableAppearance = .system
     var textViewAccessibilityIdentifier: String? = nil
     var focusOnAppear = false
@@ -887,7 +888,8 @@ struct NativeRichTextEditor: View {
                 editorSession: activeEditorSession,
                 editorDocumentID: activeEditorDocumentID,
                 editorSessionID: activeEditorSessionID,
-                usesLazyHTMLInitialization: editorSession != nil && editorDocumentID != nil
+                usesLazyHTMLInitialization: editorSession != nil && editorDocumentID != nil,
+                tablePresentationRevision: tablePresentationRevision
             )
                 .modifier(NativeDirectionalTextFieldNavigation(
                     isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
@@ -1587,13 +1589,13 @@ final class NativeRichTextEditorSession: ObservableObject {
 }
 
 @MainActor
-private func nativeWrongQuestionURL(at point: CGPoint, in view: UITextView) -> URL? {
+private func nativeNoteLinkURL(at point: CGPoint, in view: UITextView, allowsWebLinks: Bool = false) -> URL? {
     guard let position = view.closestPosition(to: point) else { return nil }
     let offset = view.offset(from: view.beginningOfDocument, to: position)
     for index in [offset, offset - 1] where (0..<view.textStorage.length).contains(index) {
         let value = view.textStorage.attribute(.link, at: index, effectiveRange: nil)
         guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)),
-              NativeRichTextWrongQuestionURL.recordID(from: url) != nil,
+              isInteractiveNoteLink(url, allowsWebLinks: allowsWebLinks),
               let start = view.position(from: view.beginningOfDocument, offset: index),
               let end = view.position(from: start, offset: 1),
               let range = view.textRange(from: start, to: end),
@@ -1604,19 +1606,24 @@ private func nativeWrongQuestionURL(at point: CGPoint, in view: UITextView) -> U
 }
 
 @MainActor
-private func includesInteractiveNoteContent(in text: NSAttributedString) -> Bool {
+private func includesInteractiveNoteContent(in text: NSAttributedString, allowsWebLinks: Bool) -> Bool {
     var found = false
     text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
         let value = attributes[.link]
         let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
         let table = attributes[.attachment] as? NativeTableAttachment
-        if url.flatMap(NativeRichTextWrongQuestionURL.recordID(from:)) != nil
+        if url.map({ isInteractiveNoteLink($0, allowsWebLinks: allowsWebLinks) }) == true
             || table?.table.cellLinks?.isEmpty == false || table?.supportsHorizontalScrolling == true {
             found = true
             stop.pointee = true
         }
     }
     return found
+}
+
+private func isInteractiveNoteLink(_ url: URL, allowsWebLinks: Bool) -> Bool {
+    if NativeRichTextWrongQuestionURL.recordID(from: url) != nil { return true }
+    return allowsWebLinks && url.host != nil && ["https", "http"].contains(url.scheme?.lowercased() ?? "")
 }
 
 @MainActor
@@ -1637,6 +1644,8 @@ struct NativeRichTextDisplay: UIViewRepresentable {
     private var sizesTablesToAvailableWidth: Bool {
         tableAppearance.usesHorizontalTableRules
     }
+
+    private var opensWebLinks: Bool { noteFormatting && tableAppearance == .libraryContent }
 
     init(
         html: String,
@@ -1719,7 +1728,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
             let tableLink = hit.flatMap {
                 $0.attachment.wrongQuestionLink(at: point, in: view, hitRange: $0.range, cell: $0.cell)
             }
-            if let url = tableLink ?? nativeWrongQuestionURL(at: point, in: view) {
+            if let url = tableLink ?? nativeNoteLinkURL(at: point, in: view, allowsWebLinks: parent.opensWebLinks) {
                 parent.openURL(url)
                 return
             }
@@ -1833,7 +1842,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
             ? NativeRichTextDisplayRenderer.applyingWordDetailSpacing(to: withTables, usedSafeFallback: rendered.usedSafeFallback)
             : withTables
         view.attributedText = displayed
-        coordinator.hasInteractiveContent = includesInteractiveNoteContent(in: displayed)
+        coordinator.hasInteractiveContent = includesInteractiveNoteContent(in: displayed, allowsWebLinks: opensWebLinks)
         view.accessibilityLabel = displayed.string
         guard rendered.usedSafeFallback, coordinator.fallbackReportedHTML != html else { return }
         coordinator.fallbackReportedHTML = html
@@ -2661,6 +2670,7 @@ private struct RichTextTextView: UIViewRepresentable {
     var editorDocumentID: String? = nil
     var editorSessionID: UUID = UUID()
     var usesLazyHTMLInitialization = false
+    var tablePresentationRevision: UInt64 = 0
 
     fileprivate var usesInlineBlockEditing: Bool { noteFormatting && tableAppearance == .libraryContent }
 
@@ -2755,6 +2765,7 @@ private struct RichTextTextView: UIViewRepresentable {
             sessionID: editorSessionID
         )
         context.coordinator.updateNativeTableWidths(in: view, force: true)
+        context.coordinator.lastTablePresentationRevision = tablePresentationRevision
         context.coordinator.connect(editorSession, to: view)
         context.coordinator.rememberSelection(view.selectedRange)
         context.coordinator.installKeyboardAccessory(
@@ -2855,6 +2866,11 @@ private struct RichTextTextView: UIViewRepresentable {
             }
         }
         context.coordinator.updateNativeTableWidths(in: view, force: replacingDocumentContent)
+        if context.coordinator.lastTablePresentationRevision != tablePresentationRevision,
+           view.markedTextRange == nil {
+            context.coordinator.lastTablePresentationRevision = tablePresentationRevision
+            if !replacingDocumentContent { context.coordinator.remountTableAttachments(in: view) }
+        }
         if let command, context.coordinator.lastCommandID != command.id {
             let coordinator = context.coordinator
             coordinator.lastCommandID = command.id
@@ -2916,6 +2932,7 @@ private struct RichTextTextView: UIViewRepresentable {
         private var publishedHTML = ""
         private var cachedSnapshot: NativeRichTextEditorSnapshot?
         private var lastTableWidth: CGFloat?
+        var lastTablePresentationRevision: UInt64 = 0
         private var lastMeasuredWidth: CGFloat?
         private var lastMeasuredHeight: CGFloat = 0
         private var measuredHeightNeedsRefresh = true
@@ -5098,6 +5115,24 @@ private struct RichTextTextView: UIViewRepresentable {
             )
         }
 
+        func remountTableAttachments(in textView: UITextView) {
+            let storage = textView.textStorage
+            var tables: [(NSRange, NativeTableAttachment)] = []
+            storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                guard let table = value as? NativeTableAttachment, table.supportsHorizontalScrolling else { return }
+                tables.append((range, table.replacingAppearance(table.appearance, displayWidth: table.displayWidth)))
+            }
+            guard !tables.isEmpty else { return }
+            storage.beginEditing()
+            for (range, table) in tables {
+                storage.addAttribute(.attachment, value: table, range: range)
+            }
+            storage.endEditing()
+            measuredHeightNeedsRefresh = true
+            textView.invalidateIntrinsicContentSize()
+            textView.setNeedsLayout()
+        }
+
         func updateNativeTableWidths(in textView: UITextView, force: Bool = false) {
             let proposedWidth = availableTableWidth(in: textView)
             guard proposedWidth.isFinite, proposedWidth > 0,
@@ -7001,9 +7036,13 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     override func viewProvider(
         for parentView: UIView?, location: any NSTextLocation, textContainer: NSTextContainer?
     ) -> NSTextAttachmentViewProvider? {
-        guard supportsHorizontalScrolling, Thread.isMainThread else { return nil }
-        return NativeTableViewProvider(textAttachment: self, parentView: parentView,
-                                       textLayoutManager: textContainer?.textLayoutManager, location: location)
+        guard allowsTextAttachmentView, Thread.isMainThread, let parentView,
+              let layoutManager = textContainer?.textLayoutManager else { return nil }
+        let provider = NativeTableViewProvider(
+            textAttachment: self, parentView: parentView, textLayoutManager: layoutManager, location: location
+        )
+        provider.tracksTextAttachmentViewBounds = true
+        return provider
     }
 
     @MainActor
@@ -7159,6 +7198,7 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
             }
         }
         bounds = CGRect(x: 0, y: -4, width: viewportWidth, height: max(1, height))
+        allowsTextAttachmentView = supportsHorizontalScrolling && (fullTableImage?.size.width ?? 0) > viewportWidth + 0.5
     }
 
     private static func renderFlowchart(
@@ -7417,6 +7457,13 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
 }
 
 private final class NativeTableViewProvider: NSTextAttachmentViewProvider {
+    override func attachmentBounds(
+        for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+        textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint
+    ) -> CGRect {
+        textAttachment?.bounds ?? .zero
+    }
+
     override func loadView() {
         guard let attachment = textAttachment as? NativeTableAttachment, Thread.isMainThread else { return }
         MainActor.assumeIsolated {

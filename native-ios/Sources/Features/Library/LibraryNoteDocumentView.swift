@@ -45,13 +45,16 @@ struct LibraryNoteDocumentView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
     @Query(filter: NoteTypeRepository.catalogPredicate) private var noteTypeCatalog: [StoredRecord]
     @FocusState private var isTitleFocused: Bool
     @StateObject private var editorSession = NativeRichTextEditorSession()
     @State private var editorSessionID = UUID()
+    @State private var tablePresentationRevision: UInt64 = 0
     @State private var baseline: LibraryRecordDraft
     @State private var fields: Fields
     @State private var savedFields: Fields
+    @State private var isEditing: Bool
     @State private var restoredDraft: Bool
     @State private var preparedBody: (html: String, text: NSAttributedString)?
     @State private var readableBody: NativeRichTextDisplayRenderResult?
@@ -72,6 +75,7 @@ struct LibraryNoteDocumentView: View {
         }
         _baseline = State(initialValue: draft)
         _savedFields = State(initialValue: Fields(draft))
+        _isEditing = State(initialValue: record == nil)
         let previous = record == nil ? LibraryDraftStore.load(kind: .notes, scope: scope) : nil
         _restoredDraft = State(initialValue: previous != nil)
         previous?.applying(to: &draft)
@@ -87,16 +91,7 @@ struct LibraryNoteDocumentView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                TextField("笔记标题", text: $fields.title, axis: .vertical)
-                    .font(.system(size: 23, weight: .semibold))
-                    .lineLimit(1...3)
-                    .textFieldStyle(.plain)
-                    .focused($isTitleFocused)
-                    .accessibilityIdentifier("library-note-document-title")
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { classification(fitsSingleRow: true) }
-                    VStack(alignment: .leading, spacing: 2) { classification(fitsSingleRow: false) }
-                }
+                documentHeader
                 if let saveError {
                     Text(saveError)
                         .font(AppTheme.auxiliaryFont)
@@ -115,34 +110,44 @@ struct LibraryNoteDocumentView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .environment(\.colorScheme, .light)
         .toolbarColorScheme(.light, for: .navigationBar)
-        .navigationTitle("笔记")
+        .navigationTitle(subjectTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
         .interactiveDismissDisabled(needsSave || isBusy)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                if isEditing {
+                    subjectPicker
+                } else {
+                    Text(subjectTitle).font(.headline).lineLimit(1)
+                }
+            }
             ToolbarItem(placement: .topBarLeading) {
                 Button(action: leave) { Label("返回", systemImage: "chevron.left").labelStyle(.iconOnly) }
                     .disabled(isBusy)
                     .accessibilityIdentifier("library-note-document-back")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Text(saveStatus)
-                    .font(AppTheme.auxiliaryFont)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("library-note-document-save-status")
-                Button("完成", action: finishEditing)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .disabled(isBusy || (preparedBody == nil && readableBody == nil)
-                        || editorSession.isMediaOperationInProgress || editorSession.isAuxiliaryPanelPresented)
-                    .accessibilityIdentifier("library-note-document-done")
-                if hasSavedRecord {
+                if isEditing {
+                    Button("完成", action: finishEditing)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .disabled(isBusy || (preparedBody == nil && readableBody == nil)
+                            || editorSession.isMediaOperationInProgress || editorSession.isAuxiliaryPanelPresented)
+                        .accessibilityIdentifier("library-note-document-done")
+                } else if hasSavedRecord {
                     Menu {
+                        Button("编辑笔记", systemImage: "pencil", action: beginEditing)
+                            .accessibilityIdentifier("library-note-document-edit")
                         Button("删除笔记", role: .destructive) { confirmsDelete = true }
                     } label: {
-                        Label("笔记选项", systemImage: "ellipsis").labelStyle(.iconOnly)
+                        Label("笔记选项", systemImage: "ellipsis")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(isBusy)
+                    .accessibilityIdentifier("library-note-document-menu")
                 }
             }
         }
@@ -154,7 +159,11 @@ struct LibraryNoteDocumentView: View {
             Button("放弃未保存的修改并返回", role: .destructive, action: discardAndLeave)
             Button("继续编辑", role: .cancel) {}
         }
-        .task { await prepareBody() }
+        .task(id: isEditing) { await prepareBody() }
+        .onAppear { tablePresentationRevision &+= 1 }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { tablePresentationRevision &+= 1 }
+        }
         .task(id: fields.subject) {
             guard fields.subject == "数量关系" else { return }
             let descriptor = FetchDescriptor<StoredRecord>(predicate: #Predicate {
@@ -164,14 +173,60 @@ struct LibraryNoteDocumentView: View {
         }
     }
 
-    private var saveStatus: String {
-        if isSaving { return "保存中…" }
-        if saveError != nil { return "保存失败" }
-        if needsSave { return "未保存" }
-        return hasSavedRecord ? "已保存" : ""
+    private var documentHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                documentTitle
+                if !fields.subject.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { classification(compactModule: false, compactType: false) }
+                            .fixedSize(horizontal: true, vertical: false)
+                        HStack(spacing: 2) { classification(compactModule: false, compactType: true) }
+                            .fixedSize(horizontal: true, vertical: false)
+                        HStack(spacing: 2) { classification(compactModule: true, compactType: true) }
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            }
+            if let status = saveStatus {
+                Text(status.title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(status.color)
+                    .accessibilityIdentifier("library-note-document-save-status")
+            }
+        }
     }
 
-    @ViewBuilder private func classification(fitsSingleRow: Bool) -> some View {
+    @ViewBuilder private var documentTitle: some View {
+        Group {
+            if isEditing {
+                TextField("笔记标题", text: $fields.title, axis: .vertical)
+                    .lineLimit(1...3)
+                    .textFieldStyle(.plain)
+                    .focused($isTitleFocused)
+                    .accessibilityIdentifier("library-note-document-title")
+            } else {
+                Text(fields.title.isEmpty ? "未命名笔记" : fields.title)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("library-note-document-rendered-title")
+            }
+        }
+        .font(.system(size: 23, weight: .semibold))
+        .frame(minWidth: 96, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var saveStatus: (title: String, color: Color)? {
+        if !isEditing { return hasSavedRecord ? ("已保存", AppTheme.success) : nil }
+        if isSaving { return ("保存中…", .secondary) }
+        if editorSession.isMediaOperationInProgress { return ("正在导入图片…", .secondary) }
+        if saveError != nil { return ("保存失败", AppTheme.danger) }
+        if needsSave { return ("未保存", AppTheme.warning) }
+        return hasSavedRecord ? ("已保存", AppTheme.success) : nil
+    }
+
+    private var subjectTitle: String { fields.subject.isEmpty ? "选择科目" : fields.subject }
+
+    private var subjectPicker: some View {
         Menu {
             ForEach(SubjectDefinition.all) { subject in
                 Button(subject.name) {
@@ -180,41 +235,60 @@ struct LibraryNoteDocumentView: View {
                 }
             }
         } label: {
-            classificationLabel(
-                "科目", value: fields.subject.isEmpty ? "未设置" : fields.subject,
-                icon: "books.vertical", fitsSingleRow: fitsSingleRow
-            )
+            HStack(spacing: 5) {
+                Text(subjectTitle)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .menuIndicator(.hidden)
+        .disabled(isBusy)
+        .accessibilityLabel("科目，\(subjectTitle)")
         .accessibilityIdentifier("library-note-subject-picker")
+    }
 
+    @ViewBuilder private func classification(compactModule: Bool, compactType: Bool) -> some View {
         if fields.subject != SubjectDefinition.dataAnalysisSubject {
-            Menu {
+            let moduleTitle = fields.module.isEmpty ? "未设置" : SubjectDefinition.moduleTitle(fields.module, subject: fields.subject)
+            classificationItem("模块", value: moduleTitle, icon: "square.stack", compact: compactModule) {
                 Button("不设置模块") { changeClassification(subject: fields.subject, module: "") }
                 ForEach(modules, id: \.self) { module in
                     Button(SubjectDefinition.moduleTitle(module, subject: fields.subject)) {
                         changeClassification(subject: fields.subject, module: module)
                     }
                 }
-            } label: {
-                classificationLabel(
-                    "模块", value: fields.module.isEmpty ? "未设置" : SubjectDefinition.moduleTitle(fields.module, subject: fields.subject),
-                    icon: "square.stack.3d.up", fitsSingleRow: fitsSingleRow
-                )
             }
-            .accessibilityIdentifier("library-note-module-picker")
+            .accessibilityLabel("模块，\(moduleTitle)")
         }
 
-        if !fields.subject.isEmpty {
-            Menu {
-                Button("不设置类型") { fields.type = "" }
-                ForEach(noteTypes) { type in
-                    Button(type.name) { fields.type = type.name }
-                }
-            } label: {
-                classificationLabel("类型", value: fields.type.isEmpty ? "未设置" : fields.type,
-                                    icon: "tag", fitsSingleRow: fitsSingleRow)
+        let typeTitle = fields.type.isEmpty ? "未设置" : fields.type
+        classificationItem("类型", value: typeTitle, icon: "list.bullet.rectangle", compact: compactType) {
+            Button("不设置类型") { fields.type = "" }
+            ForEach(noteTypes) { type in
+                Button(type.name) { fields.type = type.name }
             }
-            .accessibilityIdentifier("library-note-type-picker")
+        }
+        .accessibilityLabel("类型，\(typeTitle)")
+    }
+
+    @ViewBuilder private func classificationItem<Actions: View>(
+        _ label: String, value: String, icon: String, compact: Bool, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        if isEditing {
+            Menu(content: actions) {
+                classificationLabel(label, value: value, icon: icon, compact: compact)
+            }
+            .menuIndicator(.hidden)
+            .accessibilityIdentifier(label == "模块" ? "library-note-module-picker" : "library-note-type-picker")
+        } else {
+            classificationLabel(label, value: value, icon: icon, compact: compact)
         }
     }
 
@@ -232,12 +306,20 @@ struct LibraryNoteDocumentView: View {
         }
     }
 
-    private func classificationLabel(_ label: String, value: String, icon: String, fitsSingleRow: Bool) -> some View {
-        Label("\(label) \(value)", systemImage: icon)
-            .font(.system(size: 13, weight: .medium))
-            .lineLimit(1)
-            .fixedSize(horizontal: fitsSingleRow, vertical: false)
-            .frame(minHeight: 44)
+    private func classificationLabel(_ label: String, value: String, icon: String, compact: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).accessibilityHidden(true)
+            if !compact { Text("\(label) \(value)").lineLimit(1) }
+            if isEditing {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.secondary)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private var modules: [String] {
@@ -246,7 +328,7 @@ struct LibraryNoteDocumentView: View {
     }
 
     @ViewBuilder private var noteBody: some View {
-        if let preparedBody {
+        if isEditing, let preparedBody {
             NativeRichTextEditor(
                 html: $fields.content,
                 minHeight: 360,
@@ -254,6 +336,7 @@ struct LibraryNoteDocumentView: View {
                 noteFormatting: true,
                 readableNoteSpacing: true,
                 usesStabilizedInlineNoteMeasurement: true,
+                tablePresentationRevision: tablePresentationRevision,
                 tableAppearance: .libraryContent,
                 preparedInitialHTML: preparedBody.html,
                 preparedInitialAttributedText: preparedBody.text,
@@ -263,16 +346,20 @@ struct LibraryNoteDocumentView: View {
             )
             .accessibilityIdentifier("library-independent-note-body")
         } else if let readableBody {
-            Text("旧正文暂以阅读模式显示，原始内容已保留。")
-                .font(AppTheme.auxiliaryFont)
-                .foregroundStyle(.secondary)
+            if isEditing {
+                Text("旧正文暂以阅读模式显示，原始内容已保留。")
+                    .font(AppTheme.auxiliaryFont)
+                    .foregroundStyle(.secondary)
+            }
             NativeRichTextDisplay(
                 html: fields.content,
                 preparedSnapshot: readableBody,
                 renderVersion: baseline.id,
                 tableAppearance: .libraryContent,
+                accessibilityIdentifier: "library-note-document-reading",
                 noteFormatting: true
             )
+            .id(tablePresentationRevision)
         } else {
             ProgressView("正在打开笔记…")
         }
@@ -280,28 +367,33 @@ struct LibraryNoteDocumentView: View {
 
     private func prepareBody() async {
         guard preparedBody == nil, readableBody == nil else { return }
+        let preparingEditor = isEditing
         let html = fields.content
         if html.isEmpty {
-            preparedBody = (html, NSAttributedString(string: ""))
+            let empty = NSAttributedString(string: "")
+            if preparingEditor { preparedBody = (html, empty) }
+            else { readableBody = NativeRichTextDisplayRenderResult(attributedText: empty, usedSafeFallback: false) }
             return
         }
         let parsed = await Task.detached(priority: .userInitiated) {
             if let runs = NativeRichTextFallbackParser.parseForEditing(html) { return (runs, true) }
             return (NativeRichTextFallbackParser.parse(html), false)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isEditing == preparingEditor, fields.content == html else { return }
         if parsed.1, let snapshot = NativeRichTextDisplayRenderer.editableNoteSnapshot(
             from: parsed.0, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
         ) {
-            preparedBody = (html, snapshot)
+            if preparingEditor { preparedBody = (html, snapshot) }
+            else { readableBody = NativeRichTextDisplayRenderResult(attributedText: snapshot, usedSafeFallback: false) }
             return
         }
         let rendered = NativeRichTextDisplayRenderer.render(html, tableAppearance: .libraryContent, noteFormatting: true)
         if NativeRichTextDisplayRenderer.supportsNativeEditingSnapshot(sourceHTML: html, rendered: rendered) {
             let snapshot = NativeRichTextDisplayRenderer.applyingNoteFormatting(
                 to: rendered, sourceHTML: html, readableNoteSpacing: true
-            ).attributedText
-            preparedBody = (html, snapshot)
+            )
+            if preparingEditor { preparedBody = (html, snapshot.attributedText) }
+            else { readableBody = snapshot }
         } else {
             readableBody = NativeRichTextDisplayRenderer.renderFallbackPreview(
                 parsed.0, sourceHTML: html, tableAppearance: .libraryContent, noteFormatting: true, readableNoteSpacing: true
@@ -309,7 +401,26 @@ struct LibraryNoteDocumentView: View {
         }
     }
 
+    private func beginEditing() {
+        guard !isBusy, !isEditing else { return }
+        saveError = nil
+        preparedBody = nil
+        readableBody = nil
+        editorSessionID = UUID()
+        isEditing = true
+    }
+
+    private func returnToReading() {
+        preparedBody = nil
+        readableBody = nil
+        isEditing = false
+    }
+
     private func leave() {
+        if !isEditing {
+            dismiss()
+            return
+        }
         resolveEditorContents {
             if needsSave {
                 confirmsDiscard = true
@@ -321,7 +432,10 @@ struct LibraryNoteDocumentView: View {
 
     private func finishEditing() {
         resolveEditorContents {
-            guard needsSave else { return }
+            guard needsSave else {
+                if hasSavedRecord { returnToReading() }
+                return
+            }
             let snapshot = fields
             isSaving = true
             Task { await save(snapshot) }
@@ -391,11 +505,13 @@ struct LibraryNoteDocumentView: View {
             )
             guard let saved = try storedNote() else { throw LibraryRecordSaveError.recordChanged(baseline.id) }
             baseline = LibraryRecordDraft(kind: .notes, scope: scope, record: saved)
-            savedFields = snapshot
+            savedFields = Fields(baseline)
+            fields = savedFields
             if restoredDraft {
                 await LibraryDraftStore.clearAndWait(kind: .notes, scope: scope)
                 restoredDraft = false
             }
+            returnToReading()
         } catch {
             saveError = error.localizedDescription
         }

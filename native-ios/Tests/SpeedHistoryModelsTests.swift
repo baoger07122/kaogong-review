@@ -24,6 +24,20 @@ struct SpeedHistoryModelsTests {
         precondition(snapshot.hottest?.name == "A")
         precondition(snapshot.longestFour.first?.name == "A")
         precondition(snapshot.aggregates.first(where: { $0.name == "A" })?.averageTime == 80.0 / 3.0)
-        print("PASS consecutive history grouping, newest-first blocks and web statistics aggregation")
+
+        let today = calendar.startOfDay(for: day)
+        let firstRetainedDay = calendar.date(byAdding: .day, value: -29, to: today)!
+        let atCutoff = record("cutoff", firstRetainedDay.timeIntervalSince(day) / 60, "A")
+        let beforeCutoff = record("expired", firstRetainedDay.addingTimeInterval(-60).timeIntervalSince(day) / 60, "A")
+        let additions = [atCutoff, records[3], record("next", 5, "A")]
+        let kept = SpeedHistoryRetention.updatedRecords(
+            [beforeCutoff, atCutoff] + records, adding: additions, now: day, calendar: calendar
+        )
+        precondition(kept.map(\.id) == ["next", "a3", "b1", "a2", "a1", "cutoff"])
+        let retried = SpeedHistoryRetention.updatedRecords(
+            kept, adding: additions, now: day, calendar: calendar
+        )
+        precondition(retried == kept)
+        print("PASS history grouping, statistics, retention boundary and idempotent append")
     }
 }
