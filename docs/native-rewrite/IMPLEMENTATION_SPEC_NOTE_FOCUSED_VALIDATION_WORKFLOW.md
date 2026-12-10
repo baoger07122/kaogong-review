@@ -35,3 +35,5 @@
 - A job 的单项测试没有开始：`SpeedInteractionUITests-Runner` 在启动阶段报 `XCTDaemonErrorDomain Code=18: Timed out waiting for AX loaded notification`，xcresult 汇总为 runner 初始化失败，0 passed。此为 XCTest/模拟器基础设施证据，不能据此判定 App 返回确认逻辑有错。下一次改用 GitHub macOS 15 Apple Silicon runner，仍只跑 A。
 - B job 真正启动单项测试，但在地址输入前失败。事件轨迹显示输入正文后点「插入」时，该按钮位于屏幕下缘且不可点击。该测试准备步骤未先收起软键盘，尚未测试剪贴板路径，也不支持判定 App 粘贴故障。修正测试顺序：先收起并断言键盘关闭、确认「插入」可点，再走真实剪贴板粘贴/Cmd+V 与 UIKit 长按粘贴回退。
 - 将结果记录为本轮测试夹具问题和一次 runner 初始化问题；不修改产品编辑逻辑。新一轮只运行上述两个独立用例，仍上传 xcresult 与 runner/simulator 诊断。
+- 第二轮 B 用例（run `48536157577`，提交 `43e91dfc398d69d73878a2c07c8fc228e28dea3a`）确认测试 runner 正常启动，且新加的键盘收起前置断言触发。XCTest 轨迹显示辅助方法点击了软键盘 `Return` 键，但它在多行正文输入中仍保留键盘，因此不应把 Return 当作收起键盘。下一轮将只认可明确标为「隐藏/收起键盘」的系统控件，再用交互下滑收起；继续在粘贴前断言键盘不可见。此轮仍未到达链接地址输入框，不构成 App 剪贴板功能失败。
+- 同轮 A 用 Apple Silicon runner 正常启动 iPad Pro 13-inch 模拟器并执行了测试。首次返回后在 82 秒已观察到「放弃未保存的修改并返回」，随后立即查询「继续编辑」的 `.exists` 为 false；该检查没有等待控件进入 accessibility tree。因为产品 `confirmationDialog` 已明确声明两个按钮，当前仍无法区分展示动画/快照时序与实际缺少第二动作。下一轮对第二按钮做有限 `waitForExistence`，若仍不存在，先保存当时屏幕截图与完整 accessibility tree，再决定是否改 App。

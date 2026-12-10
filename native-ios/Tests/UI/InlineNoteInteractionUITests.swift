@@ -12,7 +12,12 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.typeText("粘贴测试 ")
         dismissNoteKeyboard(in: app)
-        XCTAssertFalse(app.keyboards.firstMatch.exists, "进入富文本插入菜单前应先收起软键盘")
+        let keyboardDismissed = !app.keyboards.firstMatch.exists
+        if !keyboardDismissed {
+            attachUITestDiagnostics(app: app, name: "link-toolbar-keyboard-still-visible",
+                                    details: "noteValue=\(String(describing: note.value)); keyboard=\(app.keyboards.firstMatch.debugDescription)")
+        }
+        XCTAssertTrue(keyboardDismissed, "进入富文本插入菜单前应先收起软键盘")
 
         let insert = app.buttons["插入"].firstMatch
         XCTAssertTrue(insert.waitForExistence(timeout: 10) && insert.isHittable, "收起键盘后插入工具应可点击")
@@ -164,7 +169,12 @@ final class InlineNoteInteractionUITests: XCTestCase {
                                     details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
         }
         XCTAssertTrue(focusedConfirmationVisible, "键盘焦点时点返回应显示放弃确认")
-        XCTAssertTrue(keepEditing.exists, "确认中应同时提供继续编辑")
+        let focusedContinueVisible = keepEditing.waitForExistence(timeout: 5)
+        if !focusedContinueVisible {
+            attachUITestDiagnostics(app: app, name: "focused-confirmation-missing-continue",
+                                    details: "discardVisible=\(discard.exists); title=\(String(describing: title.value)); status=\(status.label)")
+        }
+        XCTAssertTrue(focusedContinueVisible, "确认中应同时提供继续编辑")
         keepEditing.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, draftTitle, "继续编辑应保留当前草稿")
@@ -179,7 +189,12 @@ final class InlineNoteInteractionUITests: XCTestCase {
                                     details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
         }
         XCTAssertTrue(dismissedConfirmationVisible, "键盘收起时点返回也应显示放弃确认")
-        XCTAssertTrue(keepEditing.exists)
+        let dismissedContinueVisible = keepEditing.waitForExistence(timeout: 5)
+        if !dismissedContinueVisible {
+            attachUITestDiagnostics(app: app, name: "dismissed-confirmation-missing-continue",
+                                    details: "discardVisible=\(discard.exists); title=\(String(describing: title.value)); status=\(status.label)")
+        }
+        XCTAssertTrue(dismissedContinueVisible)
         discard.tap()
 
         XCTAssertTrue(card.waitForExistence(timeout: 10))
@@ -577,14 +592,26 @@ final class InlineNoteInteractionUITests: XCTestCase {
     private func dismissNoteKeyboard(in app: XCUIApplication) {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return }
-        for label in ["完成", "Done", "Return"] {
-            let key = keyboard.buttons[label].firstMatch
-            if key.exists && key.isHittable {
-                key.tap()
-                return
+        for label in ["隐藏键盘", "收起键盘", "Hide Keyboard", "Dismiss Keyboard"] {
+            for key in [keyboard.buttons[label].firstMatch, app.buttons[label].firstMatch] {
+                if key.exists && key.isHittable {
+                    key.tap()
+                    return
+                }
             }
         }
-        // A vertical drag on the page is the standard iPad interactive dismissal.
+        let labelledHideAction = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "hide keyboard")).firstMatch
+        if labelledHideAction.exists && labelledHideAction.isHittable {
+            labelledHideAction.tap()
+            return
+        }
+        let localisedHideAction = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS[c] %@", "键盘", "keyboard")).firstMatch
+        if localisedHideAction.exists && localisedHideAction.isHittable {
+            localisedHideAction.tap()
+            return
+        }
+        // Do not tap Return on this multiline editor: it inserts a newline, not a
+        // keyboard dismissal. Use the iPad's interactive keyboard dismissal gesture.
         app.swipeDown()
     }
 
