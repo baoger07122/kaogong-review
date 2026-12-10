@@ -148,16 +148,21 @@ final class InlineNoteInteractionUITests: XCTestCase {
                                "确认错题链接后，应先关闭选择页并完成单元格写入")
             }
             let saveTable = app.buttons["native-rich-text-table-save"].firstMatch
-            XCTAssertTrue(saveTable.waitForExistence(timeout: 5) && saveTable.isEnabled)
+            let saveReady = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND isEnabled == true"), object: saveTable
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [saveReady], timeout: 10), .completed)
             saveTable.tap()
             let tableEditor = app.navigationBars["编辑表格"].firstMatch
             let tableEditorClosed = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == false"), object: tableEditor
             )
-            let closeResult = XCTWaiter.wait(for: [tableEditorClosed], timeout: 10)
-            let saveError = app.staticTexts["native-rich-text-table-save-error"]
-            XCTAssertEqual(closeResult, .completed,
-                           "表格保存后编辑页应关闭；可见错误：\(saveError.exists ? saveError.label : "无"); 应用状态：\(app.state.rawValue)")
+            XCTAssertEqual(XCTWaiter.wait(for: [tableEditorClosed], timeout: 10), .completed, "保存应先关闭表格弹层")
+            let commitButton = app.buttons["library-note-document-done"]
+            let editorReady = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND isEnabled == true AND hittable == true"), object: commitButton
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [editorReady], timeout: 10), .completed, "表格提交后正文应恢复操作")
         }
 
         insertTable(withLink: true, marker: "第一张表格")

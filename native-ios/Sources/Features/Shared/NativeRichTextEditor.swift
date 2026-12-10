@@ -538,6 +538,7 @@ private struct RichTextTableEditorRequest: Identifiable {
     let id = UUID()
     let table: RichTextTable
     let target: RichTextTableEditTarget
+    var saveError: String? = nil
 }
 
 private final class NoteParagraphLayoutFragment: NSTextLayoutFragment {
@@ -790,6 +791,7 @@ struct NativeRichTextEditor: View {
     @State private var activeAlert: RichTextEditorAlert?
     @State private var selectedTable: RichTextTable?
     @State private var tableEditorRequest: RichTextTableEditorRequest?
+    @State private var pendingModalTableSave: RichTextTableEditorRequest?
     @State private var tableEditTarget: RichTextTableEditTarget?
     @State private var pendingPhotoImportRequestID: UUID?
     @State private var selectedFormula: RichTextFormula?
@@ -904,17 +906,10 @@ struct NativeRichTextEditor: View {
         }
         .background(Color.primary.opacity(documentStyle ? 0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
         .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0 : 0.07), lineWidth: 0.7))
-        .sheet(item: $tableEditorRequest, onDismiss: {
-            tableEditTarget = nil
-            selectedTable = nil
-            activeEditorSession.setAuxiliaryPanelPresented(false)
-        }) { request in
-            RichTextTableEditor(initial: request.table, appearance: tableAppearance) { updated, completion in
-                command = RichTextCommand(
-                    kind: .table(updated),
-                    tableCompletion: completion,
-                    tableEditTarget: request.target
-                )
+        .sheet(item: $tableEditorRequest, onDismiss: finishModalTableDismissal) { request in
+            RichTextTableEditor(initial: request.table, appearance: tableAppearance, saveError: request.saveError) { updated in
+                pendingModalTableSave = RichTextTableEditorRequest(table: updated, target: request.target)
+                tableEditorRequest = nil
             }
             .presentationDetents([.medium, .large])
         }
@@ -1258,6 +1253,32 @@ struct NativeRichTextEditor: View {
             pendingPhotoImportRequestID = nil
             activeEditorSession.markImageImportMenuDismissed(requestID: requestID)
         }
+    }
+
+    private func finishModalTableDismissal() {
+        guard let pending = pendingModalTableSave else {
+            tableEditTarget = nil
+            selectedTable = nil
+            activeEditorSession.setAuxiliaryPanelPresented(false)
+            return
+        }
+        pendingModalTableSave = nil
+        command = RichTextCommand(
+            kind: .table(pending.table),
+            tableCompletion: { result in
+                switch result {
+                case .success:
+                    tableEditTarget = nil
+                    selectedTable = nil
+                    activeEditorSession.setAuxiliaryPanelPresented(false)
+                case .failure(let error):
+                    var retry = pending
+                    retry.saveError = error.localizedDescription
+                    tableEditorRequest = retry
+                }
+            },
+            tableEditTarget: pending.target
+        )
     }
 
     private func insertInlineBlock(_ block: RichTextTable) {
@@ -2893,6 +2914,21 @@ private struct RichTextTextView: UIViewRepresentable {
                     }
                     if self.command?.id == command.id { self.command = nil }
                     command.completion?(result)
+                }
+                return
+            }
+            if !usesInlineBlockEditing, case .table = command.kind {
+                DispatchQueue.main.async { [weak coordinator, weak view] in
+                    guard self.command?.id == command.id else { return }
+                    let result: Result<Void, NativeRichTextEditorError>
+                    if let coordinator, let view, view.window != nil {
+                        result = coordinator.apply(command.kind, to: view, tableEditTarget: command.tableEditTarget)
+                            ?? .failure(.tableTargetChanged)
+                    } else {
+                        result = .failure(.editorSessionChanged)
+                    }
+                    if self.command?.id == command.id { self.command = nil }
+                    command.tableCompletion?(result)
                 }
                 return
             }
@@ -7765,14 +7801,16 @@ private struct RichTextTableEditor: View {
     @State private var tableViewportWidth = NativeTableAttachment.defaultDisplayWidth
     @FocusState private var focusedCell: Int?
     let appearance: NativeRichTextTableAppearance
-    let onSave: (RichTextTable, @escaping (Result<Void, NativeRichTextEditorError>) -> Void) -> Void
+    let onSave: (RichTextTable) -> Void
 
     init(
         initial: RichTextTable,
         appearance: NativeRichTextTableAppearance,
-        onSave: @escaping (RichTextTable, @escaping (Result<Void, NativeRichTextEditorError>) -> Void) -> Void
+        saveError: String? = nil,
+        onSave: @escaping (RichTextTable) -> Void
     ) {
         _table = State(initialValue: initial)
+        _errorMessage = State(initialValue: saveError)
         self.appearance = appearance
         self.onSave = onSave
     }
@@ -7816,7 +7854,7 @@ private struct RichTextTableEditor: View {
                     }
                         .buttonStyle(NativePrimaryButtonStyle())
                         .frame(maxWidth: 210)
-                        .disabled(isSaving)
+                        .disabled(isSaving || linkCell != nil)
                         .accessibilityIdentifier("native-rich-text-table-save")
                 }
                 .padding(14)
@@ -8046,21 +8084,13 @@ private struct RichTextTableEditor: View {
     }
 
     private func save() {
-        guard !isSaving else { return }
+        guard !isSaving, linkCell == nil else { return }
         isSaving = true
         errorMessage = nil
         focusedCell = nil
         Task { @MainActor in
             await Task.yield()
-            onSave(table) { result in
-                switch result {
-                case .success:
-                    dismiss()
-                case .failure(let error):
-                    isSaving = false
-                    errorMessage = error.localizedDescription
-                }
-            }
+            onSave(table)
         }
     }
 }
