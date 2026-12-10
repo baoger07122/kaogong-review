@@ -1031,6 +1031,9 @@ struct NativeRichTextEditor: View {
                 }
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .accessibilityIdentifier("native-rich-text-format-strip")
+        #endif
     }
 
     private func openWrongQuestionLinkPicker() {
@@ -1235,6 +1238,9 @@ struct NativeRichTextEditor: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("插入")
+        #if DEBUG && targetEnvironment(simulator)
+        .accessibilityIdentifier("native-rich-text-insert-menu")
+        #endif
     }
 
     @MainActor

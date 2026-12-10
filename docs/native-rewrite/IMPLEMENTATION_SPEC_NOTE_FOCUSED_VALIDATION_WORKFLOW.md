@@ -7,13 +7,13 @@
 ## A. 已保存独立笔记的编辑、放弃与返回
 
 - 入口：Debug iOS Simulator 测试启动参数创建隔离内存容器。夹具直接准备一条模拟错题以及一条已有标题为 `已保存标题` 的普通独立笔记，使验收从已有笔记阅读态开始，不在用例内创建无关题目或保存初始标题。
-- 操作：打开该笔记；确认阅读标题和「已保存」状态；通过右上角菜单选「编辑笔记」；记录键盘可见状态并把标题改为唯一 `未保存标题-<短 ID>`；逐字断言新标题和「未保存」。点页面内返回按钮，断言“放弃未保存的修改并返回”及“继续编辑”两个动作均可访问；选择继续编辑并确认草稿仍在、仍未保存；隐藏键盘后再点返回，重复确认仍可出现；选择放弃；重开相同记录 ID，断言标题仍是夹具保存值而非草稿，且默认处于阅读模式。
-- 判定：任何点击未送达、标题/保存状态不符、确认按钮缺失、取消后草稿丢失或放弃后数据变更均使测试失败。失败时导出 xcresult；同时保存测试失败时截图、可访问性层级（若 XCTest 可读）、模拟器 boot 状态和相关统一日志摘要。不得以超时延长、跳过提示或仅看源码代替通过。
+- 操作：打开该笔记；确认阅读标题和「已保存」状态；通过右上角菜单选「编辑笔记」；把标题改为唯一 `未保存标题-<短 ID>`，逐字断言新标题和「未保存」。点页面内返回按钮，等待放弃动作；若可见「继续编辑」就点它；若在 iPad regular size class 以 popover 显示，则用确认弹层外「未保存」状态文字这个无副作用位置取消。确认弹层关闭、编辑仍打开、草稿仍在且状态仍为「未保存」。在键盘显示和明确收起两种状态下各验证一次取消路径；最后重新点返回并执行真正的「放弃未保存的修改并返回」，重开相同记录 ID，断言标题仍是夹具保存值而非草稿，且默认处于阅读模式。
+- 判定：任何点击未送达、标题/保存状态不符、放弃动作缺失、取消后草稿丢失或放弃后数据变更均使测试失败。失败时导出 xcresult；同时保存测试失败时截图、可访问性层级（若 XCTest 可读）、模拟器 boot 状态和相关统一日志摘要。不得以超时延长、跳过提示或仅看源码代替通过。
 
 ## B. 网页链接真实剪贴板粘贴
 
-- 入口：现有空笔记错题 fixture 与正式内联编辑器。实际点「插入」→「网页链接」，进入 `native-web-link-address` 地址栏。
-- 操作：先将固定完整 URL 写入系统 `UIPasteboard.general`，记录目标输入框已取得焦点；调用真实系统粘贴动作（Cmd+V 或可见的系统粘贴菜单），不得用 `typeText(URL)` 伪装粘贴。断言输入框值逐字等于完整 URL 后点「添加」，等待正文包含该链接，随后继续输入普通文字并确认正文仍在同一运行应用中可编辑。
+- 入口：现有空笔记错题 fixture 与正式内联编辑器。正文取得焦点且 iPad 软键盘显示时，键盘的 `inputAccessoryView` 提供水平格式栏。实际在此格式栏中滚动到「插入」并打开「网页链接」，进入 `native-web-link-address` 地址栏。
+- 操作：仅在 `DEBUG && targetEnvironment(simulator)` 为现有格式栏 ScrollView 与插入菜单设置稳定 accessibility identifier；正式设备构建不包含这些测试定位标识；测试实际横向滚动附件栏到菜单控件可点击为止，不收起键盘、不把光标离开正文。进入地址栏后将固定完整 URL 写入系统 `UIPasteboard.general`，记录目标输入框选择状态和系统键盘状态；调用真实系统粘贴动作（Cmd+V 或可见的系统粘贴菜单），不得用 `typeText(URL)` 伪装粘贴。断言输入框值逐字等于完整 URL 后点「添加」，等待正文包含该链接，随后继续输入普通文字并确认正文仍在同一运行应用中可编辑。
 - 判定与证据：若未输入完整 URL，检查 xcresult 的失败截图/无障碍快照、应用前后台状态、剪贴板值、输入框焦点及系统粘贴提示。只有证据证明 Cmd+V 被模拟器键盘层吞掉时，才可改用 UI 中真实的系统长按粘贴菜单；仍需断言剪贴板内容确实粘入。若焦点已在字段且系统真实粘贴成功但 App 未保存/插入链接，则根据证据修复 App。不得直接键入 URL。
 
 ## Workflow 与运行要求
@@ -29,11 +29,16 @@
 
 两项测试均须在最终正式候选的精确 SHA 上通过。正式发布还需核对此前有效的同一源码检查与设备目标 archive，确保源码/版本输入匹配该 SHA；不把独立诊断分支或不同 SHA 的通过结果/IPA 冒充正式候选。只有在一轮完整正式 workflow 对应的 GitHub Release IPA 已上传并通过下载链接检查后才报告发布完成。实体 iPad 的键盘、导航和粘贴仍须单独记录为实机待验。
 
+## 按控件实际布局修正测试
+
+- A：该确认弹层保留原生 `Button("继续编辑", role: .cancel)`。在 iPad regular size class，SwiftUI 把 `confirmationDialog` 呈现为 popover，取消动作由点击弹层外实现，不显示标准取消按钮（Apple 文档：`https://developer.apple.com/documentation/swiftui/view/confirmationDialog(_:isPresented:titleVisibility:actions:)`）。测试先等待弹层和放弃动作；如果 `继续编辑` 可见就点击；否则需确认 `app.popovers.firstMatch` 存在，并点击弹层外的中性「未保存」状态文字所在位置。确认 popover 消失、标题草稿和未保存状态保持，再重开弹层点「放弃未保存的修改并返回」。不可在 regular-size iPad 上硬性要求取消角色按钮存在。
+- B：`NativeRichTextEditor.keyboardToolbar` 把水平滚动格式条与「收起键盘」控件一起放在 UITextView 的 `inputAccessoryView`。插入菜单在格式条尾端；测试要在正文仍聚焦、键盘仍显示时横向滚动这条格式栏到「插入」，再选「网页链接」。不得先收起键盘，因为那会移除这条附件栏。Accessibility identifier 仅在 `DEBUG && targetEnvironment(simulator)` 生效，不改变正式设备构建或交互行为。进入地址框后仍须用 UIPasteboard + Cmd+V 或系统 Paste 菜单并校验完整 URL。
+
 ## 首轮诊断及迭代
 
 - 验证提交 `31ef846da6f62dcc6c454c455b8694efb2d5d6f0`（run `48531552139`）的两个编译 job 均成功，测试结果彼此独立。
 - A job 的单项测试没有开始：`SpeedInteractionUITests-Runner` 在启动阶段报 `XCTDaemonErrorDomain Code=18: Timed out waiting for AX loaded notification`，xcresult 汇总为 runner 初始化失败，0 passed。此为 XCTest/模拟器基础设施证据，不能据此判定 App 返回确认逻辑有错。下一次改用 GitHub macOS 15 Apple Silicon runner，仍只跑 A。
-- B job 真正启动单项测试，但在地址输入前失败。事件轨迹显示输入正文后点「插入」时，该按钮位于屏幕下缘且不可点击。该测试准备步骤未先收起软键盘，尚未测试剪贴板路径，也不支持判定 App 粘贴故障。修正测试顺序：先收起并断言键盘关闭、确认「插入」可点，再走真实剪贴板粘贴/Cmd+V 与 UIKit 长按粘贴回退。
-- 将结果记录为本轮测试夹具问题和一次 runner 初始化问题；不修改产品编辑逻辑。新一轮只运行上述两个独立用例，仍上传 xcresult 与 runner/simulator 诊断。
-- 第二轮 B 用例（run `48536157577`，提交 `43e91dfc398d69d73878a2c07c8fc228e28dea3a`）确认测试 runner 正常启动，且新加的键盘收起前置断言触发。XCTest 轨迹显示辅助方法点击了软键盘 `Return` 键，但它在多行正文输入中仍保留键盘，因此不应把 Return 当作收起键盘。下一轮将只认可明确标为「隐藏/收起键盘」的系统控件，再用交互下滑收起；继续在粘贴前断言键盘不可见。此轮仍未到达链接地址输入框，不构成 App 剪贴板功能失败。
-- 同轮 A 用 Apple Silicon runner 正常启动 iPad Pro 13-inch 模拟器并执行了测试。首次返回后在 82 秒已观察到「放弃未保存的修改并返回」，随后立即查询「继续编辑」的 `.exists` 为 false；该检查没有等待控件进入 accessibility tree。因为产品 `confirmationDialog` 已明确声明两个按钮，当前仍无法区分展示动画/快照时序与实际缺少第二动作。下一轮对第二按钮做有限 `waitForExistence`，若仍不存在，先保存当时屏幕截图与完整 accessibility tree，再决定是否改 App。
+- B job 真正启动单项测试，但在地址输入前失败。事件轨迹显示正文焦点仍在且键盘出现时，「插入」位于 `inputAccessoryView` 横向格式栏末端；先前的测试错误地收起键盘，使附件栏移除。该测试尚未测试剪贴板路径，也不支持判定 App 粘贴故障。按照当前规格保持键盘/正文焦点，滚动附件栏后再进入链接地址。
+- 记录为一项测试路径错误和一次 runner 初始化问题；未改动产品交互。每次仍只运行上述两个独立用例并上传 xcresult 与 runner/simulator 诊断。
+- 第二轮 B 用例（run `48536157577`，提交 `43e91dfc398d69d73878a2c07c8fc228e28dea3a`）确认 runner 正常启动，且测试误点了软键盘 `Return`，错误地把它当成隐藏键盘；将先前键盘收起方案标为撤销。
+- 同轮 A 用 Apple Silicon runner 正常启动 iPad Pro 13-inch 模拟器并执行。返回后 XCTest 找到了「放弃未保存的修改并返回」，但 regular-width iPad 的 confirmationDialog 以 popover 展示且未显示 role-cancel 的「继续编辑」。根据 Apple 文档修为点击明确在 popover 外的中性状态文字来取消；保留原生 App 的 cancel role。

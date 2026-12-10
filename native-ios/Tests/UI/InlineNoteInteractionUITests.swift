@@ -11,16 +11,25 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.typeText("粘贴测试 ")
-        dismissNoteKeyboard(in: app)
-        let keyboardDismissed = !app.keyboards.firstMatch.exists
-        if !keyboardDismissed {
-            attachUITestDiagnostics(app: app, name: "link-toolbar-keyboard-still-visible",
-                                    details: "noteValue=\(String(describing: note.value)); keyboard=\(app.keyboards.firstMatch.debugDescription)")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "正文输入后应保留键盘和输入附件栏")
+        let formatStrip = app.scrollViews["native-rich-text-format-strip"].firstMatch
+        let formatStripReady = formatStrip.waitForExistence(timeout: 8) && formatStrip.isHittable
+        if !formatStripReady {
+            attachUITestDiagnostics(app: app, name: "link-format-strip-missing",
+                                    details: "note=\(String(describing: note.value)); keyboard=\(app.keyboards.firstMatch.exists)")
         }
-        XCTAssertTrue(keyboardDismissed, "进入富文本插入菜单前应先收起软键盘")
-
-        let insert = app.buttons["插入"].firstMatch
-        XCTAssertTrue(insert.waitForExistence(timeout: 10) && insert.isHittable, "收起键盘后插入工具应可点击")
+        XCTAssertTrue(formatStripReady, "输入焦点保持时应能定位键盘附件中的水平格式栏")
+        let insert = app.buttons["native-rich-text-insert-menu"].firstMatch
+        XCTAssertTrue(insert.waitForExistence(timeout: 8), "格式栏应包含插入菜单")
+        for _ in 0..<8 where !insert.isHittable {
+            formatStrip.swipeLeft()
+        }
+        let insertReady = insert.isHittable && app.keyboards.firstMatch.exists
+        if !insertReady {
+            attachUITestDiagnostics(app: app, name: "link-insert-toolbar-not-hittable",
+                                    details: "note=\(String(describing: note.value)); formatStrip=\(formatStrip.frame); insert=\(insert.frame); insertHittable=\(insert.isHittable); keyboard=\(app.keyboards.firstMatch.exists)")
+        }
+        XCTAssertTrue(insertReady, "横向滚动格式栏后，键盘可见时插入菜单应可点击")
         insert.tap()
         let website = app.buttons["网页链接"].firstMatch
         XCTAssertTrue(website.waitForExistence(timeout: 10))
@@ -169,16 +178,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
                                     details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
         }
         XCTAssertTrue(focusedConfirmationVisible, "键盘焦点时点返回应显示放弃确认")
-        let focusedContinueVisible = keepEditing.waitForExistence(timeout: 5)
-        if !focusedContinueVisible {
-            attachUITestDiagnostics(app: app, name: "focused-confirmation-missing-continue",
-                                    details: "discardVisible=\(discard.exists); title=\(String(describing: title.value)); status=\(status.label)")
-        }
-        XCTAssertTrue(focusedContinueVisible, "确认中应同时提供继续编辑")
-        keepEditing.tap()
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertEqual(title.value as? String, draftTitle, "继续编辑应保留当前草稿")
-        XCTAssertEqual(status.label, "未保存")
+        cancelDiscardPrompt(app: app, discard: discard, keepEditing: keepEditing,
+                            title: title, status: status, expectedDraft: draftTitle,
+                            diagnosticName: "focused-discard-cancel")
 
         dismissNoteKeyboard(in: app)
         XCTAssertFalse(app.keyboards.firstMatch.exists, "第二次返回前键盘应处于收起状态")
@@ -189,12 +191,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
                                     details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
         }
         XCTAssertTrue(dismissedConfirmationVisible, "键盘收起时点返回也应显示放弃确认")
-        let dismissedContinueVisible = keepEditing.waitForExistence(timeout: 5)
-        if !dismissedContinueVisible {
-            attachUITestDiagnostics(app: app, name: "dismissed-confirmation-missing-continue",
-                                    details: "discardVisible=\(discard.exists); title=\(String(describing: title.value)); status=\(status.label)")
-        }
-        XCTAssertTrue(dismissedContinueVisible)
+        cancelDiscardPrompt(app: app, discard: discard, keepEditing: keepEditing,
+                            title: title, status: status, expectedDraft: draftTitle,
+                            diagnosticName: "dismissed-discard-cancel")
+        back.tap()
+        XCTAssertTrue(discard.waitForExistence(timeout: 8), "再次返回应重新显示放弃确认")
         discard.tap()
 
         XCTAssertTrue(card.waitForExistence(timeout: 10))
@@ -573,7 +574,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
     private func attachPasteFailureDiagnostics(app: XCUIApplication, address: XCUIElement, clipboard: String?) {
         attachUITestDiagnostics(app: app, name: "link-paste-failure",
-                                details: "clipboard=\(clipboard ?? "<empty>")\nfieldValue=\(String(describing: address.value))\nfieldSelected=\(address.isSelected)\nkeyboardVisible=\(app.keyboards.firstMatch.exists)")
+                                details: "clipboard=\(clipboard ?? "<empty>")\nfieldValue=\(String(describing: address.value))\nfieldFrame=\(address.frame)\nfieldHittable=\(address.isHittable)\nkeyboard=\(app.keyboards.firstMatch.debugDescription)")
     }
 
     @MainActor
@@ -586,6 +587,32 @@ final class InlineNoteInteractionUITests: XCTestCase {
             state.name = "\(name)-accessibility"
             activity.add(state)
         }
+    }
+
+    @MainActor
+    private func cancelDiscardPrompt(app: XCUIApplication, discard: XCUIElement, keepEditing: XCUIElement,
+                                     title: XCUIElement, status: XCUIElement,
+                                     expectedDraft: String, diagnosticName: String) {
+        if keepEditing.waitForExistence(timeout: 1) && keepEditing.isHittable {
+            keepEditing.tap()
+        } else {
+            let popover = app.popovers.firstMatch
+            let statusIsOutsidePopover = status.exists && status.isHittable
+                && (!popover.exists || !status.frame.intersects(popover.frame))
+            if !statusIsOutsidePopover {
+                attachUITestDiagnostics(app: app, name: "\(diagnosticName)-outside-target-missing",
+                                        details: "discard=\(discard.frame); popover=\(popover.exists ? popover.frame.debugDescription : "<no popover>"); status=\(status.frame); statusHittable=\(status.isHittable)")
+            }
+            XCTAssertTrue(popover.exists, "regular-width iPad 上没有取消动作时，应识别确认弹层")
+            XCTAssertTrue(statusIsOutsidePopover, "状态文字必须位于弹层外且可点击，作为无副作用的取消目标")
+            status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: discard)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "取消动作后确认弹层应消失")
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "取消只关闭确认，不应离开编辑")
+        XCTAssertEqual(title.value as? String, expectedDraft, "取消后继续编辑应保留草稿")
+        XCTAssertEqual(status.label, "未保存", "取消后原记录仍应处于未保存状态")
     }
 
     @MainActor
@@ -612,7 +639,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         }
         // Do not tap Return on this multiline editor: it inserts a newline, not a
         // keyboard dismissal. Use the iPad's interactive keyboard dismissal gesture.
-        app.swipeDown()
+        keyboard.swipeDown()
     }
 
     private func inlineNoteEditor(in app: XCUIApplication) -> XCUIElement {
