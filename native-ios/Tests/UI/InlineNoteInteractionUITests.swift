@@ -38,13 +38,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
     func testIndependentNoteSavesOnlyWhenDoneIsTapped() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        addTeardownBlock { app.terminate() }
-        app.launch()
+        let app = openFixtureQuestion()
+        let detailBack = app.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 10) && detailBack.isHittable)
+        detailBack.tap()
 
-        let library = app.buttons["root-tab-library"].firstMatch
-        XCTAssertTrue(library.waitForExistence(timeout: 60))
-        if !library.isSelected { library.tap() }
         let notes = app.buttons["library-kind-笔记"].firstMatch
         XCTAssertTrue(notes.waitForExistence(timeout: 30))
         if !notes.isSelected { notes.tap() }
@@ -52,14 +50,17 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 30))
         add.tap()
 
-        let title = app.descendants(matching: .any)["library-note-document-title"].firstMatch
+        let title = app.textFields["library-note-document-title"].firstMatch
         let status = app.staticTexts["library-note-document-save-status"]
         let done = app.buttons["library-note-document-done"]
         let back = app.buttons["library-note-document-back"]
         let savedTitle = "Manual note " + String(UUID().uuidString.prefix(8))
         XCTAssertTrue(title.waitForExistence(timeout: 10))
-        title.tap()
-        title.typeText(savedTitle)
+        pasteNoteTitle(savedTitle, into: title)
+        let unsaved = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND label == %@", "未保存"), object: status
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [unsaved], timeout: 10), .completed)
 
         let autoSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "已保存"), object: status)
         autoSave.isInverted = true
@@ -82,8 +83,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(editNote.waitForExistence(timeout: 5))
         editNote.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap()
-        title.typeText("changed")
+        pasteNoteTitle("changed", into: title)
         back.tap()
         let discard = app.buttons["放弃未保存的修改并返回"]
         XCTAssertTrue(discard.waitForExistence(timeout: 5))
@@ -94,6 +94,16 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
         XCTAssertEqual(readingTitle.label, savedTitle, "放弃后应恢复上次手动保存的标题")
         XCTAssertFalse(title.exists, "打开已有笔记应默认阅读")
+    }
+
+    @MainActor
+    private func pasteNoteTitle(_ value: String, into title: XCUIElement) {
+        title.tap()
+        title.typeKey("a", modifierFlags: .command)
+        UIPasteboard.general.string = value
+        title.typeKey("v", modifierFlags: .command)
+        let titleEntered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: title)
+        XCTAssertEqual(XCTWaiter.wait(for: [titleEntered], timeout: 10), .completed, "先核对标题输入，再判断保存状态")
     }
 
     @MainActor
