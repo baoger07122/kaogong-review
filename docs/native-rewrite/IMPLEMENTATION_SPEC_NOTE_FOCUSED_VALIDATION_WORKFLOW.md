@@ -28,3 +28,10 @@
 ## 正式发布门槛
 
 两项测试均须在最终正式候选的精确 SHA 上通过。正式发布还需核对此前有效的同一源码检查与设备目标 archive，确保源码/版本输入匹配该 SHA；不把独立诊断分支或不同 SHA 的通过结果/IPA 冒充正式候选。只有在一轮完整正式 workflow 对应的 GitHub Release IPA 已上传并通过下载链接检查后才报告发布完成。实体 iPad 的键盘、导航和粘贴仍须单独记录为实机待验。
+
+## 首轮诊断及迭代
+
+- 验证提交 `31ef846da6f62dcc6c454c455b8694efb2d5d6f0`（run `48531552139`）的两个编译 job 均成功，测试结果彼此独立。
+- A job 的单项测试没有开始：`SpeedInteractionUITests-Runner` 在启动阶段报 `XCTDaemonErrorDomain Code=18: Timed out waiting for AX loaded notification`，xcresult 汇总为 runner 初始化失败，0 passed。此为 XCTest/模拟器基础设施证据，不能据此判定 App 返回确认逻辑有错。下一次改用 GitHub macOS 15 Apple Silicon runner，仍只跑 A。
+- B job 真正启动单项测试，但在地址输入前失败。事件轨迹显示输入正文后点「插入」时，该按钮位于屏幕下缘且不可点击。该测试准备步骤未先收起软键盘，尚未测试剪贴板路径，也不支持判定 App 粘贴故障。修正测试顺序：先收起并断言键盘关闭、确认「插入」可点，再走真实剪贴板粘贴/Cmd+V 与 UIKit 长按粘贴回退。
+- 将结果记录为本轮测试夹具问题和一次 runner 初始化问题；不修改产品编辑逻辑。新一轮只运行上述两个独立用例，仍上传 xcresult 与 runner/simulator 诊断。

@@ -11,9 +11,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let note = inlineNoteEditor(in: app)
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.typeText("粘贴测试 ")
+        dismissNoteKeyboard(in: app)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "进入富文本插入菜单前应先收起软键盘")
 
         let insert = app.buttons["插入"].firstMatch
-        XCTAssertTrue(insert.waitForExistence(timeout: 10))
+        XCTAssertTrue(insert.waitForExistence(timeout: 10) && insert.isHittable, "收起键盘后插入工具应可点击")
         insert.tap()
         let website = app.buttons["网页链接"].firstMatch
         XCTAssertTrue(website.waitForExistence(timeout: 10))
