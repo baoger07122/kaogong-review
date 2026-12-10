@@ -768,6 +768,7 @@ struct NativeRichTextEditor: View {
     var usesStabilizedInlineNoteMeasurement = false
     var tablePresentationRevision: UInt64 = 0
     var tableAppearance: NativeRichTextTableAppearance = .system
+    var inlineTableEditing: Bool? = nil
     var textViewAccessibilityIdentifier: String? = nil
     var focusOnAppear = false
     var initialSelectionOffset: Int? = nil
@@ -808,6 +809,9 @@ struct NativeRichTextEditor: View {
     private var activeEditorSession: NativeRichTextEditorSession { editorSession ?? localEditorSession }
     private var activeEditorDocumentID: String? { editorDocumentID }
     private var activeEditorSessionID: UUID { editorSessionID ?? localEditorSessionID }
+    private var usesInlineBlockEditing: Bool {
+        inlineTableEditing ?? (noteFormatting && tableAppearance == .libraryContent)
+    }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
     }
@@ -874,6 +878,7 @@ struct NativeRichTextEditor: View {
                 ),
                 growsWithContent: documentStyle,
                 tableAppearance: tableAppearance,
+                inlineTableEditing: inlineTableEditing,
                 noteFormatting: noteFormatting,
                 readableNoteSpacing: readableNoteSpacing,
                 usesStabilizedInlineNoteMeasurement: usesStabilizedInlineNoteMeasurement,
@@ -892,7 +897,7 @@ struct NativeRichTextEditor: View {
                 tablePresentationRevision: tablePresentationRevision
             )
                 .modifier(NativeDirectionalTextFieldNavigation(
-                    isEnabled: !(noteFormatting && tableAppearance == .libraryContent)
+                    isEnabled: !usesInlineBlockEditing
                 ))
                 .frame(minHeight: documentStyle ? nil : minHeight, alignment: .topLeading)
                 .padding(.horizontal, documentStyle ? 0 : 5)
@@ -1189,7 +1194,7 @@ struct NativeRichTextEditor: View {
                 else { openPhotoPicker() }
             } label: { Label("图片", systemImage: "photo") }
             Button {
-                if noteFormatting && tableAppearance == .libraryContent {
+                if usesInlineBlockEditing {
                     insertInlineBlock(RichTextTable())
                     return
                 }
@@ -1210,7 +1215,7 @@ struct NativeRichTextEditor: View {
                 )
                 activeEditorSession.setAuxiliaryPanelPresented(true)
             } label: { Label("表格", systemImage: "tablecells") }
-            if noteFormatting && tableAppearance == .libraryContent {
+            if usesInlineBlockEditing {
                 Button {
                     insertInlineBlock(RichTextTable.flowchart())
                 } label: { Label("流程图", systemImage: "point.3.connected.trianglepath.dotted") }
@@ -2655,6 +2660,7 @@ private struct RichTextTextView: UIViewRepresentable {
     let keyboardAccessoryState: RichTextKeyboardAccessoryState
     var growsWithContent = false
     var tableAppearance: NativeRichTextTableAppearance = .system
+    var inlineTableEditing: Bool? = nil
     var noteFormatting = false
     var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
@@ -2672,7 +2678,9 @@ private struct RichTextTextView: UIViewRepresentable {
     var usesLazyHTMLInitialization = false
     var tablePresentationRevision: UInt64 = 0
 
-    fileprivate var usesInlineBlockEditing: Bool { noteFormatting && tableAppearance == .libraryContent }
+    fileprivate var usesInlineBlockEditing: Bool {
+        inlineTableEditing ?? (noteFormatting && tableAppearance == .libraryContent)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 

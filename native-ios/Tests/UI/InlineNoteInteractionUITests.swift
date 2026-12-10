@@ -116,13 +116,14 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         title.tap()
         title.typeText("Table return " + String(UUID().uuidString.prefix(8)))
-        let note = app.descendants(matching: .any)["library-independent-note-body"].firstMatch
+        let note = app.descendants(matching: .any)["library-independent-note-editor-text-view"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
 
         func insertTable(withLink: Bool, marker: String) {
             app.buttons["插入"].firstMatch.tap()
             app.buttons["表格"].firstMatch.tap()
+            XCTAssertTrue(app.navigationBars["编辑表格"].waitForExistence(timeout: 10), "独立笔记应打开表格编辑 sheet")
             let cell = app.descendants(matching: .any)
                 .matching(identifier: "native-rich-text-table-cell-0-0")
                 .firstMatch

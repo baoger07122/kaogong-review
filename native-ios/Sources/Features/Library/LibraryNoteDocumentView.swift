@@ -338,6 +338,8 @@ struct LibraryNoteDocumentView: View {
                 usesStabilizedInlineNoteMeasurement: true,
                 tablePresentationRevision: tablePresentationRevision,
                 tableAppearance: .libraryContent,
+                inlineTableEditing: false,
+                textViewAccessibilityIdentifier: "library-independent-note-editor-text-view",
                 preparedInitialHTML: preparedBody.html,
                 preparedInitialAttributedText: preparedBody.text,
                 editorSession: editorSession,
