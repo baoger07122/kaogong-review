@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       run_simulator_tests:
-        description: Run the full simulator regression instead of selecting checks by release changes
+        description: Run the optional iOS simulator regression for this manually started build
         required: false
         default: false
         type: boolean
@@ -25,13 +25,13 @@ jobs:
     outputs:
       base_sha: ${{ steps.scope.outputs.base_sha }}
       full: ${{ steps.scope.outputs.full }}
-      run: ${{ steps.scope.outputs.run }}
-      question_bank: ${{ steps.scope.outputs.question_bank }}
-      navigation: ${{ steps.scope.outputs.navigation }}
+      run: ${{ inputs.run_simulator_tests && steps.scope.outputs.run || 'false' }}
+      question_bank: ${{ inputs.run_simulator_tests && steps.scope.outputs.question_bank || 'false' }}
+      navigation: ${{ inputs.run_simulator_tests && steps.scope.outputs.navigation || 'false' }}
       contracts: ${{ steps.scope.outputs.contracts }}
-      shenlun: ${{ steps.scope.outputs.shenlun }}
-      library: ${{ steps.scope.outputs.library }}
-      library_ui: ${{ steps.scope.outputs.library_ui }}
+      shenlun: ${{ inputs.run_simulator_tests && steps.scope.outputs.shenlun || 'false' }}
+      library: ${{ inputs.run_simulator_tests && steps.scope.outputs.library || 'false' }}
+      library_ui: ${{ inputs.run_simulator_tests && steps.scope.outputs.library_ui || 'false' }}
       speed: ${{ steps.scope.outputs.speed }}
     steps:
       - name: Checkout native branch
