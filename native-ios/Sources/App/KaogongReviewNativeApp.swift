@@ -7,6 +7,12 @@ struct KaogongReviewNativeApp: App {
 
     init() {
         do {
+#if DEBUG && targetEnvironment(simulator)
+            if let title = LibraryNoteUITestFixture.questionTitle {
+                modelContainer = try LibraryNoteUITestFixture.makeContainer(questionTitle: title)
+                return
+            }
+#endif
             modelContainer = try Self.makeDefaultModelContainer()
         } catch {
             fatalError("无法初始化原生数据库：\(error.localizedDescription)")

@@ -79,6 +79,17 @@ struct RootTabView: View {
     @State private var libraryDoodleSession = LibraryDoodleSession()
     @AppStorage("native.showReviewTab") private var showsReviewTab = false
 
+#if DEBUG && targetEnvironment(simulator)
+    init() {
+        if LibraryNoteUITestFixture.questionTitle != nil {
+            _selection = State(initialValue: .library)
+            _libraryPath = State(initialValue: [
+                .detail(kind: .errors, recordID: LibraryNoteUITestFixture.questionID)
+            ])
+        }
+    }
+#endif
+
     var body: some View {
         GeometryReader { window in
             TabView(selection: tabSelectionBinding) {

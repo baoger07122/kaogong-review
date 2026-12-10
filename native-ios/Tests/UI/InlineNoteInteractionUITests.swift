@@ -99,8 +99,8 @@ final class InlineNoteInteractionUITests: XCTestCase {
     @MainActor
     func testIndependentNoteTablesSurviveWrongQuestionLinkRoundTrip() {
         continueAfterFailure = false
-        let questionTitle = "Note link target " + String(UUID().uuidString.prefix(8))
-        let app = openNewQuestion(questionTitle: questionTitle)
+        let questionTitle = "Link target"
+        let app = openFixtureQuestion(questionTitle: questionTitle)
         let detailBack = app.buttons["library-error-detail-back"].firstMatch
         XCTAssertTrue(detailBack.waitForExistence(timeout: 10))
         detailBack.tap()
@@ -404,7 +404,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
 
     @MainActor
     private func openQuestionWithEmptyNote() -> XCUIApplication {
-        let app = openNewQuestion()
+        let app = openFixtureQuestion()
         let note = emptyNoteButton(in: app)
         let scroll = app.descendants(matching: .scrollView)
             .matching(identifier: "library-record-detail-scroll")
@@ -423,80 +423,20 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func openNewQuestion(questionTitle: String? = nil) -> XCUIApplication {
-        let questionTitle = questionTitle ?? "模拟排查题干 \(String(UUID().uuidString.prefix(8)))"
+    private func openFixtureQuestion(questionTitle: String? = nil) -> XCUIApplication {
+        let questionTitle = questionTitle ?? "Note fixture"
         let app = XCUIApplication()
+        app.launchEnvironment["KAOGONG_UI_TEST_NOTE_QUESTION"] = questionTitle
         addTeardownBlock { app.terminate() }
         app.launch()
-
-        let library = app.buttons["root-tab-library"].firstMatch
-        XCTAssertTrue(library.waitForExistence(timeout: 60), "应用启动后未出现错题库入口")
-        if !library.isSelected {
-            library.tap()
-        }
-
-        let errorKind = app.buttons["library-kind-错题"].firstMatch
-        XCTAssertTrue(errorKind.waitForExistence(timeout: 30), "错题类型筛选未加载")
-        if !errorKind.isSelected {
-            errorKind.tap()
-        }
-
-        let add = app.buttons["library-add-record"].firstMatch
-        let addReady = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true AND hittable == true"),
-            object: add
-        )
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [addReady], timeout: 45),
-            .completed,
-            "错题新增按钮未在详情入口准备好"
-        )
-        add.tap()
-
-        let question = app.textViews["library-error-question"]
-        XCTAssertTrue(question.waitForExistence(timeout: 30), "错题编辑题干未加载")
-        let sourcePicker = app.segmentedControls["library-error-source-segmented-control"]
-        let simulatedSource = sourcePicker.buttons["模拟题"]
-        XCTAssertTrue(simulatedSource.waitForExistence(timeout: 10), "错题来源选项未加载")
-        simulatedSource.tap()
-        question.tap()
-        question.typeText(questionTitle)
-        let questionUpdated = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", questionTitle),
-            object: question
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [questionUpdated], timeout: 10), .completed,
-                       "题干输入尚未同步到编辑表单")
-        let save = app.buttons["library-record-save"].firstMatch
-        let saveEnabled = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == true AND isEnabled == true"),
-            object: save
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 10), .completed,
-                       "题干已输入，但错题保存按钮仍未启用")
-        save.tap()
 
         let scroll = app.descendants(matching: .scrollView)
             .matching(identifier: "library-record-detail-scroll")
             .firstMatch
-        if !scroll.waitForExistence(timeout: 15) {
-            let saveError = app.descendants(matching: .any).matching(identifier: "library-record-save-error").firstMatch
-            let attachment = XCTAttachment(string: app.debugDescription)
-            attachment.name = "Library screen after saving a new question"
-            attachment.lifetime = .keepAlways
-            self.add(attachment)
-            if saveError.exists {
-                XCTFail("保存后表单报错：\(saveError.label)")
-            } else if save.exists {
-                XCTFail("点击保存后仍停留在新增错题表单（\(save.label)）")
-            } else {
-                XCTFail("已离开新增表单，但未出现错题详情阅读区")
-            }
-            return app
-        }
+        XCTAssertTrue(scroll.waitForExistence(timeout: 20), "测试数据应通过错题详情路由打开")
         let stem = scroll.textViews["library-record-detail-stem"].firstMatch
-        XCTAssertTrue(stem.waitForExistence(timeout: 15), "保存后详情未加载题干")
-        XCTAssertEqual(stem.value as? String, questionTitle, "保存后应打开刚录入的错题")
+        XCTAssertTrue(stem.waitForExistence(timeout: 15), "错题详情应显示固定样本的题干")
+        XCTAssertEqual(stem.value as? String, questionTitle)
         return app
     }
 

@@ -232,6 +232,7 @@ jobs:
           fi
 
       - name: Compile native App and focused tests
+        id: compile_native_app
         if: needs.plan-native-ios.outputs.run == 'true'
         timeout-minutes: 15
         shell: bash
@@ -410,7 +411,7 @@ jobs:
           fi
 
       - name: Test focused library editor interaction
-        if: needs.plan-native-ios.outputs.library_ui == 'true'
+        if: ${{ !cancelled() && steps.compile_native_app.conclusion == 'success' && needs.plan-native-ios.outputs.library_ui == 'true' }}
         timeout-minutes: 25
         shell: bash
         run: |
@@ -435,7 +436,7 @@ jobs:
           fi
 
       - name: Test independent note table link round trip
-        if: needs.plan-native-ios.outputs.library_ui == 'true'
+        if: ${{ !cancelled() && steps.compile_native_app.conclusion == 'success' && needs.plan-native-ios.outputs.library_ui == 'true' }}
         timeout-minutes: 25
         shell: bash
         run: |
@@ -459,7 +460,7 @@ jobs:
           fi
 
       - name: Test speed result transition
-        if: needs.plan-native-ios.outputs.speed == 'true' && needs.plan-native-ios.outputs.run == 'true' && needs.plan-native-ios.outputs.full != 'true'
+        if: ${{ !cancelled() && steps.compile_native_app.conclusion == 'success' && needs.plan-native-ios.outputs.speed == 'true' && needs.plan-native-ios.outputs.run == 'true' && needs.plan-native-ios.outputs.full != 'true' }}
         timeout-minutes: 20
         shell: bash
         run: |
