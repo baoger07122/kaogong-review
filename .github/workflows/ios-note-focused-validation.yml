@@ -15,6 +15,7 @@ permissions:
 jobs:
   saved-note-edit-discard:
     name: Saved note edit and discard
+    if: ${{ !contains(github.event.head_commit.message, '[focused:link]') }}
     runs-on: macos-15
     timeout-minutes: 35
     steps:
@@ -105,6 +106,7 @@ jobs:
 
   web-link-real-paste:
     name: Web link real clipboard paste
+    if: ${{ !contains(github.event.head_commit.message, '[focused:discard]') }}
     runs-on: macos-15
     timeout-minutes: 35
     steps:

@@ -597,15 +597,30 @@ final class InlineNoteInteractionUITests: XCTestCase {
             keepEditing.tap()
         } else {
             let popover = app.popovers.firstMatch
-            let statusIsOutsidePopover = status.exists && status.isHittable
-                && (!popover.exists || !status.frame.intersects(popover.frame))
-            if !statusIsOutsidePopover {
+            let appFrame = app.frame
+            let normalizedOffset = CGVector(dx: 0.03, dy: 0.50)
+            let outsidePoint = CGPoint(
+                x: appFrame.minX + appFrame.width * normalizedOffset.dx,
+                y: appFrame.minY + appFrame.height * normalizedOffset.dy
+            )
+            let controls = app.buttons.allElementsBoundByIndex
+                + app.textFields.allElementsBoundByIndex
+                + app.textViews.allElementsBoundByIndex
+                + app.switches.allElementsBoundByIndex
+                + app.sliders.allElementsBoundByIndex
+                + app.pickers.allElementsBoundByIndex
+            let pointIsOutsidePopover = popover.exists && !popover.frame.contains(outsidePoint)
+            let pointHasNoInteractiveControl = !controls.contains {
+                $0.exists && $0.isHittable && $0.frame.contains(outsidePoint)
+            }
+            if !pointIsOutsidePopover || !pointHasNoInteractiveControl {
                 attachUITestDiagnostics(app: app, name: "\(diagnosticName)-outside-target-missing",
-                                        details: "discard=\(discard.frame); popover=\(popover.exists ? popover.frame.debugDescription : "<no popover>"); status=\(status.frame); statusHittable=\(status.isHittable)")
+                                        details: "discard=\(discard.frame); popover=\(popover.exists ? popover.frame.debugDescription : "<no popover>"); app=\(appFrame); outsidePoint=\(outsidePoint); pointIsOutsidePopover=\(pointIsOutsidePopover); pointHasNoInteractiveControl=\(pointHasNoInteractiveControl); status=\(status.frame)")
             }
             XCTAssertTrue(popover.exists, "regular-width iPad 上没有取消动作时，应识别确认弹层")
-            XCTAssertTrue(statusIsOutsidePopover, "状态文字必须位于弹层外且可点击，作为无副作用的取消目标")
-            status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(pointIsOutsidePopover, "取消坐标必须在确认弹层之外")
+            XCTAssertTrue(pointHasNoInteractiveControl, "取消坐标不得覆盖按钮、输入框等交互控件")
+            app.coordinate(withNormalizedOffset: normalizedOffset).tap()
         }
 
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: discard)
