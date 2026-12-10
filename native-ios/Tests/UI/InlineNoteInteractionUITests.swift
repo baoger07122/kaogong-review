@@ -24,8 +24,28 @@ final class InlineNoteInteractionUITests: XCTestCase {
         let url = "https://example.com/paste-test"
         UIPasteboard.general.string = url
         address.typeKey("v", modifierFlags: .command)
-        let pasted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", url), object: address)
-        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 10), .completed)
+        if !waitForValue(url, on: address, timeout: 2) {
+            // Simulator Cmd+V can be consumed by the host keyboard bridge. Fall back
+            // only to UIKit's real Paste action, never to typing the URL characters.
+            address.press(forDuration: 1.0)
+            let pasteAction = app.menuItems.matching(NSPredicate(format: "label == %@ OR label == %@", "Paste", "粘贴")).firstMatch
+            let pasteButton = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Paste", "粘贴")).firstMatch
+            if pasteAction.waitForExistence(timeout: 3) && pasteAction.isHittable {
+                pasteAction.tap()
+            } else if pasteButton.waitForExistence(timeout: 3) && pasteButton.isHittable {
+                pasteButton.tap()
+            }
+        }
+        let pasteSucceeded = waitForValue(url, on: address, timeout: 5)
+        if !pasteSucceeded {
+            attachPasteFailureDiagnostics(app: app, address: address, clipboard: UIPasteboard.general.string)
+        }
+        XCTContext.runActivity(named: "Record system paste field state") { activity in
+            let state = XCTAttachment(string: "clipboard=\(UIPasteboard.general.string ?? "<empty>")\nfieldValue=\(String(describing: address.value))\nfieldSelected=\(address.isSelected)\nkeyboardVisible=\(app.keyboards.firstMatch.exists)\nappState=\(app.state.rawValue)")
+            state.name = "link-paste-input-state"
+            activity.add(state)
+        }
+        XCTAssertTrue(pasteSucceeded, "真实系统粘贴必须将剪贴板中的完整 URL 写入地址栏；当前值：\(String(describing: address.value))")
 
         app.buttons["native-web-link-confirm"].tap()
         let inserted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", url), object: note)
@@ -94,6 +114,77 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
         XCTAssertEqual(readingTitle.label, savedTitle, "放弃后应恢复上次手动保存的标题")
         XCTAssertFalse(title.exists, "打开已有笔记应默认阅读")
+    }
+
+    @MainActor
+    func testIndependentSavedNoteEditCanDiscardWithoutSaving() {
+        continueAfterFailure = false
+        let app = openFixtureQuestion(questionTitle: "Saved note discard fixture", includeSavedNote: true)
+        let detailBack = app.buttons["library-error-detail-back"].firstMatch
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 10) && detailBack.isHittable)
+        detailBack.tap()
+
+        let notes = app.buttons["library-kind-笔记"].firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout: 10))
+        if !notes.isSelected { notes.tap() }
+        let savedTitle = "已保存标题"
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", savedTitle)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10) && card.isHittable, "夹具应提供已持久化笔记卡片")
+        card.tap()
+
+        let readingTitle = app.staticTexts["library-note-document-rendered-title"]
+        let status = app.staticTexts["library-note-document-save-status"]
+        XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(readingTitle.label, savedTitle)
+        XCTAssertEqual(status.label, "已保存", "进入已保存笔记时应显示其持久化状态")
+        let menu = app.buttons["library-note-document-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5) && menu.isHittable)
+        menu.tap()
+        let edit = app.buttons["library-note-document-edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5) && edit.isHittable)
+        edit.tap()
+
+        let title = app.textFields["library-note-document-title"].firstMatch
+        let back = app.buttons["library-note-document-back"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let draftTitle = "未保存标题-\(UUID().uuidString.prefix(6))"
+        pasteNoteTitle(draftTitle, into: title)
+        XCTAssertEqual(title.value as? String, draftTitle)
+        XCTAssertEqual(status.label, "未保存")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "首次返回前应保持键盘焦点")
+
+        back.tap()
+        let discard = app.buttons["放弃未保存的修改并返回"].firstMatch
+        let keepEditing = app.buttons["继续编辑"].firstMatch
+        let focusedConfirmationVisible = discard.waitForExistence(timeout: 8)
+        if !focusedConfirmationVisible {
+            attachUITestDiagnostics(app: app, name: "focused-back-missing-confirmation",
+                                    details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
+        }
+        XCTAssertTrue(focusedConfirmationVisible, "键盘焦点时点返回应显示放弃确认")
+        XCTAssertTrue(keepEditing.exists, "确认中应同时提供继续编辑")
+        keepEditing.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, draftTitle, "继续编辑应保留当前草稿")
+        XCTAssertEqual(status.label, "未保存")
+
+        dismissNoteKeyboard(in: app)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "第二次返回前键盘应处于收起状态")
+        back.tap()
+        let dismissedConfirmationVisible = discard.waitForExistence(timeout: 8)
+        if !dismissedConfirmationVisible {
+            attachUITestDiagnostics(app: app, name: "dismissed-back-missing-confirmation",
+                                    details: "title=\(String(describing: title.value)); status=\(status.label); keyboard=\(app.keyboards.firstMatch.exists)")
+        }
+        XCTAssertTrue(dismissedConfirmationVisible, "键盘收起时点返回也应显示放弃确认")
+        XCTAssertTrue(keepEditing.exists)
+        discard.tap()
+
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        XCTAssertTrue(readingTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(readingTitle.label, savedTitle, "放弃后重开同一记录必须保留最后一次保存的标题")
+        XCTAssertFalse(title.exists, "重开已有笔记应保持阅读模式")
     }
 
     @MainActor
@@ -438,10 +529,11 @@ final class InlineNoteInteractionUITests: XCTestCase {
     }
 
     @MainActor
-    private func openFixtureQuestion(questionTitle: String? = nil) -> XCUIApplication {
+    private func openFixtureQuestion(questionTitle: String? = nil, includeSavedNote: Bool = false) -> XCUIApplication {
         let questionTitle = questionTitle ?? "Note fixture"
         let app = XCUIApplication()
         app.launchEnvironment["KAOGONG_UI_TEST_NOTE_QUESTION"] = questionTitle
+        if includeSavedNote { app.launchEnvironment["KAOGONG_UI_TEST_SAVED_NOTE"] = "1" }
         addTeardownBlock { app.terminate() }
         app.launch()
 
@@ -453,6 +545,45 @@ final class InlineNoteInteractionUITests: XCTestCase {
         XCTAssertTrue(stem.waitForExistence(timeout: 15), "错题详情应显示固定样本的题干")
         XCTAssertEqual(stem.value as? String, questionTitle)
         return app
+    }
+
+    @MainActor
+    private func waitForValue(_ expected: String, on element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: element)
+        return XCTWaiter.wait(for: [value], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    private func attachPasteFailureDiagnostics(app: XCUIApplication, address: XCUIElement, clipboard: String?) {
+        attachUITestDiagnostics(app: app, name: "link-paste-failure",
+                                details: "clipboard=\(clipboard ?? "<empty>")\nfieldValue=\(String(describing: address.value))\nfieldSelected=\(address.isSelected)\nkeyboardVisible=\(app.keyboards.firstMatch.exists)")
+    }
+
+    @MainActor
+    private func attachUITestDiagnostics(app: XCUIApplication, name: String, details: String) {
+        XCTContext.runActivity(named: "UI diagnostic: \(name)") { activity in
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "\(name)-screen"
+            activity.add(screenshot)
+            let state = XCTAttachment(string: "\(details)\nappState=\(app.state.rawValue)\n\(app.debugDescription)")
+            state.name = "\(name)-accessibility"
+            activity.add(state)
+        }
+    }
+
+    @MainActor
+    private func dismissNoteKeyboard(in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        for label in ["完成", "Done", "Return"] {
+            let key = keyboard.buttons[label].firstMatch
+            if key.exists && key.isHittable {
+                key.tap()
+                return
+            }
+        }
+        // A vertical drag on the page is the standard iPad interactive dismissal.
+        app.swipeDown()
     }
 
     private func inlineNoteEditor(in app: XCUIApplication) -> XCUIElement {

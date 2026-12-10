@@ -9,7 +9,10 @@ struct KaogongReviewNativeApp: App {
         do {
 #if DEBUG && targetEnvironment(simulator)
             if let title = LibraryNoteUITestFixture.questionTitle {
-                modelContainer = try LibraryNoteUITestFixture.makeContainer(questionTitle: title)
+                modelContainer = try LibraryNoteUITestFixture.makeContainer(
+                    questionTitle: title,
+                    includeSavedNote: LibraryNoteUITestFixture.includesSavedNote
+                )
                 return
             }
 #endif

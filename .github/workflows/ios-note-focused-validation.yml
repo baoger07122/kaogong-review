@@ -1,0 +1,194 @@
+name: Focused native note UI validation
+
+on:
+  push:
+    branches:
+      - codex/ipa-note-focused-validation
+    paths:
+      - native-ios/**
+      - .github/actions/prepare-native-ios/**
+      - .github/workflows/ios-note-focused-validation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  saved-note-edit-discard:
+    name: Saved note edit and discard
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact validation commit
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Verify source SHA
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Validated source SHA: $GITHUB_SHA"
+
+      - name: Prepare native iOS project
+        uses: ./.github/actions/prepare-native-ios
+
+      - name: Resolve a fresh iPad simulator
+        shell: bash
+        run: |
+          xcrun simctl list devices available -j
+          SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(d["udid"] for runtime,devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for d in devices if "iPad" in d["name"]))')
+          echo "SIMULATOR_ID=$SIMULATOR_ID" >> "$GITHUB_ENV"
+          echo "Selected iPad simulator: $SIMULATOR_ID"
+
+      - name: Compile app and UI tests for testing
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          mkdir -p build
+          if ! xcodebuild build-for-testing \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NoteDiscardDerivedData \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic \
+            2>&1 | tee build/NoteDiscardBuild.log; then
+            grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/NoteDiscardBuild.log | tail -n 40 || true
+            exit 1
+          fi
+
+      - name: Run saved note edit and discard only
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+          xcrun simctl erase "$SIMULATOR_ID"
+          xcrun simctl boot "$SIMULATOR_ID"
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          RESULT_PATH="build/NoteDiscard-${GITHUB_RUN_ID}.xcresult"
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/NoteDiscardDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testIndependentSavedNoteEditCanDiscardWithoutSaving \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Capture simulator diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/NoteDiscardDiagnostics
+          xcodebuild -version > build/NoteDiscardDiagnostics/xcode-version.txt 2>&1 || true
+          xcrun simctl list devices > build/NoteDiscardDiagnostics/simulator-devices.txt 2>&1 || true
+          if [ -n "${SIMULATOR_ID:-}" ]; then
+            xcrun simctl io "$SIMULATOR_ID" screenshot build/NoteDiscardDiagnostics/final-screen.png 2>&1 || true
+          fi
+          log show --last 10m --style compact --predicate 'process == "SpringBoard" OR process == "Simulator" OR process == "CoreSimulatorService" OR process == "xcodebuild"' 2>&1 | tail -n 500 > build/NoteDiscardDiagnostics/simulator-system-log.txt || true
+          find build -maxdepth 2 \( -name '*.xcresult' -o -name 'NoteDiscardBuild.log' \) -print
+
+      - name: Upload focused result and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: note-edit-discard-${{ github.run_id }}-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/NoteDiscard-*.xcresult
+            build/NoteDiscardDiagnostics/
+            build/NoteDiscardBuild.log
+
+  web-link-real-paste:
+    name: Web link real clipboard paste
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact validation commit
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Verify source SHA
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Validated source SHA: $GITHUB_SHA"
+
+      - name: Prepare native iOS project
+        uses: ./.github/actions/prepare-native-ios
+
+      - name: Resolve a fresh iPad simulator
+        shell: bash
+        run: |
+          xcrun simctl list devices available -j
+          SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(d["udid"] for runtime,devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for d in devices if "iPad" in d["name"]))')
+          echo "SIMULATOR_ID=$SIMULATOR_ID" >> "$GITHUB_ENV"
+          echo "Selected iPad simulator: $SIMULATOR_ID"
+
+      - name: Compile app and UI tests for testing
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          mkdir -p build
+          if ! xcodebuild build-for-testing \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/LinkPasteDerivedData \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic \
+            2>&1 | tee build/LinkPasteBuild.log; then
+            grep -E 'error:|fatal error:|BUILD FAILED|Command .* failed' build/LinkPasteBuild.log | tail -n 40 || true
+            exit 1
+          fi
+
+      - name: Run web link clipboard paste only
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+          xcrun simctl erase "$SIMULATOR_ID"
+          xcrun simctl boot "$SIMULATOR_ID"
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          RESULT_PATH="build/LinkPaste-${GITHUB_RUN_ID}.xcresult"
+          if ! xcodebuild test-without-building \
+            -project native-ios/KaogongReviewNative.xcodeproj \
+            -scheme KaogongReviewNative \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/LinkPasteDerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT_PATH" \
+            -only-testing:SpeedInteractionUITests/InlineNoteInteractionUITests/testPastingWebLinkReturnsToResponsiveInlineNote \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Automatic; then
+            xcrun xcresulttool get test-results summary --path "$RESULT_PATH" || true
+            exit 1
+          fi
+
+      - name: Capture simulator diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/LinkPasteDiagnostics
+          xcodebuild -version > build/LinkPasteDiagnostics/xcode-version.txt 2>&1 || true
+          xcrun simctl list devices > build/LinkPasteDiagnostics/simulator-devices.txt 2>&1 || true
+          if [ -n "${SIMULATOR_ID:-}" ]; then
+            xcrun simctl io "$SIMULATOR_ID" screenshot build/LinkPasteDiagnostics/final-screen.png 2>&1 || true
+          fi
+          log show --last 10m --style compact --predicate 'process == "SpringBoard" OR process == "Simulator" OR process == "CoreSimulatorService" OR process == "xcodebuild"' 2>&1 | tail -n 500 > build/LinkPasteDiagnostics/simulator-system-log.txt || true
+          find build -maxdepth 2 \( -name '*.xcresult' -o -name 'LinkPasteBuild.log' \) -print
+
+      - name: Upload focused result and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: note-link-paste-${{ github.run_id }}-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/LinkPaste-*.xcresult
+            build/LinkPasteDiagnostics/
+            build/LinkPasteBuild.log
