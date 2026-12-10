@@ -123,7 +123,9 @@ final class InlineNoteInteractionUITests: XCTestCase {
         func insertTable(withLink: Bool, marker: String) {
             app.buttons["插入"].firstMatch.tap()
             app.buttons["表格"].firstMatch.tap()
-            let cell = app.textFields["native-rich-text-table-cell-0-0"].firstMatch
+            let cell = app.descendants(matching: .any)
+                .matching(identifier: "native-rich-text-table-cell-0-0")
+                .firstMatch
             XCTAssertTrue(cell.waitForExistence(timeout: 10))
             cell.typeText(marker)
             if withLink {
