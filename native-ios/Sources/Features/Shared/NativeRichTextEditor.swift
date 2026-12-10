@@ -7805,6 +7805,7 @@ private struct RichTextTableEditor: View {
                             .foregroundStyle(AppTheme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 320, alignment: .leading)
+                            .accessibilityIdentifier("native-rich-text-table-save-error")
                     }
                     Button(action: save) {
                         if isSaving {

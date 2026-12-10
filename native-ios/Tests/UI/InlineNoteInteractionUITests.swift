@@ -140,6 +140,12 @@ final class InlineNoteInteractionUITests: XCTestCase {
                 let insertLink = app.buttons["native-wrong-question-links-confirm"]
                 XCTAssertTrue(insertLink.waitForExistence(timeout: 5) && insertLink.isEnabled)
                 insertLink.tap()
+                let linkPicker = app.navigationBars["插入站内链接"].firstMatch
+                let linkPickerClosed = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == false"), object: linkPicker
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [linkPickerClosed], timeout: 10), .completed,
+                               "确认错题链接后，应先关闭选择页并完成单元格写入")
             }
             let saveTable = app.buttons["native-rich-text-table-save"].firstMatch
             XCTAssertTrue(saveTable.waitForExistence(timeout: 5) && saveTable.isEnabled)
@@ -148,7 +154,10 @@ final class InlineNoteInteractionUITests: XCTestCase {
             let tableEditorClosed = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == false"), object: tableEditor
             )
-            XCTAssertEqual(XCTWaiter.wait(for: [tableEditorClosed], timeout: 10), .completed)
+            let closeResult = XCTWaiter.wait(for: [tableEditorClosed], timeout: 10)
+            let saveError = app.staticTexts["native-rich-text-table-save-error"]
+            XCTAssertEqual(closeResult, .completed,
+                           "表格保存后编辑页应关闭；可见错误：\(saveError.exists ? saveError.label : "无"); 应用状态：\(app.state.rawValue)")
         }
 
         insertTable(withLink: true, marker: "第一张表格")
