@@ -128,6 +128,7 @@ final class InlineNoteInteractionUITests: XCTestCase {
                 .matching(identifier: "native-rich-text-table-cell-0-0")
                 .firstMatch
             XCTAssertTrue(cell.waitForExistence(timeout: 10))
+            cell.tap()
             cell.typeText(marker)
             if withLink {
                 let linkButton = app.buttons["native-rich-text-table-link-cell"].firstMatch
