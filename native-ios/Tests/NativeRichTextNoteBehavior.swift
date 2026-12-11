@@ -80,7 +80,7 @@ enum NativeRichTextNoteBehavior {
     }
 
     private static func verifyWrongQuestionLinkLabels() {
-        let prefix = String(repeating: "甲", count: 17) + "👩‍💻"
+        let prefix = String(repeating: "甲", count: 13) + "👩‍💻"
         let long = RichTextWrongQuestionLink(id: "error-long", title: prefix + "余下题干")
         let exact = RichTextWrongQuestionLink(id: "error-exact", title: prefix)
         let short = RichTextWrongQuestionLink(id: "error-short", title: "查看错题")

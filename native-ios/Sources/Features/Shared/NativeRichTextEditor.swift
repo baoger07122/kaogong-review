@@ -2449,7 +2449,7 @@ private final class RichTextKeyboardAccessoryView: UIView {
 private final class RichTextPasteTextView: UITextView {
     var onPaste: ((UITextView) -> Bool)?
     var onCopy: ((UITextView, Bool) -> Void)?
-    var copyStructuredSelection: ((UITextView) -> Bool)?
+    var copyStructuredSelection: ((UITextView, Bool) -> Bool)?
     var onLayout: ((UITextView) -> Void)?
     var onBoundsChange: ((UITextView) -> Void)?
     var onBackspace: ((UITextView) -> Bool)?
@@ -2517,10 +2517,15 @@ private final class RichTextPasteTextView: UITextView {
     }
 
     override func copy(_ sender: Any?) {
-        if copyStructuredSelection?(self) == true { return }
+        if copyStructuredSelection?(self, false) == true { return }
         onCopy?(self, false)
         super.copy(sender)
         onCopy?(self, true)
+    }
+
+    override func cut(_ sender: Any?) {
+        if copyStructuredSelection?(self, true) == true { return }
+        super.cut(sender)
     }
 
     override func layoutSubviews() {
@@ -2908,8 +2913,8 @@ private struct RichTextTextView: UIViewRepresentable {
         view.onCopy = { [weak coordinator = context.coordinator] textView, completed in
             coordinator?.logNoteCopy(textView, completed: completed)
         }
-        view.copyStructuredSelection = { [weak coordinator = context.coordinator] textView in
-            coordinator?.copyFlowchartSelection(textView) ?? false
+        view.copyStructuredSelection = { [weak coordinator = context.coordinator] textView, cutting in
+            coordinator?.copyStructuredSelection(textView, cutting: cutting) ?? false
         }
         view.delegate = context.coordinator
         view.accessibilityIdentifier = textViewAccessibilityIdentifier
@@ -5372,29 +5377,35 @@ private struct RichTextTextView: UIViewRepresentable {
             connectedSession?.setComposingText(false)
         }
 
-        func copyFlowchartSelection(_ view: UITextView) -> Bool {
+        func copyStructuredSelection(_ view: UITextView, cutting: Bool) -> Bool {
+            if cutting, connectedSession?.isInputLocked == true { return true }
             let range = view.selectedRange
-            guard range.length > 0, validSelection(range, in: view) else { return false }
+            guard view.markedTextRange == nil, range.length > 0, validSelection(range, in: view) else { return false }
             let selected = view.textStorage.attributedSubstring(from: range)
+            guard containsNativeTableAttachment(selected) else { return false }
             let plainText = NSMutableString(string: selected.string)
-            var containsFlowchart = false
             var replacements: [(NSRange, String)] = []
             selected.enumerateAttribute(.attachment, in: NSRange(location: 0, length: selected.length)) { value, range, _ in
                 guard let attachment = value as? NSTextAttachment else { return }
                 if let block = attachment as? NativeTableAttachment {
-                    containsFlowchart = containsFlowchart || block.table.isFlowchart
                     replacements.append((range, block.table.plainText()))
                 } else {
                     replacements.append((range, ""))
                 }
             }
-            guard containsFlowchart else { return false }
             for (range, text) in replacements.reversed() { plainText.replaceCharacters(in: range, with: text) }
             let html = RichTextTextView.html(from: selected, noteFormatting: parent.noteFormatting)
+            guard html.contains("[[NATIVE_TABLE:") else {
+                parent.onInlineBlockError("无法复制所选表格，请缩小选区后重试。")
+                return true
+            }
             UIPasteboard.general.items = [[
                 UTType.utf8PlainText.identifier: plainText as String,
                 UTType.html.identifier: Data(html.utf8)
             ]]
+            if cutting, replaceAttributed(NSAttributedString(string: ""), in: range, view: view) {
+                userEditRevision &+= 1
+            }
             return true
         }
 

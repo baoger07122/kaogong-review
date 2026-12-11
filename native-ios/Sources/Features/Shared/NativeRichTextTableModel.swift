@@ -75,7 +75,7 @@ struct RichTextWrongQuestionLink: Equatable, Identifiable {
 }
 
 struct RichTextWrongQuestionInsertion {
-    private static let titleCharacterLimit = 18
+    private static let titleCharacterLimit = 14
 
     struct Span {
         let link: RichTextWrongQuestionLink
