@@ -2580,6 +2580,13 @@ private enum RichTextCellAction: CaseIterable, Equatable {
     }
 }
 
+private enum RichTextCellFormat: CaseIterable, Equatable {
+    case bold, numbers
+
+    var title: String { self == .bold ? "加粗" : "编号" }
+    var symbol: String { self == .bold ? "bold" : "list.number" }
+}
+
 @MainActor
 private enum RichTextCellClipboard {
     private static let cellType = "com.kaogong.rich-text-table-cell"
@@ -2607,7 +2614,31 @@ private final class RichTextInlineBlockField: UITextView {
     var switchField: ((Int) -> Void)?
     var moveVertically: ((Int) -> Void)?
     var performCellAction: ((RichTextCellAction) -> Void)?
+    var clearSelectedCells: (() -> Bool)?
+    var extendCellSelection: ((Int, Int) -> Void)?
+    var hasCellSelection: (() -> Bool)?
+    var enterTextEditing: (() -> Void)?
     var reportedError: String?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if event?.modifierFlags.contains(.shift) != true { enterTextEditing?() }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func deleteBackward() {
+        if markedTextRange == nil, clearSelectedCells?() == true { return }
+        super.deleteBackward()
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if markedTextRange == nil, presses.count == 1, let key = presses.first?.key {
+            let modifiers = key.modifierFlags.intersection([.shift, .control, .alternate, .command])
+            if modifiers.isEmpty,
+               key.keyCode == .keyboardDeleteForward || key.keyCode == .keyboardDeleteOrBackspace,
+               clearSelectedCells?() == true { return }
+        }
+        super.pressesBegan(presses, with: event)
+    }
 
     private var selectsWholeCell: Bool {
         markedTextRange == nil && selectedRange.location == 0 && selectedRange.length == textStorage.length
@@ -2640,11 +2671,19 @@ private final class RichTextInlineBlockField: UITextView {
             commands.append(UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(changeRow(_:))))
             commands.append(UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(changeRow(_:))))
         }
+        if extendCellSelection != nil {
+            let arrows = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
+                          UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
+            commands += arrows.map { UIKeyCommand(input: $0, modifierFlags: .shift, action: #selector(extendSelection(_:))) }
+        }
         commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
         return commands + (super.keyCommands ?? [])
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(extendSelection(_:)) {
+            return markedTextRange == nil && hasCellSelection?() == true
+        }
         if action == #selector(changeRow(_:)) || action == #selector(changeField(_:)) {
             return markedTextRange == nil
         }
@@ -2653,6 +2692,16 @@ private final class RichTextInlineBlockField: UITextView {
 
     @objc private func changeField(_ command: UIKeyCommand) {
         switchField?(command.modifierFlags.contains(.shift) ? -1 : 1)
+    }
+
+    @objc private func extendSelection(_ command: UIKeyCommand) {
+        switch command.input {
+        case UIKeyCommand.inputUpArrow: extendCellSelection?(-1, 0)
+        case UIKeyCommand.inputDownArrow: extendCellSelection?(1, 0)
+        case UIKeyCommand.inputLeftArrow: extendCellSelection?(0, -1)
+        case UIKeyCommand.inputRightArrow: extendCellSelection?(0, 1)
+        default: break
+        }
     }
 
     @objc private func changeRow(_ command: UIKeyCommand) {
@@ -2996,8 +3045,10 @@ private struct RichTextTextView: UIViewRepresentable {
             let target: RichTextTableEditTarget
             let cell: RichTextTable.Cell
             let field: RichTextInlineBlockField
+            var selection: RichTextTable.CellSelection?
         }
         private var inlineBlockEdit: InlineBlockEdit?
+        private let inlineCellHighlight = CAShapeLayer()
         init(parent: RichTextTextView) { self.parent = parent }
 
         func rememberManagedDocumentIdentity(isManaged: Bool, documentID: String?, sessionID: UUID) {
@@ -3271,6 +3322,7 @@ private struct RichTextTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             if textView is RichTextInlineBlockField {
+                clearInlineCellSelection()
                 connectedSession?.setComposingText(textView.markedTextRange != nil)
                 return
             }
@@ -4702,6 +4754,12 @@ private struct RichTextTextView: UIViewRepresentable {
             let point = recognizer.location(in: view)
             if parent.usesInlineBlockEditing {
                 guard let hit = NativeTableAttachment.hitTest(point, in: view) else { return }
+                if recognizer.modifierFlags.contains(.shift),
+                   inlineBlockEdit?.target.attachmentInstanceID == hit.attachment.instanceID,
+                   !hit.attachment.table.isFlowchart {
+                    extendInlineCellSelection(to: hit.cell, in: view)
+                    return
+                }
                 editInlineBlock(
                     at: makeTableEditTarget(for: hit.attachment, range: hit.range),
                     cell: hit.cell, in: view, caretNear: point
@@ -4737,7 +4795,11 @@ private struct RichTextTextView: UIViewRepresentable {
             guard let edit = inlineBlockEdit,
                   let host = edit.field.superview,
                   let attachment = inlineAttachment(at: edit.target, in: body),
-                  let blockFrame = attachment.frame(in: body, at: edit.target.range.location) else { return }
+                  let blockFrame = attachment.frame(in: body, at: edit.target.range.location) else {
+                inlineCellHighlight.removeFromSuperlayer()
+                return
+            }
+            updateInlineCellHighlight(edit, attachment: attachment, tableFrame: blockFrame, in: body, host: host)
             guard let fieldFrame = attachment.visibleFrame(for: edit.cell) else {
                 edit.field.alpha = 0
                 return
@@ -4746,6 +4808,47 @@ private struct RichTextTextView: UIViewRepresentable {
             let bodyFrame = fieldFrame.offsetBy(dx: blockFrame.minX, dy: blockFrame.minY)
             let frame = body.convert(bodyFrame, to: host)
             if edit.field.frame != frame { edit.field.frame = frame }
+        }
+
+        private func updateInlineCellHighlight(
+            _ edit: InlineBlockEdit, attachment: NativeTableAttachment, tableFrame: CGRect, in body: UITextView, host: UIView
+        ) {
+            guard let selection = edit.selection, selection.isMultiple else {
+                inlineCellHighlight.removeFromSuperlayer()
+                return
+            }
+            let path = CGMutablePath()
+            for row in attachment.table.cells.indices {
+                for column in attachment.table.cells[row].indices {
+                    let cell = RichTextTable.Cell(row: row, column: column)
+                    guard selection.contains(cell), let frame = attachment.visibleFrame(for: cell) else { continue }
+                    path.addRect(body.convert(frame.offsetBy(dx: tableFrame.minX, dy: tableFrame.minY), to: host))
+                }
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            inlineCellHighlight.frame = host.bounds
+            inlineCellHighlight.fillColor = UIColor.systemBlue.withAlphaComponent(0.12).cgColor
+            inlineCellHighlight.path = path
+            if inlineCellHighlight.superlayer !== host.layer {
+                host.layer.insertSublayer(inlineCellHighlight, below: edit.field.layer)
+            }
+            CATransaction.commit()
+        }
+
+        private func clearInlineCellSelection() {
+            inlineBlockEdit?.selection = nil
+            inlineCellHighlight.removeFromSuperlayer()
+        }
+
+        private func extendInlineCellSelection(to cell: RichTextTable.Cell, in body: UITextView, reveal: Bool = false) {
+            guard let edit = inlineBlockEdit, edit.field.markedTextRange == nil,
+                  connectedSession?.isInputLocked != true,
+                  let attachment = inlineAttachment(at: edit.target, in: body),
+                  !attachment.table.isFlowchart, attachment.table.contains(cell) else { return }
+            inlineBlockEdit?.selection = .init(anchor: edit.cell, end: cell)
+            if reveal { attachment.reveal(cell, in: body, at: edit.target.range) }
+            positionInlineBlockField(in: body)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -4813,9 +4916,28 @@ private struct RichTextTextView: UIViewRepresentable {
                     guard let self, let body, let field, self.inlineBlockEdit?.field === field else { return }
                     self.applyInlineCellAction(action, in: body)
                 }
+                field.clearSelectedCells = { [weak self, weak body, weak field] in
+                    guard let self, let body, let field, self.inlineBlockEdit?.field === field else { return false }
+                    return self.clearSelectedInlineCells(in: body)
+                }
+                field.enterTextEditing = { [weak self, weak field] in
+                    guard let self, let field, self.inlineBlockEdit?.field === field else { return }
+                    self.clearInlineCellSelection()
+                }
+                field.extendCellSelection = { [weak self, weak body, weak field] rows, columns in
+                    guard let self, let body, let field, let edit = self.inlineBlockEdit,
+                          edit.field === field, let end = edit.selection?.end else { return }
+                    self.extendInlineCellSelection(to: .init(row: end.row + rows, column: end.column + columns),
+                                                   in: body, reveal: true)
+                }
+                field.hasCellSelection = { [weak self, weak field] in
+                    guard let field, let edit = self?.inlineBlockEdit, edit.field === field else { return false }
+                    return edit.selection != nil
+                }
             }
 
-            inlineBlockEdit = InlineBlockEdit(target: target, cell: cell, field: field)
+            let selection: RichTextTable.CellSelection? = isFlowchart ? nil : .init(anchor: cell, end: cell)
+            inlineBlockEdit = InlineBlockEdit(target: target, cell: cell, field: field, selection: selection)
             host.addSubview(field)
             positionInlineBlockField(in: body)
             field.delegate = self
@@ -4905,7 +5027,28 @@ private struct RichTextTextView: UIViewRepresentable {
                 self.returnToBody(in: body)
             }
             let spacing = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            var items = [menu, spacing]
+            var items = [menu]
+            if !table.isFlowchart {
+                let formats = RichTextCellFormat.allCases.map { format in
+                    UIAction(title: format.title, image: UIImage(systemName: format.symbol)) { [weak self, weak body] _ in
+                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                        self.formatInlineCell(format, in: body)
+                    }
+                }
+                if body.bounds.width >= 400 {
+                    items += formats.map { action in
+                        let button = UIBarButtonItem(title: nil, image: action.image, primaryAction: action, menu: nil)
+                        button.accessibilityLabel = action.title
+                        return button
+                    }
+                } else {
+                    let button = UIBarButtonItem(title: nil, image: UIImage(systemName: "textformat"), primaryAction: nil,
+                                                 menu: UIMenu(children: formats))
+                    button.accessibilityLabel = "单元格格式"
+                    items.append(button)
+                }
+            }
+            items.append(spacing)
             if !table.isFlowchart {
                 if parent.onRequestWrongQuestionLinks != nil {
                     let link = UIAction(title: "错题链接", image: UIImage(systemName: "link")) { [weak self, weak body] _ in
@@ -5013,6 +5156,49 @@ private struct RichTextTextView: UIViewRepresentable {
             editInlineBlock(at: edit.target, cell: edit.cell, in: body, caretOffset: caret)
         }
 
+        private func clearSelectedInlineCells(in body: UITextView) -> Bool {
+            guard let edit = inlineBlockEdit, let selection = edit.selection else { return false }
+            guard connectedSession?.isInputLocked != true, commitInlineBlockField(in: body),
+                  let attachment = inlineAttachment(at: edit.target, in: body) else { return true }
+            var table = attachment.table
+            guard table.clear(selection) else { return true }
+            switch upsertTable(table, view: body, target: edit.target) {
+            case .success:
+                refreshInlineCell(in: body)
+                userEditRevision &+= 1
+            case .failure(let error):
+                parent.onInlineBlockError(error.localizedDescription)
+            }
+            return true
+        }
+
+        private func formatInlineCell(_ format: RichTextCellFormat, in body: UITextView) {
+            guard connectedSession?.isInputLocked != true, let edit = inlineBlockEdit,
+                  commitInlineBlockField(in: body),
+                  let attachment = inlineAttachment(at: edit.target, in: body),
+                  validSelection(edit.field.selectedRange, in: edit.field) else { return }
+            let selection = edit.field.selectedRange
+            var table = attachment.table
+            switch format {
+            case .bold:
+                guard table.toggleBold(at: edit.cell, selection: selection) else { return }
+            case .numbers:
+                guard let contents = table.numberedContents(at: edit.cell, selection: selection) else { return }
+                guard table.replaceContents(at: edit.cell, with: contents) else {
+                    parent.onInlineBlockError("编号后此格文字过长，请缩短后重试。")
+                    return
+                }
+            }
+            if case .failure(let error) = upsertTable(table, view: body, target: edit.target) {
+                parent.onInlineBlockError(error.localizedDescription)
+                return
+            }
+            clearInlineCellSelection()
+            refreshInlineCell(in: body)
+            if format == .bold { edit.field.selectedRange = selection }
+            userEditRevision &+= 1
+        }
+
         private func applyInlineCellAction(_ action: RichTextCellAction, in body: UITextView) {
             guard connectedSession?.isInputLocked != true, let edit = inlineBlockEdit else { return }
             if action == .select {
@@ -5020,6 +5206,8 @@ private struct RichTextTextView: UIViewRepresentable {
                 guard edit.field.markedTextRange == nil else { return }
                 edit.field.becomeFirstResponder()
                 edit.field.selectAll(nil)
+                inlineBlockEdit?.selection = .init(anchor: edit.cell, end: edit.cell)
+                positionInlineBlockField(in: body)
                 return
             }
             let pasted = action == .paste ? RichTextCellClipboard.read() : nil
@@ -5110,6 +5298,7 @@ private struct RichTextTextView: UIViewRepresentable {
         func removeInlineBlockField() {
             guard let edit = inlineBlockEdit else { return }
             inlineBlockEdit = nil
+            inlineCellHighlight.removeFromSuperlayer()
             edit.field.delegate = nil
             edit.field.resignFirstResponder()
             edit.field.removeFromSuperview()

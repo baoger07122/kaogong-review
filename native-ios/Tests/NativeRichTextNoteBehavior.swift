@@ -10,6 +10,7 @@ enum NativeRichTextNoteBehavior {
         try verifyTableCellBoldRangesRoundTrip()
         verifyTableStructureEditsRemapFormatting()
         try verifyWholeCellTransferAndDirectionalInsertion()
+        verifyCellSelectionAndFormatting()
         verifyTableWidthFavorsBodyText()
         try verifyManualTableWidthsSurviveStructuralEdits()
         verifyLinkPasteInput()
@@ -22,6 +23,42 @@ enum NativeRichTextNoteBehavior {
         verifyExactParagraphPairing()
         verifyListHTMLRecovery()
         verifyLegacyAutomaticSpacingCleanup()
+    }
+
+    private static func verifyCellSelectionAndFormatting() {
+        let first = RichTextTable.Cell(row: 0, column: 0)
+        let linked = RichTextTable.Cell(row: 1, column: 1)
+        let outside = RichTextTable.Cell(row: 1, column: 2)
+        var table = RichTextTable(cells: [["甲", "乙", "丙"], ["丁", "错题🙂\n\n说明", "链接"]])
+        table.setManualWidth(180, for: 1)
+        table.cellLinks = [
+            .init(row: 1, column: 1, location: 0, length: 2, recordID: "inside"),
+            .init(row: 1, column: 2, location: 0, length: 2, recordID: "outside")
+        ]
+        let emoji = NSRange(location: 2, length: 2)
+        let link = NSRange(location: 0, length: 2)
+        precondition(table.toggleBold(at: linked, selection: emoji))
+        precondition(table.toggleBold(at: linked, selection: link))
+        precondition(table.toggleBold(at: linked, selection: emoji))
+        let formatted = table.contents(at: linked)!
+        precondition(formatted.boldRanges.count == 1 && formatted.boldRanges.first?.length == 2)
+        precondition(formatted.links.first?.location == 0)
+        let numbered = table.numberedContents(at: linked, selection: NSRange(location: 0, length: 0))!
+        precondition(numbered.text == "1. 错题🙂\n\n2. 说明")
+        precondition(numbered.boldRanges.first?.location == 3 && numbered.links.first?.location == 3)
+        precondition(table.replaceContents(at: linked, with: numbered))
+        precondition(table.numberedContents(at: linked, selection: NSRange(location: 0, length: 0)) == formatted)
+
+        let selection = RichTextTable.CellSelection(anchor: linked, end: first)
+        precondition(selection.isMultiple && selection.contains(first) && !selection.contains(outside))
+        precondition(table.clear(selection))
+        precondition(table.cells == [["", "", "丙"], ["", "", "链接"]])
+        precondition(table.manualWidth(for: 1) == 180)
+        precondition(table.cellBoldRanges?.isEmpty == true)
+        precondition(table.cellLinks?.map(\.recordID) == ["outside"])
+        precondition(!table.clear(selection))
+        precondition(table.clear(.init(anchor: outside, end: outside)))
+        precondition(table.contents(at: outside)?.text == "" && table.cellLinks == nil)
     }
 
     private static func verifyLinkPasteInput() {

@@ -116,6 +116,18 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         let column: Int
     }
 
+    struct CellSelection {
+        let anchor: Cell
+        var end: Cell
+
+        var isMultiple: Bool { anchor != end }
+
+        func contains(_ cell: Cell) -> Bool {
+            (min(anchor.row, end.row)...max(anchor.row, end.row)).contains(cell.row)
+                && (min(anchor.column, end.column)...max(anchor.column, end.column)).contains(cell.column)
+        }
+    }
+
     struct CellLink: Codable, Equatable {
         var row: Int
         var column: Int
@@ -190,6 +202,88 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         normalizeBoldRanges()
         normalizeCellLinks()
         return true
+    }
+
+    @discardableResult
+    mutating func clear(_ selection: CellSelection) -> Bool {
+        guard !isFlowchart, contains(selection.anchor), contains(selection.end) else { return false }
+        var changed = false
+        for row in cells.indices {
+            for column in cells[row].indices where selection.contains(Cell(row: row, column: column)) {
+                guard !cells[row][column].isEmpty else { continue }
+                cells[row][column] = ""
+                changed = true
+            }
+        }
+        guard changed else { return false }
+        normalizeBoldRanges()
+        normalizeCellLinks()
+        return true
+    }
+
+    mutating func toggleBold(at cell: Cell, selection: NSRange) -> Bool {
+        guard !isFlowchart, var contents = contents(at: cell) else { return false }
+        let length = contents.text.utf16.count
+        let range = selection.length == 0 ? NSRange(location: 0, length: length) : selection
+        guard range.length > 0, Range(range, in: contents.text) != nil else { return false }
+        let indices = IndexSet(integersIn: range.location..<NSMaxRange(range))
+        var bold = IndexSet()
+        for span in contents.boldRanges {
+            bold.insert(integersIn: span.location..<(span.location + span.length))
+        }
+        if bold.isSuperset(of: indices) {
+            bold.subtract(indices)
+        } else {
+            bold.formUnion(indices)
+        }
+        contents.boldRanges = bold.rangeView.map {
+            NativeRichTextPastedBoldRange(row: cell.row, column: cell.column, location: $0.lowerBound, length: $0.count)
+        }
+        return replaceContents(at: cell, with: contents)
+    }
+
+    func numberedContents(at cell: Cell, selection: NSRange) -> CellContents? {
+        guard !isFlowchart, let contents = contents(at: cell), !contents.text.isEmpty else { return nil }
+        let source = contents.text as NSString
+        var prefixes: [NSRange] = []
+        var location = 0
+        while location < source.length {
+            let line = source.lineRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(line)
+            guard selection.length == 0 || NSIntersectionRange(selection, line).length > 0 else { continue }
+            let text = source.substring(with: line) as NSString
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let prefix = text.range(of: "^[0-9]+[.、][ \t]+", options: .regularExpression)
+            prefixes.append(NSRange(location: line.location, length: prefix.location == 0 ? prefix.length : 0))
+        }
+        guard !prefixes.isEmpty else { return nil }
+        let removesNumbers = prefixes.allSatisfy { $0.length > 0 }
+        let boldKey = NSAttributedString.Key("CellBold")
+        let linkKey = NSAttributedString.Key("CellLinkIndex")
+        let value = NSMutableAttributedString(string: contents.text)
+        for bold in contents.boldRanges {
+            value.addAttribute(boldKey, value: true, range: NSRange(location: bold.location, length: bold.length))
+        }
+        for (index, link) in contents.links.enumerated() {
+            value.addAttribute(linkKey, value: index, range: NSRange(location: link.location, length: link.length))
+        }
+        for (index, prefix) in prefixes.enumerated().reversed() {
+            let number = removesNumbers ? "" : "\(index + 1). "
+            value.replaceCharacters(in: prefix, with: NSAttributedString(string: number))
+        }
+
+        let all = NSRange(location: 0, length: value.length)
+        var result = CellContents(text: value.string)
+        value.enumerateAttribute(boldKey, in: all) { attribute, range, _ in
+            guard attribute != nil else { return }
+            result.boldRanges.append(.init(row: cell.row, column: cell.column, location: range.location, length: range.length))
+        }
+        value.enumerateAttribute(linkKey, in: all) { attribute, range, _ in
+            guard let index = attribute as? Int, contents.links.indices.contains(index) else { return }
+            result.links.append(.init(row: cell.row, column: cell.column, location: range.location, length: range.length,
+                                      recordID: contents.links[index].recordID))
+        }
+        return result
     }
 
     func plainText() -> String {
