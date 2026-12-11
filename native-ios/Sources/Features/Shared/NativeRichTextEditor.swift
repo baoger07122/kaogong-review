@@ -769,7 +769,6 @@ struct NativeRichTextEditor: View {
     var usesStabilizedInlineNoteMeasurement = false
     var tablePresentationRevision: UInt64 = 0
     var tableAppearance: NativeRichTextTableAppearance = .system
-    var inlineTableEditing: Bool? = nil
     var textViewAccessibilityIdentifier: String? = nil
     var focusOnAppear = false
     var initialSelectionOffset: Int? = nil
@@ -812,7 +811,7 @@ struct NativeRichTextEditor: View {
     private var activeEditorDocumentID: String? { editorDocumentID }
     private var activeEditorSessionID: UUID { editorSessionID ?? localEditorSessionID }
     private var usesInlineBlockEditing: Bool {
-        inlineTableEditing ?? (noteFormatting && tableAppearance == .libraryContent)
+        noteFormatting && tableAppearance == .libraryContent
     }
     private var usesDeferredPhotoPicker: Bool {
         defersPhotoPickerToParent && editorSession != nil && editorDocumentID != nil && editorSessionID != nil
@@ -880,7 +879,6 @@ struct NativeRichTextEditor: View {
                 ),
                 growsWithContent: documentStyle,
                 tableAppearance: tableAppearance,
-                inlineTableEditing: inlineTableEditing,
                 noteFormatting: noteFormatting,
                 readableNoteSpacing: readableNoteSpacing,
                 usesStabilizedInlineNoteMeasurement: usesStabilizedInlineNoteMeasurement,
@@ -1730,6 +1728,7 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         var lastTableDisplayWidth: CGFloat?
         var fallbackReportedHTML: String?
         var hasInteractiveContent = false
+        fileprivate let tablePan = NativeTablePan()
 
         init(parent: NativeRichTextDisplay) {
             self.parent = parent
@@ -1789,6 +1788,9 @@ struct NativeRichTextDisplay: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
         view.addGestureRecognizer(tap)
+        if tableAppearance == .libraryContent {
+            context.coordinator.tablePan.install(in: view)
+        }
         applyContent(to: view, coordinator: context.coordinator)
         view.isUserInteractionEnabled = allowsInteraction(context.coordinator)
         context.coordinator.lastHTML = html
@@ -2441,7 +2443,6 @@ private final class RichTextPasteTextView: UITextView {
     var onCopy: ((UITextView, Bool) -> Void)?
     var copyStructuredSelection: ((UITextView) -> Bool)?
     var onLayout: ((UITextView) -> Void)?
-    var onNativeTableScroll: ((UITextView) -> Void)?
     var onBoundsChange: ((UITextView) -> Void)?
     var onBackspace: ((UITextView) -> Bool)?
     var onShiftReturn: ((UITextView) -> Bool)?
@@ -2681,7 +2682,6 @@ private struct RichTextTextView: UIViewRepresentable {
     let keyboardAccessoryState: RichTextKeyboardAccessoryState
     var growsWithContent = false
     var tableAppearance: NativeRichTextTableAppearance = .system
-    var inlineTableEditing: Bool? = nil
     var noteFormatting = false
     var readableNoteSpacing = false
     var usesStabilizedInlineNoteMeasurement = false
@@ -2700,7 +2700,7 @@ private struct RichTextTextView: UIViewRepresentable {
     var tablePresentationRevision: UInt64 = 0
 
     fileprivate var usesInlineBlockEditing: Bool {
-        inlineTableEditing ?? (noteFormatting && tableAppearance == .libraryContent)
+        noteFormatting && tableAppearance == .libraryContent
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -2728,9 +2728,6 @@ private struct RichTextTextView: UIViewRepresentable {
         view.textLayoutManager?.delegate = noteFormatting ? context.coordinator : nil
         view.onLayout = { [weak coordinator = context.coordinator] textView in
             coordinator?.updateNativeTableWidths(in: textView)
-            coordinator?.positionInlineBlockField(in: textView)
-        }
-        view.onNativeTableScroll = { [weak coordinator = context.coordinator] textView in
             coordinator?.positionInlineBlockField(in: textView)
         }
         view.onBoundsChange = { [weak coordinator = context.coordinator] textView in
@@ -2761,6 +2758,9 @@ private struct RichTextTextView: UIViewRepresentable {
         tableTap.delaysTouchesEnded = false
         tableTap.delegate = context.coordinator
         view.addGestureRecognizer(tableTap)
+        if tableAppearance == .libraryContent {
+            context.coordinator.tablePan.install(in: view)
+        }
         if usesInlineBlockEditing {
             let caretTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleNoteCaretTap(_:)))
             caretTap.cancelsTouchesInView = false
@@ -2957,6 +2957,7 @@ private struct RichTextTextView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, NSTextLayoutManagerDelegate {
+        fileprivate let tablePan = NativeTablePan()
         var parent: RichTextTextView
         var lastHTML = ""
         var lastCommandID: UUID?
@@ -4771,7 +4772,7 @@ private struct RichTextTextView: UIViewRepresentable {
                   let attachment = inlineAttachment(at: target, in: body),
                   attachment.table.contains(cell),
                   attachment.frame(for: cell) != nil else { return }
-            if point == nil { attachment.reveal(cell) }
+            if point == nil { attachment.reveal(cell, in: body, at: target.range) }
 
             let field = RichTextInlineBlockField(frame: .zero, textContainer: nil)
             let isFlowchart = attachment.table.isFlowchart
@@ -7036,11 +7037,11 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     private let originalMarker: String?
     private(set) var displayWidth: CGFloat
     private var fieldFrames: [[CGRect]] = []
-    fileprivate private(set) var fullTableImage: UIImage?
-    fileprivate weak var scrollingView: NativeTableScrollView?
-    fileprivate var horizontalOffset: CGFloat
+    private var fullTableImage: UIImage?
+    fileprivate private(set) var horizontalOffset: CGFloat
 
     var supportsHorizontalScrolling: Bool { appearance == .libraryContent && !table.isFlowchart }
+    var canScrollHorizontally: Bool { (fullTableImage?.size.width ?? 0) > bounds.width + 0.5 }
 
     init(
         table: RichTextTable,
@@ -7060,6 +7061,8 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         self.displayWidth = max(1, displayWidth)
         self.horizontalOffset = horizontalOffset
         super.init(data: nil, ofType: "com.kaogong.native-table")
+        // Draw the viewport as text content so it stays visible when TextKit remounts the document.
+        allowsTextAttachmentView = false
         redraw()
     }
 
@@ -7077,18 +7080,6 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
                               appearance: appearance, horizontalOffset: horizontalOffset)
     }
 
-    override func viewProvider(
-        for parentView: UIView?, location: any NSTextLocation, textContainer: NSTextContainer?
-    ) -> NSTextAttachmentViewProvider? {
-        guard allowsTextAttachmentView, Thread.isMainThread, let parentView,
-              let layoutManager = textContainer?.textLayoutManager else { return nil }
-        let provider = NativeTableViewProvider(
-            textAttachment: self, parentView: parentView, textLayoutManager: layoutManager, location: location
-        )
-        provider.tracksTextAttachmentViewBounds = true
-        return provider
-    }
-
     @MainActor
     @discardableResult
     func updateDisplayWidth(_ width: CGFloat) -> Bool {
@@ -7096,7 +7087,6 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         guard updatedWidth.isFinite, abs(updatedWidth - displayWidth) > 0.5 else { return false }
         displayWidth = updatedWidth
         redraw()
-        scrollingView?.updateTable()
         return true
     }
 
@@ -7121,9 +7111,6 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
 
     @MainActor
     func frame(in view: UITextView, at offset: Int) -> CGRect? {
-        if let scrollingView, scrollingView.isDescendant(of: view), !scrollingView.bounds.isEmpty {
-            return scrollingView.convert(scrollingView.bounds, to: view)
-        }
         guard let start = view.position(from: view.beginningOfDocument, offset: offset),
               let end = view.position(from: start, offset: 1),
               let range = view.textRange(from: start, to: end) else { return nil }
@@ -7148,13 +7135,33 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     }
 
     @MainActor
-    func reveal(_ cell: RichTextTable.Cell) {
-        guard supportsHorizontalScrolling, let field = frame(for: cell), let fullTableImage else { return }
-        let viewportWidth = bounds.width
-        if field.minX < horizontalOffset || field.maxX > horizontalOffset + viewportWidth {
-            horizontalOffset = max(0, min(field.minX, fullTableImage.size.width - viewportWidth))
-            scrollingView?.setContentOffset(CGPoint(x: horizontalOffset, y: 0), animated: false)
+    func reveal(_ cell: RichTextTable.Cell, in view: UITextView, at range: NSRange) {
+        guard canScrollHorizontally, let field = frame(for: cell) else { return }
+        if field.minX < horizontalOffset || field.maxX > horizontalOffset + bounds.width {
+            scroll(to: field.minX, in: view, at: range)
         }
+    }
+
+    @MainActor
+    func scroll(to offset: CGFloat, in view: UITextView, at range: NSRange) {
+        guard canScrollHorizontally, let fullTableImage,
+              range.length > 0, NSMaxRange(range) <= view.textStorage.length,
+              let current = view.textStorage.attribute(.attachment, at: range.location, effectiveRange: nil) as? NativeTableAttachment,
+              current === self else { return }
+        let previousOffset = horizontalOffset
+        horizontalOffset = offset
+        let visibleImage = viewportImage(from: fullTableImage, width: bounds.width)
+        guard horizontalOffset != previousOffset else { return }
+        image = visibleImage
+        view.textStorage.edited(.editedAttributes, range: range, changeInLength: 0)
+        if let layout = view.textLayoutManager, let content = layout.textContentManager,
+           let start = content.location(content.documentRange.location, offsetBy: range.location),
+           let end = content.location(start, offsetBy: range.length),
+           let attachmentRange = NSTextRange(location: start, end: end) {
+            layout.invalidateLayout(for: attachmentRange)
+        }
+        view.setNeedsLayout()
+        view.setNeedsDisplay()
     }
 
     func cell(at point: CGPoint) -> RichTextTable.Cell? {
@@ -7228,21 +7235,31 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
             let contentWidth = supportsHorizontalScrolling ? layout.columnWidths.reduce(0, +) : displayWidth
             viewportWidth = min(displayWidth, contentWidth)
             let rendered = Self.render(table, layout: layout, width: contentWidth, appearance: appearance)
-            if supportsHorizontalScrolling {
-                fullTableImage = rendered
-                horizontalOffset = min(horizontalOffset, max(0, contentWidth - viewportWidth))
-            }
-            if contentWidth > viewportWidth, let fullImage = rendered.cgImage,
-               let clipped = fullImage.cropping(to: CGRect(
-                   x: 0, y: 0, width: ceil(viewportWidth * rendered.scale), height: CGFloat(fullImage.height)
-               )) {
-                image = UIImage(cgImage: clipped, scale: rendered.scale, orientation: .up)
-            } else {
-                image = rendered
-            }
+            fullTableImage = supportsHorizontalScrolling ? rendered : nil
+            image = viewportImage(from: rendered, width: viewportWidth)
         }
         bounds = CGRect(x: 0, y: -4, width: viewportWidth, height: max(1, height))
-        allowsTextAttachmentView = supportsHorizontalScrolling && (fullTableImage?.size.width ?? 0) > viewportWidth + 0.5
+    }
+
+    private func viewportImage(from rendered: UIImage, width: CGFloat) -> UIImage {
+        guard supportsHorizontalScrolling, let fullImage = rendered.cgImage else {
+            horizontalOffset = 0
+            return rendered
+        }
+        let visiblePixels = min(CGFloat(fullImage.width), max(1, floor(width * rendered.scale)))
+        let maxOffsetPixels = CGFloat(fullImage.width) - visiblePixels
+        guard maxOffsetPixels > 0 else {
+            horizontalOffset = 0
+            return rendered
+        }
+        let offsetPixels = min(max(0, round(horizontalOffset * rendered.scale)), maxOffsetPixels)
+        let viewport = CGRect(x: offsetPixels, y: 0, width: visiblePixels, height: CGFloat(fullImage.height))
+        guard let clipped = fullImage.cropping(to: viewport) else {
+            horizontalOffset = 0
+            return rendered
+        }
+        horizontalOffset = offsetPixels / rendered.scale
+        return UIImage(cgImage: clipped, scale: rendered.scale, orientation: .up)
     }
 
     private static func renderFlowchart(
@@ -7500,75 +7517,46 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     }
 }
 
-private final class NativeTableViewProvider: NSTextAttachmentViewProvider {
-    override func attachmentBounds(
-        for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
-        textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint
-    ) -> CGRect {
-        textAttachment?.bounds ?? .zero
-    }
-
-    override func loadView() {
-        guard let attachment = textAttachment as? NativeTableAttachment, Thread.isMainThread else { return }
-        MainActor.assumeIsolated {
-            let scrollView = NativeTableScrollView(attachment: attachment)
-            attachment.scrollingView = scrollView
-            view = scrollView
-        }
-    }
-}
-
 @MainActor
-private final class NativeTableScrollView: UIScrollView, UIScrollViewDelegate {
-    private let imageView = UIImageView()
-    private weak var attachment: NativeTableAttachment?
-
-    init(attachment: NativeTableAttachment) {
-        self.attachment = attachment
-        super.init(frame: CGRect(origin: .zero, size: attachment.bounds.size))
-        contentInsetAdjustmentBehavior = .never
-        showsVerticalScrollIndicator = false
-        isDirectionalLockEnabled = true
-        bounces = false
-        delaysContentTouches = false
-        addSubview(imageView)
-        updateTable()
-        delegate = self
+private final class NativeTablePan: NSObject, UIGestureRecognizerDelegate {
+    private struct Drag {
+        let attachment: NativeTableAttachment
+        let range: NSRange
+        let initialOffset: CGFloat
     }
 
-    required init?(coder: NSCoder) { nil }
+    private var drag: Drag?
 
-    func updateTable() {
-        guard let attachment, let image = attachment.fullTableImage else { return }
-        let offset = attachment.horizontalOffset
-        imageView.image = image
-        imageView.frame = CGRect(origin: .zero, size: image.size)
-        contentSize = image.size
-        isScrollEnabled = image.size.width > attachment.bounds.width + 0.5
-        setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+    func install(in view: UITextView) {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
     }
 
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer {
-            let velocity = panGestureRecognizer.velocity(in: self)
-            guard abs(velocity.x) >= abs(velocity.y) else { return false }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view as? UITextView else {
+            return false
         }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        let velocity = pan.velocity(in: view)
+        guard abs(velocity.x) > abs(velocity.y) else { return false }
+        let location = pan.location(in: view)
+        let translation = pan.translation(in: view)
+        let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+        guard let hit = NativeTableAttachment.hitTest(start, in: view), hit.attachment.canScrollHorizontally else {
+            return false
+        }
+        drag = Drag(attachment: hit.attachment, range: hit.range, initialOffset: hit.attachment.horizontalOffset)
+        return true
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard let attachment, attachment.scrollingView === self else { return }
-        let offset = max(0, min(contentOffset.x, contentSize.width - attachment.bounds.width))
-        guard offset != attachment.horizontalOffset else { return }
-        attachment.horizontalOffset = offset
-        var ancestor = superview
-        while let current = ancestor {
-            if let editor = current as? RichTextPasteTextView {
-                editor.onNativeTableScroll?(editor)
-                break
-            }
-            ancestor = current.superview
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .cancelled || pan.state == .failed {
+            drag = nil
+            return
         }
+        guard let drag, let view = pan.view as? UITextView else { return }
+        drag.attachment.scroll(to: drag.initialOffset - pan.translation(in: view).x, in: view, at: drag.range)
+        if pan.state == .ended { self.drag = nil }
     }
 }
 

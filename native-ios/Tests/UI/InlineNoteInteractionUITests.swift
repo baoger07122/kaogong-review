@@ -131,18 +131,19 @@ final class InlineNoteInteractionUITests: XCTestCase {
         note.tap()
 
         func insertTable(withLink: Bool, marker: String) {
-            app.buttons["插入"].firstMatch.tap()
+            let insert = app.buttons["插入"].firstMatch
+            XCTAssertTrue(insert.waitForExistence(timeout: 10) && insert.isHittable)
+            insert.tap()
             app.buttons["表格"].firstMatch.tap()
-            XCTAssertTrue(app.navigationBars["编辑表格"].waitForExistence(timeout: 10), "独立笔记应打开表格编辑 sheet")
-            let cell = app.descendants(matching: .any)
-                .matching(identifier: "native-rich-text-table-cell-0-0")
-                .firstMatch
-            XCTAssertTrue(cell.waitForExistence(timeout: 10))
-            cell.tap()
+
+            let cell = app.textViews["第 1 行第 1 列"].firstMatch
+            XCTAssertTrue(cell.waitForExistence(timeout: 10), "插入后应在正文内聚焦首格")
+            XCTAssertFalse(app.navigationBars["编辑表格"].exists)
             cell.typeText(marker)
+
             if withLink {
-                let linkButton = app.buttons["native-rich-text-table-link-cell"].firstMatch
-                XCTAssertTrue(linkButton.waitForExistence(timeout: 5) && linkButton.isEnabled)
+                let linkButton = app.buttons["native-wrong-question-links-cell"].firstMatch
+                XCTAssertTrue(linkButton.waitForExistence(timeout: 5) && linkButton.isHittable)
                 linkButton.tap()
                 let target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", questionTitle)).firstMatch
                 XCTAssertTrue(target.waitForExistence(timeout: 10))
@@ -150,29 +151,19 @@ final class InlineNoteInteractionUITests: XCTestCase {
                 let insertLink = app.buttons["native-wrong-question-links-confirm"]
                 XCTAssertTrue(insertLink.waitForExistence(timeout: 5) && insertLink.isEnabled)
                 insertLink.tap()
-                let linkPicker = app.navigationBars["插入站内链接"].firstMatch
-                let linkPickerClosed = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "exists == false"), object: linkPicker
+                let linkInCell = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == true AND value CONTAINS %@", questionTitle), object: cell
                 )
-                XCTAssertEqual(XCTWaiter.wait(for: [linkPickerClosed], timeout: 10), .completed,
-                               "确认错题链接后，应先关闭选择页并完成单元格写入")
+                XCTAssertEqual(XCTWaiter.wait(for: [linkInCell], timeout: 10), .completed, "链接应写入原单元格")
             }
-            let saveTable = app.buttons["native-rich-text-table-save"].firstMatch
-            let saveReady = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == true AND isEnabled == true"), object: saveTable
+
+            let finishCell = app.buttons["完成单元格"].firstMatch
+            XCTAssertTrue(finishCell.waitForExistence(timeout: 5) && finishCell.isHittable)
+            finishCell.tap()
+            let bodyToolbar = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND hittable == true"), object: insert
             )
-            XCTAssertEqual(XCTWaiter.wait(for: [saveReady], timeout: 10), .completed)
-            saveTable.tap()
-            let tableEditor = app.navigationBars["编辑表格"].firstMatch
-            let tableEditorClosed = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == false"), object: tableEditor
-            )
-            XCTAssertEqual(XCTWaiter.wait(for: [tableEditorClosed], timeout: 10), .completed, "保存应先关闭表格弹层")
-            let commitButton = app.buttons["library-note-document-done"]
-            let editorReady = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == true AND isEnabled == true AND hittable == true"), object: commitButton
-            )
-            XCTAssertEqual(XCTWaiter.wait(for: [editorReady], timeout: 10), .completed, "表格提交后正文应恢复操作")
+            XCTAssertEqual(XCTWaiter.wait(for: [bodyToolbar], timeout: 10), .completed, "完成单元格后回到正文格式栏")
         }
 
         insertTable(withLink: true, marker: "第一张表格")
