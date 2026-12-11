@@ -116,6 +116,45 @@ struct LibraryNoteDocumentView: View {
     }
 
     var body: some View {
+        documentPresentation
+            .confirmationDialog("删除笔记？", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                Button("删除笔记", role: .destructive, action: deleteNote)
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog("笔记还有未保存的修改", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+                Button("放弃未保存的修改并返回", role: .destructive, action: discardAndLeave)
+                Button("继续编辑", role: .cancel) {}
+            }
+            .alert("重命名页面", isPresented: $showsPageRename) {
+                TextField("页面名称", text: $pageNameDraft)
+                Button("取消", role: .cancel) {}
+                Button("确定", action: applyPageName)
+                    .disabled(pageNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .task(id: BodyRequest(pageID: activePageID, isEditing: isEditing)) { await prepareBody() }
+            .onAppear { tablePresentationRevision &+= 1 }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { tablePresentationRevision &+= 1 }
+            }
+            .task(id: fields.subject) { await loadQuantityModules(for: fields.subject) }
+    }
+
+    private var documentPresentation: some View {
+        documentScrollContent
+            .background { documentGeometryReader }
+            .background(Color.white.ignoresSafeArea())
+            .toolbarBackground(Color.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .environment(\.colorScheme, .light)
+            .toolbarColorScheme(.light, for: .navigationBar)
+            .navigationTitle(subjectTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden()
+            .interactiveDismissDisabled(needsSave || isBusy)
+            .toolbar { documentToolbar }
+    }
+
+    private var documentScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 documentHeader
@@ -138,92 +177,68 @@ struct LibraryNoteDocumentView: View {
                 pageBar
             }
         }
-        .background {
-            Color.clear
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    let size = geometry.size
-                    guard size.width >= 960, size.width > size.height else { return 860 }
-                    // Match the measured wide-layout content ratio, then add the horizontal document padding.
-                    return size.width * (1944.0 / 2360.0) + 40
-                } action: { width in
-                    documentMaximumWidth = width
-                }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    private var documentGeometryReader: some View {
+        Color.clear
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                let size = geometry.size
+                guard size.width >= 960, size.width > size.height else { return 860 }
+                // Match the measured wide-layout content ratio, then add the horizontal document padding.
+                return size.width * (1944.0 / 2360.0) + 40
+            } action: { width in
+                documentMaximumWidth = width
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    @ToolbarContentBuilder
+    private var documentToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            if isEditing {
+                subjectPicker
+            } else {
+                Text(subjectTitle).font(.headline).lineLimit(1)
+            }
         }
-        .background(Color.white.ignoresSafeArea())
-        .toolbarBackground(Color.white, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .environment(\.colorScheme, .light)
-        .toolbarColorScheme(.light, for: .navigationBar)
-        .navigationTitle(subjectTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden()
-        .interactiveDismissDisabled(needsSave || isBusy)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if isEditing {
-                    subjectPicker
-                } else {
-                    Text(subjectTitle).font(.headline).lineLimit(1)
-                }
-            }
-            ToolbarItem(placement: .topBarLeading) {
-                Button(action: leave) { Label("返回", systemImage: "chevron.left").labelStyle(.iconOnly) }
-                    .disabled(isBusy)
-                    .accessibilityIdentifier("library-note-document-back")
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if isEditing {
-                    Button("完成", action: finishEditing)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .disabled(isBusy || (preparedBody == nil && readableBody == nil)
-                            || editorSession.isMediaOperationInProgress || editorSession.isAuxiliaryPanelPresented)
-                        .accessibilityIdentifier("library-note-document-done")
-                } else if hasSavedRecord {
-                    Menu {
-                        Button("编辑笔记", systemImage: "pencil", action: beginEditing)
-                            .accessibilityIdentifier("library-note-document-edit")
-                        Button(role: .destructive) { confirmsDelete = true } label: {
-                            Label("删除笔记", systemImage: "trash")
-                        }
-                    } label: {
-                        Label("笔记选项", systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: leave) { Label("返回", systemImage: "chevron.left").labelStyle(.iconOnly) }
+                .disabled(isBusy)
+                .accessibilityIdentifier("library-note-document-back")
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if isEditing {
+                Button("完成", action: finishEditing)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(isBusy || (preparedBody == nil && readableBody == nil)
+                        || editorSession.isMediaOperationInProgress || editorSession.isAuxiliaryPanelPresented)
+                    .accessibilityIdentifier("library-note-document-done")
+            } else if hasSavedRecord {
+                Menu {
+                    Button("编辑笔记", systemImage: "pencil", action: beginEditing)
+                        .accessibilityIdentifier("library-note-document-edit")
+                    Button(role: .destructive) { confirmsDelete = true } label: {
+                        Label("删除笔记", systemImage: "trash")
                     }
-                    .disabled(isBusy)
-                    .accessibilityIdentifier("library-note-document-menu")
+                } label: {
+                    Label("笔记选项", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .disabled(isBusy)
+                .accessibilityIdentifier("library-note-document-menu")
             }
         }
-        .confirmationDialog("删除笔记？", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("删除笔记", role: .destructive, action: deleteNote)
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog("笔记还有未保存的修改", isPresented: $confirmsDiscard, titleVisibility: .visible) {
-            Button("放弃未保存的修改并返回", role: .destructive, action: discardAndLeave)
-            Button("继续编辑", role: .cancel) {}
-        }
-        .alert("重命名页面", isPresented: $showsPageRename) {
-            TextField("页面名称", text: $pageNameDraft)
-            Button("取消", role: .cancel) {}
-            Button("确定", action: applyPageName)
-                .disabled(pageNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .task(id: BodyRequest(pageID: activePageID, isEditing: isEditing)) { await prepareBody() }
-        .onAppear { tablePresentationRevision &+= 1 }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { tablePresentationRevision &+= 1 }
-        }
-        .task(id: fields.subject) {
-            guard fields.subject == "数量关系" else { return }
-            let descriptor = FetchDescriptor<StoredRecord>(predicate: #Predicate {
-                $0.collection == "keyvalue" || ($0.collection == "errors" && $0.subject == "数量关系")
-            })
-            quantityModules = QuantityQuestionTypeRepository.types(records: (try? modelContext.fetch(descriptor)) ?? [])
-        }
+    }
+
+    private func loadQuantityModules(for subject: String) async {
+        guard subject == "数量关系" else { return }
+        let descriptor = FetchDescriptor<StoredRecord>(predicate: #Predicate {
+            $0.collection == "keyvalue" || ($0.collection == "errors" && $0.subject == "数量关系")
+        })
+        quantityModules = QuantityQuestionTypeRepository.types(records: (try? modelContext.fetch(descriptor)) ?? [])
     }
 
     private var pageBar: some View {

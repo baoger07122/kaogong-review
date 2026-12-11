@@ -19,6 +19,7 @@
 
 - Review the candidate diff against the published baseline and run `git diff --check` plus the existing rich-text toolbar contract.
 - The path-scoped non-simulator domain behavior check should include `NativeRichTextNoteBehavior` because table-model sources changed. Record its exact result. Use the iPad device-target archive as native compile evidence.
+- The initial archive for candidate `c211a6cb95d8f15477f9be38426a95f620d2547a` failed at `LibraryNoteDocumentView.swift:118` with Swift's “unable to type-check this expression in reasonable time” diagnostic. Remediation is limited to splitting the large SwiftUI body into separate document scroll content, geometry tracking, and toolbar properties, and extracting the subject-specific async fetch. Preserve modifier order and all existing actions/state; run the device-target archive again on the corrected candidate.
 - Routine publication skips simulator model, UI, and screenshot tests. Do not manually dispatch the same candidate.
 - Archive, package, and upload through the single automatic push-triggered workflow on `codex/ios-native-rewrite`. Verify the official release tag points at the release source SHA, IPA asset is uploaded, the official download responds successfully, and `downloads/native/latest.json` matches version/build.
 
