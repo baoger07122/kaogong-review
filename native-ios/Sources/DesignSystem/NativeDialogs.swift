@@ -53,6 +53,7 @@ struct NativeEditorDialog<Content: View>: View {
     let content: Content
     private let preferredSize: CGSize?
     private let spacing: CGFloat
+    private let actionIdentifier: String?
     private let deleteAction: (title: String, request: () -> Void)?
 
     init(
@@ -63,6 +64,7 @@ struct NativeEditorDialog<Content: View>: View {
         onSave: @escaping () -> Void,
         preferredSize: CGSize? = nil,
         spacing: CGFloat = 16,
+        actionIdentifier: String? = nil,
         deleteAction: (title: String, request: () -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
@@ -73,6 +75,7 @@ struct NativeEditorDialog<Content: View>: View {
         self.onSave = onSave
         self.preferredSize = preferredSize
         self.spacing = spacing
+        self.actionIdentifier = actionIdentifier
         self.deleteAction = deleteAction
         self.content = content()
     }
@@ -111,13 +114,71 @@ struct NativeEditorDialog<Content: View>: View {
                 content
                     .frame(maxHeight: preferredSize == nil ? nil : .infinity)
 
-                Button(actionTitle, action: onSave)
-                    .buttonStyle(NativePrimaryButtonStyle())
-                    .frame(maxWidth: 210)
-                    .frame(maxWidth: .infinity)
-                    .disabled(!canSave)
+                Group {
+                    if let actionIdentifier {
+                        Button(actionTitle, action: onSave)
+                            .accessibilityIdentifier(actionIdentifier)
+                    } else {
+                        Button(actionTitle, action: onSave)
+                    }
+                }
+                .buttonStyle(NativePrimaryButtonStyle())
+                .frame(maxWidth: 210)
+                .frame(maxWidth: .infinity)
+                .disabled(!canSave)
             }
         }
+    }
+}
+
+struct NativeRelationFilterChip: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
+                .padding(.horizontal, 9)
+                .frame(height: 31)
+                .background(
+                    isSelected ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct NativeRelationSelectionRow: View {
+    let title: String
+    var detail: String? = nil
+    let isSelected: Bool
+    var indicatorColor = AppTheme.accent
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(2)
+                    if let detail {
+                        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(indicatorColor)
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

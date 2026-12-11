@@ -38,6 +38,20 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertNil(table.cellLinks)
     }
 
+    func testWrongQuestionPickerFiltersByNoteScopeAndMatchesLegacyModuleNames() {
+        let scoped = RichTextWrongQuestionScope(subject: "判断推理", module: "论证推理")
+        XCTAssertTrue(scoped.includes(subject: "判断推理", module: "二、逻辑判断"))
+        XCTAssertTrue(scoped.includes(subject: "判断推理", module: "论证推理"))
+        XCTAssertFalse(scoped.includes(subject: "判断推理", module: "形式逻辑"))
+        XCTAssertFalse(scoped.includes(subject: "言语理解", module: "论证推理"))
+
+        let subjectOnly = RichTextWrongQuestionScope(subject: "资料分析", module: "")
+        XCTAssertTrue(subjectOnly.includes(subject: "资料分析", module: "综合题"))
+        XCTAssertTrue(subjectOnly.includes(subject: "资料分析", module: nil))
+        XCTAssertFalse(subjectOnly.includes(subject: "数量关系", module: nil))
+        XCTAssertTrue(RichTextWrongQuestionScope().includes(subject: nil, module: nil))
+    }
+
     func testNoteListSeparatesModulesAndKeepsLegacyNotesInSubjectOverview() {
         let logic = StoredRecord(
             collection: "notes", recordID: "logic", payload: Data(#"{"reviewSource":"mock"}"#.utf8),

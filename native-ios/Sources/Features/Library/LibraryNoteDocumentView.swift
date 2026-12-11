@@ -501,7 +501,8 @@ struct LibraryNoteDocumentView: View {
                 preparedInitialAttributedText: preparedBody.text,
                 editorSession: editorSession,
                 editorSessionID: editorSessionID,
-                defersPhotoPickerToParent: false
+                defersPhotoPickerToParent: false,
+                wrongQuestionScope: RichTextWrongQuestionScope(subject: fields.subject, module: fields.module)
             )
             .accessibilityIdentifier("library-independent-note-body")
         } else if let readableBody {

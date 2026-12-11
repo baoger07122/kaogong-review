@@ -525,13 +525,10 @@ private enum RichTextWrongQuestionLinkTarget: Equatable {
     case cell(RichTextTableEditTarget, RichTextTable.Cell, Int)
 }
 
-private struct RichTextLinkPanelRequest: Identifiable {
-    enum Kind {
-        case web(NativeRichTextInsertionTarget)
-        case wrongQuestion(RichTextWrongQuestionLinkTarget)
-    }
+private struct RichTextLinkPanelRequest<Target>: Identifiable {
     let id = UUID()
-    let kind: Kind
+    let target: Target
+    var linkedIDs: Set<String> = []
 }
 
 private struct RichTextTableEditorRequest: Identifiable {
@@ -780,6 +777,7 @@ struct NativeRichTextEditor: View {
     var editorDocumentID: String? = nil
     var editorSessionID: UUID? = nil
     var defersPhotoPickerToParent = true
+    var wrongQuestionScope = RichTextWrongQuestionScope()
     var internalLinks: [RichTextInternalLink] = []
     var onOpenInternalLink: ((RichTextInternalLink) -> Void)?
     var onFocusReady: ((UITextView) -> Void)?
@@ -798,7 +796,8 @@ struct NativeRichTextEditor: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var internalLinkPicker: InternalLinkPickerRequest?
-    @State private var linkPanelRequest: RichTextLinkPanelRequest?
+    @State private var webLinkPanelRequest: RichTextLinkPanelRequest<NativeRichTextInsertionTarget>?
+    @State private var wrongQuestionLinkPanelRequest: RichTextLinkPanelRequest<RichTextWrongQuestionLinkTarget>?
     @State private var pendingLinkCommand: RichTextCommandKind?
     @State private var isEditing = false
     @State private var toolbarPage: RichTextToolbarPage = .main
@@ -905,7 +904,13 @@ struct NativeRichTextEditor: View {
         .background(Color.primary.opacity(documentStyle ? 0 : 0.035), in: RoundedRectangle(cornerRadius: AppTheme.controlRadius))
         .overlay(RoundedRectangle(cornerRadius: AppTheme.controlRadius).stroke(Color.primary.opacity(documentStyle ? 0 : 0.07), lineWidth: 0.7))
         .sheet(item: $tableEditorRequest, onDismiss: finishModalTableDismissal) { request in
-            RichTextTableEditor(initial: request.table, appearance: tableAppearance, saveError: request.saveError) { updated in
+            RichTextTableEditor(
+                initial: request.table,
+                appearance: tableAppearance,
+                saveError: request.saveError,
+                wrongQuestionScope: wrongQuestionScope,
+                otherLinkedIDs: activeEditorSession.linkedWrongQuestionIDs(excluding: request.target.attachmentInstanceID)
+            ) { updated in
                 pendingModalTableSave = RichTextTableEditorRequest(table: updated, target: request.target)
                 tableEditorRequest = nil
             }
@@ -923,8 +928,15 @@ struct NativeRichTextEditor: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $linkPanelRequest, onDismiss: insertPickedLink) { request in
-            linkPanel(for: request).presentationDetents([.medium, .large])
+        .sheet(item: $webLinkPanelRequest, onDismiss: insertPickedLink) { request in
+            RichTextWebLinkPicker { url in queueLinkInsertion(.link(url, request.target)) }
+                .presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(item: $wrongQuestionLinkPanelRequest, onDismiss: insertPickedLink) { request in
+            RichTextWrongQuestionLinkPicker(scope: wrongQuestionScope, linkedIDs: request.linkedIDs) { links in
+                queueLinkInsertion(.wrongQuestionLinks(links, request.target))
+            }
+            .presentationBackground(.clear)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
@@ -955,6 +967,8 @@ struct NativeRichTextEditor: View {
             activeEditorSession.activate(documentID: activeEditorDocumentID, sessionID: activeEditorSessionID)
         }
         .onDisappear {
+            // The centered picker covers this view while the current insertion target is still active.
+            guard wrongQuestionLinkPanelRequest == nil else { return }
             if activeEditorSession.isMediaOperationInProgress {
                 activeEditorSession.cancelMediaOperation(
                     sessionID: activeEditorSessionID,
@@ -1029,37 +1043,28 @@ struct NativeRichTextEditor: View {
     }
 
     private func presentWrongQuestionLinks(at target: RichTextWrongQuestionLinkTarget) {
-        presentLinkPanel(.wrongQuestion(target))
+        guard activeEditorSession.canFinishEditing else { return }
+        let linkedIDs = activeEditorSession.linkedWrongQuestionIDs()
+        activeEditorSession.setAuxiliaryPanelPresented(true)
+        wrongQuestionLinkPanelRequest = RichTextLinkPanelRequest(target: target, linkedIDs: linkedIDs)
     }
 
     private func openWebLinkPicker() {
         activeEditorSession.commitCompositionIfNeeded()
         guard let target = activeEditorSession.captureInsertionTarget(
             expectedDocumentID: activeEditorDocumentID, expectedSessionID: activeEditorSessionID
-        ) else { return }
-        presentLinkPanel(.web(target))
-    }
-
-    private func presentLinkPanel(_ kind: RichTextLinkPanelRequest.Kind) {
-        guard activeEditorSession.canFinishEditing else { return }
+        ), activeEditorSession.canFinishEditing else { return }
         activeEditorSession.setAuxiliaryPanelPresented(true)
-        linkPanelRequest = RichTextLinkPanelRequest(kind: kind)
-    }
-
-    @ViewBuilder
-    private func linkPanel(for request: RichTextLinkPanelRequest) -> some View {
-        switch request.kind {
-        case let .web(target):
-            RichTextWebLinkPicker { url in queueLinkInsertion(.link(url, target)) }
-        case let .wrongQuestion(target):
-            RichTextWrongQuestionLinkPicker { links in queueLinkInsertion(.wrongQuestionLinks(links, target)) }
-        }
+        webLinkPanelRequest = RichTextLinkPanelRequest(target: target)
     }
 
     private func queueLinkInsertion(_ kind: RichTextCommandKind) {
         guard pendingLinkCommand == nil else { return }
         pendingLinkCommand = kind
-        linkPanelRequest = nil
+        switch kind {
+        case .wrongQuestionLinks: wrongQuestionLinkPanelRequest = nil
+        default: webLinkPanelRequest = nil
+        }
     }
 
     private func insertPickedLink() {
@@ -1398,6 +1403,7 @@ final class NativeRichTextEditorSession: ObservableObject {
 
     private var latestHTMLReader: (() -> String?)?
     private var latestAttributedTextReader: (() -> NSAttributedString?)?
+    private var linkedWrongQuestionIDsReader: ((UUID?) -> Set<String>)?
     private var snapshotReader: (() -> NativeRichTextEditorSnapshot?)?
     private var documentRevisionReader: (() -> UInt64?)?
     private var selectionReader: (() -> NSRange?)?
@@ -1444,6 +1450,9 @@ final class NativeRichTextEditorSession: ObservableObject {
 
     func latestHTML() -> String? { latestHTMLReader?() }
     func latestAttributedText() -> NSAttributedString? { latestAttributedTextReader?() }
+    func linkedWrongQuestionIDs(excluding tableID: UUID? = nil) -> Set<String> {
+        linkedWrongQuestionIDsReader?(tableID) ?? []
+    }
     func captureSnapshot() -> NativeRichTextEditorSnapshot? { snapshotReader?() }
 
     func captureInsertionTarget(
@@ -1588,6 +1597,7 @@ final class NativeRichTextEditorSession: ObservableObject {
     fileprivate func connect(
         latestHTMLReader: @escaping () -> String?,
         latestAttributedTextReader: @escaping () -> NSAttributedString?,
+        linkedWrongQuestionIDsReader: @escaping (UUID?) -> Set<String>,
         snapshotReader: @escaping () -> NativeRichTextEditorSnapshot?,
         documentRevisionReader: @escaping () -> UInt64?,
         selectionReader: @escaping () -> NSRange?,
@@ -1598,6 +1608,7 @@ final class NativeRichTextEditorSession: ObservableObject {
     ) {
         self.latestHTMLReader = latestHTMLReader
         self.latestAttributedTextReader = latestAttributedTextReader
+        self.linkedWrongQuestionIDsReader = linkedWrongQuestionIDsReader
         self.snapshotReader = snapshotReader
         self.documentRevisionReader = documentRevisionReader
         self.selectionReader = selectionReader
@@ -1610,6 +1621,7 @@ final class NativeRichTextEditorSession: ObservableObject {
     fileprivate func disconnect() {
         latestHTMLReader = nil
         latestAttributedTextReader = nil
+        linkedWrongQuestionIDsReader = nil
         snapshotReader = nil
         documentRevisionReader = nil
         selectionReader = nil
@@ -3410,6 +3422,10 @@ private struct RichTextTextView: UIViewRepresentable {
                     guard let self, let view else { return nil }
                     return self.snapshotNow(view).attributedText
                 },
+                linkedWrongQuestionIDsReader: { [weak self, weak view] excludedTableID in
+                    guard let self, let view else { return [] }
+                    return self.linkedWrongQuestionIDs(in: view.textStorage, excluding: excludedTableID)
+                },
                 snapshotReader: { [weak self, weak view] in
                     guard let self, let view else { return nil }
                     let snapshot = self.snapshotNow(view)
@@ -3481,6 +3497,21 @@ private struct RichTextTextView: UIViewRepresentable {
                     }
                 }
             )
+        }
+
+        private func linkedWrongQuestionIDs(in text: NSAttributedString, excluding tableID: UUID?) -> Set<String> {
+            var linkedIDs: Set<String> = []
+            text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, _ in
+                let url = (attributes[.link] as? URL) ?? (attributes[.link] as? String).flatMap { URL(string: $0) }
+                if let url, let recordID = NativeRichTextWrongQuestionURL.recordID(from: url) {
+                    linkedIDs.insert(recordID)
+                }
+                if let attachment = attributes[.attachment] as? NativeTableAttachment,
+                   attachment.instanceID != tableID, let links = attachment.table.cellLinks {
+                    linkedIDs.formUnion(links.map(\.recordID))
+                }
+            }
+            return linkedIDs
         }
 
         func installKeyboardAccessory(
@@ -8115,17 +8146,23 @@ private struct RichTextTableEditor: View {
     @State private var tableViewportWidth = NativeTableAttachment.defaultDisplayWidth
     @FocusState private var focusedCell: Int?
     let appearance: NativeRichTextTableAppearance
+    let wrongQuestionScope: RichTextWrongQuestionScope
+    let otherLinkedIDs: Set<String>
     let onSave: (RichTextTable) -> Void
 
     init(
         initial: RichTextTable,
         appearance: NativeRichTextTableAppearance,
         saveError: String? = nil,
+        wrongQuestionScope: RichTextWrongQuestionScope,
+        otherLinkedIDs: Set<String>,
         onSave: @escaping (RichTextTable) -> Void
     ) {
         _table = State(initialValue: initial)
         _errorMessage = State(initialValue: saveError)
         self.appearance = appearance
+        self.wrongQuestionScope = wrongQuestionScope
+        self.otherLinkedIDs = otherLinkedIDs
         self.onSave = onSave
     }
 
@@ -8188,12 +8225,13 @@ private struct RichTextTableEditor: View {
                 selectedWholeCell = nil
             }
         }
-        .sheet(isPresented: $showsLinkPicker, onDismiss: insertPickedCellLinks) {
-            RichTextWrongQuestionLinkPicker { links in
+        .fullScreenCover(isPresented: $showsLinkPicker, onDismiss: insertPickedCellLinks) {
+            let linkedIDs = otherLinkedIDs.union(table.cellLinks?.map(\.recordID) ?? [])
+            RichTextWrongQuestionLinkPicker(scope: wrongQuestionScope, linkedIDs: linkedIDs) { links in
                 pendingLinks = links
                 showsLinkPicker = false
             }
-            .presentationDetents([.medium, .large])
+            .presentationBackground(.clear)
         }
     }
 

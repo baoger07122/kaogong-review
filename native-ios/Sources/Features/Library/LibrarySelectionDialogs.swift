@@ -2048,20 +2048,9 @@ private struct LibraryRelationSelectionContent: View {
                     HStack(spacing: 7) {
                         ForEach(wordCategoryFilterOrder) { category in
                             let isSelected = wordCategoryFilter == category
-                            Button {
+                            NativeRelationFilterChip(title: category.shortTitle, isSelected: isSelected) {
                                 wordCategoryFilter = isSelected ? nil : category
-                            } label: {
-                                Text(category.shortTitle)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isSelected ? AppTheme.accent : Color.primary)
-                                    .padding(.horizontal, 9)
-                                    .frame(height: 31)
-                                    .background(
-                                        isSelected ? AppTheme.accent.opacity(0.10) : Color.primary.opacity(0.045),
-                                        in: Capsule()
-                                    )
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -2121,12 +2110,27 @@ private struct LibraryRelationSelectionContent: View {
         }
     }
 
+    @ViewBuilder
     private func candidateRow(_ candidate: LibraryRelationCandidate) -> some View {
         let isSelected = selected.contains(candidate.recordID)
-        return Button {
-            if isSelected { selected.removeAll { $0 == candidate.recordID } }
-            else if collection == "exams" { selected = [candidate.recordID] }
-            else { selected.append(candidate.recordID) }
+        if collection == "words" {
+            NativeRelationSelectionRow(title: candidate.title, detail: candidate.tags, isSelected: isSelected) {
+                toggle(candidate)
+            }
+        } else {
+            relationRow(candidate, isSelected: isSelected)
+        }
+    }
+
+    private func toggle(_ candidate: LibraryRelationCandidate) {
+        if selected.contains(candidate.recordID) { selected.removeAll { $0 == candidate.recordID } }
+        else if collection == "exams" { selected = [candidate.recordID] }
+        else { selected.append(candidate.recordID) }
+    }
+
+    private func relationRow(_ candidate: LibraryRelationCandidate, isSelected: Bool) -> some View {
+        Button {
+            toggle(candidate)
         } label: {
             HStack {
                 if collection == "notes" {
@@ -2146,10 +2150,6 @@ private struct LibraryRelationSelectionContent: View {
                             .lineLimit(2)
                     } else {
                         Text(candidate.title).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(2)
-                    }
-                    if collection == "words" {
-                        Text(candidate.tags)
-                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer()

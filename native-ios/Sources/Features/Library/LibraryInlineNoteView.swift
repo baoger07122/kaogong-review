@@ -304,6 +304,7 @@ struct LibraryInlineNoteView: View {
     private let currentRecordEditVersion: () -> String
     private let currentRecordPayload: () -> Data?
     private let recordCollection: String
+    private let wrongQuestionScope: RichTextWrongQuestionScope
     private let onSaved: ((String) -> Void)?
     private let onFinishConfirmed: ((String) -> Void)?
     private let commitMode: LibraryInlineNoteCommitMode
@@ -384,6 +385,11 @@ struct LibraryInlineNoteView: View {
         }
         currentRecordPayload = { record.payload }
         recordCollection = record.collection
+        let index = record.subject == nil || record.module == nil ? record.indexObject : nil
+        wrongQuestionScope = RichTextWrongQuestionScope(
+            subject: record.subject ?? (index?["subject"] as? String),
+            module: record.module ?? (index?["module"] as? String)
+        )
         self.readNote = readNote ?? { LibraryInlineNoteFinishPolicy.savedNote(in: record.jsonObject ?? [:]) }
         persistedNoteReader = { record.jsonObject?["note"] as? String }
         writeNote = { content, prepared, expectedVersion, modelContext in
@@ -467,6 +473,7 @@ struct LibraryInlineNoteView: View {
         currentRecordEditVersion = renderVersion
         currentRecordPayload = { nil }
         recordCollection = ""
+        wrongQuestionScope = RichTextWrongQuestionScope()
         self.writeNote = { content, _, expectedVersion, modelContext in
             try writeNote(content, modelContext)
             return LibraryInlineNoteCommitReceipt(version: expectedVersion, payload: nil)
@@ -583,6 +590,7 @@ struct LibraryInlineNoteView: View {
             editorSession: editorSession,
             editorDocumentID: renderDocumentID,
             editorSessionID: editingSessionID,
+            wrongQuestionScope: wrongQuestionScope,
             onFocusReady: { textView in
                 session.revealWritableArea(in: textView, sessionID: editingSessionID)
             },
