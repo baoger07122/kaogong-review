@@ -51,6 +51,7 @@ struct LibraryNoteDocumentView: View {
     @StateObject private var editorSession = NativeRichTextEditorSession()
     @State private var editorSessionID = UUID()
     @State private var tablePresentationRevision: UInt64 = 0
+    @State private var documentMaximumWidth: CGFloat = 860
     @State private var baseline: LibraryRecordDraft
     @State private var fields: Fields
     @State private var savedFields: Fields
@@ -101,9 +102,21 @@ struct LibraryNoteDocumentView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: documentMaximumWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
             .disabled(isBusy)
+        }
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    let size = geometry.size
+                    guard size.width >= 960, size.width > size.height else { return 860 }
+                    // Match the measured wide-layout content ratio, then add the horizontal document padding.
+                    return size.width * (1944.0 / 2360.0) + 40
+                } action: { width in
+                    documentMaximumWidth = width
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(Color.white.ignoresSafeArea())
         .toolbarBackground(Color.white, for: .navigationBar)
