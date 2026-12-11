@@ -139,7 +139,9 @@ struct LibraryNoteDocumentView: View {
                     Menu {
                         Button("编辑笔记", systemImage: "pencil", action: beginEditing)
                             .accessibilityIdentifier("library-note-document-edit")
-                        Button("删除笔记", role: .destructive) { confirmsDelete = true }
+                        Button(role: .destructive) { confirmsDelete = true } label: {
+                            Label("删除笔记", systemImage: "trash")
+                        }
                     } label: {
                         Label("笔记选项", systemImage: "ellipsis")
                             .labelStyle(.iconOnly)
