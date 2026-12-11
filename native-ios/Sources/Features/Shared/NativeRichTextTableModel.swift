@@ -75,6 +75,8 @@ struct RichTextWrongQuestionLink: Equatable, Identifiable {
 }
 
 struct RichTextWrongQuestionInsertion {
+    private static let titleCharacterLimit = 18
+
     struct Span {
         let link: RichTextWrongQuestionLink
         let range: NSRange
@@ -95,8 +97,10 @@ struct RichTextWrongQuestionInsertion {
         var spans: [Span] = []
         for (index, link) in links.enumerated() {
             if index > 0 { text += "\n" }
-            spans.append(Span(link: link, range: NSRange(location: text.utf16.count, length: link.title.utf16.count)))
-            text += link.title
+            let prefix = link.title.prefix(Self.titleCharacterLimit)
+            let label = prefix.endIndex == link.title.endIndex ? link.title : String(prefix) + "…"
+            spans.append(Span(link: link, range: NSRange(location: text.utf16.count, length: label.utf16.count)))
+            text += label
         }
         caret = offset + text.utf16.count
         if offset < source.length, source.character(at: offset) != 10 { text += "\n" }

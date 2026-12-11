@@ -14,6 +14,7 @@ enum NativeRichTextNoteBehavior {
         verifyTableWidthFavorsBodyText()
         try verifyManualTableWidthsSurviveStructuralEdits()
         verifyLinkPasteInput()
+        verifyWrongQuestionLinkLabels()
         try verifyFlowchartRoundTrip()
         verifyDefaultAndExplicitParagraphSpacing()
         verifyParagraphIndentRoundTripMetadata()
@@ -76,6 +77,31 @@ enum NativeRichTextNoteBehavior {
         precondition(NativeRichTextLinkInput.url("javascript:alert(1)") == nil)
         precondition(NativeRichTextLinkInput.url("  https://example.com/?q=4%2F5 \n")?.host == "example.com")
         precondition(NativeRichTextLinkInput.url(first)?.scheme == "kaogong-review")
+    }
+
+    private static func verifyWrongQuestionLinkLabels() {
+        let prefix = String(repeating: "甲", count: 17) + "👩‍💻"
+        let long = RichTextWrongQuestionLink(id: "error-long", title: prefix + "余下题干")
+        let exact = RichTextWrongQuestionLink(id: "error-exact", title: prefix)
+        let short = RichTextWrongQuestionLink(id: "error-short", title: "查看错题")
+        let labels = [prefix + "…", prefix, short.title]
+        let links = [long, exact, short]
+        let offset = "已有🙂".utf16.count
+        let insertion = RichTextWrongQuestionInsertion(links: links, source: "已有🙂后文", offset: offset)!
+        precondition(insertion.text == "\n" + labels.joined(separator: "\n") + "\n")
+        precondition(insertion.spans.map { (insertion.text as NSString).substring(with: $0.range) } == labels)
+        precondition(insertion.spans.map { $0.link.id } == links.map(\.id))
+
+        var table = RichTextTable(cells: [["已有🙂后文"]])
+        let cell = RichTextTable.Cell(row: 0, column: 0)
+        let caret = table.insertWrongQuestionLinks(links, at: cell, offset: offset)
+        let contents = table.contents(at: cell)!
+        precondition(contents.text == "已有🙂" + insertion.text + "后文")
+        precondition(caret == offset + insertion.text.utf16.count - 1)
+        precondition(contents.links.map(\.recordID) == links.map(\.id))
+        precondition(contents.links.map {
+            (contents.text as NSString).substring(with: NSRange(location: $0.location, length: $0.length))
+        } == labels)
     }
 
     private static func verifyWholeCellTransferAndDirectionalInsertion() throws {
