@@ -976,10 +976,12 @@ struct NativeRichTextEditor: View {
     }
 
     private var keyboardToolbar: some View {
-        VStack(spacing: 0) {
+        RichTextFloatingToolbar {
             HStack(spacing: 2) {
-                toolbarStrip
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .horizontal) {
+                    toolbarStrip.fixedSize(horizontal: true, vertical: false)
+                    ScrollView(.horizontal, showsIndicators: false) { toolbarStrip }
+                }
                 toolbarDivider
                 toolbarButton("keyboard.chevron.compact.down", label: "收起键盘") {
                     UIApplication.shared.sendAction(
@@ -990,43 +992,30 @@ struct NativeRichTextEditor: View {
                     )
                 }
             }
-            .padding(.horizontal, 6)
-            .frame(height: 44)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .background(Color.white.opacity(0.58), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.6))
-            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 3)
-        .padding(.bottom, 7)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .background(Color.clear)
         .disabled(activeEditorSession.isInputLocked || activeEditorSession.isMediaOperationInProgress)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("笔记格式栏")
     }
 
-    @ViewBuilder private var toolbarStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                formatButton(.bold, "bold", active: selectionState.isBold)
-                formatButton(.underline, "underline", active: selectionState.isUnderlined)
-                if mode == .full {
-                    colorMenu
-                    formatButton(.numbers, "list.number", active: selectionState.isNumbered, label: "有序列表")
-                    formatButton(.bullets, "list.bullet", active: selectionState.isBulleted, label: "无序列表")
-                    formatButton(.quote, "text.quote", active: selectionState.isQuoted, label: "引用")
-                    formatButton(.border, "rectangle", active: selectionState.isBordered, label: noteFormatting ? "标注" : "边框")
-                    formatButton(.indent, "increase.indent")
-                    formatButton(.outdent, "decrease.indent")
-                }
-                formatButton(.undo, "arrow.uturn.backward", disabled: !selectionState.canUndo)
-                formatButton(.redo, "arrow.uturn.forward", disabled: !selectionState.canRedo)
-                if mode == .full {
-                    paragraphMenu
-                    insertMenu
-                }
+    private var toolbarStrip: some View {
+        HStack(spacing: 2) {
+            formatButton(.bold, "bold", active: selectionState.isBold)
+            formatButton(.underline, "underline", active: selectionState.isUnderlined)
+            if mode == .full {
+                colorMenu
+                formatButton(.numbers, "list.number", active: selectionState.isNumbered, label: "有序列表")
+                formatButton(.bullets, "list.bullet", active: selectionState.isBulleted, label: "无序列表")
+                formatButton(.quote, "text.quote", active: selectionState.isQuoted, label: "引用")
+                formatButton(.border, "rectangle", active: selectionState.isBordered, label: noteFormatting ? "标注" : "边框")
+                formatButton(.indent, "increase.indent")
+                formatButton(.outdent, "decrease.indent")
+            }
+            formatButton(.undo, "arrow.uturn.backward", disabled: !selectionState.canUndo)
+            formatButton(.redo, "arrow.uturn.forward", disabled: !selectionState.canRedo)
+            if mode == .full {
+                paragraphMenu
+                insertMenu
             }
         }
     }
@@ -1371,6 +1360,25 @@ struct NativeRichTextEditor: View {
             .frame(width: 36, height: 34)
             .background(active ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
+    }
+}
+
+@MainActor
+private struct RichTextFloatingToolbar<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .padding(.horizontal, 6)
+            .frame(height: 44)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(Color.white.opacity(0.58), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+            .padding(.horizontal, 14)
+            .padding(.top, 3)
+            .padding(.bottom, 7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 }
 
@@ -2588,6 +2596,136 @@ private enum RichTextCellFormat: CaseIterable, Equatable {
 }
 
 @MainActor
+private struct RichTextInlineToolbar: View {
+    let table: RichTextTable
+    let cell: RichTextTable.Cell
+    let displayedColumnWidth: CGFloat
+    let onStructure: (RichTextTable.StructureAction) -> Void
+    let onWidth: (RichTextTableColumnWidthAction) -> Void
+    let onCellAction: (RichTextCellAction) -> Void
+    let onFormat: (RichTextCellFormat) -> Void
+    let onLink: (() -> Void)?
+    let onMove: (Int) -> Void
+    let onFinish: () -> Void
+
+    private var operationsTitle: String { table.isFlowchart ? "流程图操作" : "表格操作" }
+    private var finishTitle: String { table.isFlowchart ? "完成步骤输入" : "完成单元格" }
+
+    var body: some View {
+        RichTextFloatingToolbar {
+            ViewThatFits(in: .horizontal) {
+                tools(compact: false).fixedSize(horizontal: true, vertical: false)
+                tools(compact: true).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal, showsIndicators: false) { tools(compact: true) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(table.isFlowchart ? "流程图工具栏" : "单元格工具栏")
+    }
+
+    private func tools(compact: Bool) -> some View {
+        HStack(spacing: 2) {
+            Menu {
+                structureMenu
+            } label: {
+                controlLabel(operationsTitle, image: table.isFlowchart ? "point.3.connected.trianglepath.dotted" : "tablecells",
+                             showsTitle: !compact)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(operationsTitle)
+
+            if !table.isFlowchart {
+                if compact {
+                    Menu {
+                        ForEach(RichTextCellFormat.allCases, id: \.title) { format in
+                            Button(format.title, systemImage: format.symbol) { onFormat(format) }
+                        }
+                    } label: {
+                        controlLabel("单元格格式", image: "textformat")
+                    }
+                    .accessibilityLabel("单元格格式")
+                } else {
+                    ForEach(RichTextCellFormat.allCases, id: \.title) { format in
+                        Button { onFormat(format) } label: { controlLabel(format.title, image: format.symbol) }
+                            .accessibilityLabel(format.title)
+                    }
+                }
+                if let onLink {
+                    Button(action: onLink) { controlLabel("错题链接", image: "link") }
+                        .accessibilityLabel("错题链接")
+                        .accessibilityIdentifier("native-wrong-question-links-cell")
+                }
+                rowButton("上一行单元格", image: "chevron.up", offset: -1)
+                rowButton("下一行单元格", image: "chevron.down", offset: 1)
+            }
+
+            Button(action: onFinish) { controlLabel(finishTitle, image: "checkmark", showsTitle: !compact) }
+                .accessibilityLabel(finishTitle)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var structureMenu: some View {
+        if table.isFlowchart {
+            structure(.addRow, "增加步骤", "plus")
+            structure(.removeRow, "删除步骤", "minus")
+            structure(.moveUp, "上移步骤", "arrow.up")
+            structure(.moveDown, "下移步骤", "arrow.down")
+        } else {
+            Menu("新增行", systemImage: "plus.rectangle.on.rectangle") {
+                structure(.addRowAbove, "在上方插入", "arrow.up")
+                structure(.addRow, "在下方插入", "arrow.down")
+            }
+            structure(.removeRow, "删除行", "minus.rectangle")
+            Menu("新增列", systemImage: "rectangle.split.3x1") {
+                structure(.addColumnLeft, "在左侧插入", "arrow.left")
+                structure(.addColumn, "在右侧插入", "arrow.right")
+            }
+            structure(.removeColumn, "删除列", "rectangle.split.2x1")
+            Menu("列宽", systemImage: "arrow.left.and.right") {
+                ForEach(RichTextTableColumnWidthAction.allCases, id: \.title) { action in
+                    Button(action.title, systemImage: action.symbol) { onWidth(action) }
+                        .disabled(!action.canApply(displayedWidth: displayedColumnWidth, manualWidth: table.manualWidth(for: cell.column)))
+                }
+            }
+            Menu("单元格", systemImage: "rectangle") {
+                ForEach(RichTextCellAction.allCases, id: \.title) { action in
+                    Button(action.title, systemImage: action.symbol) { onCellAction(action) }
+                }
+            }
+        }
+    }
+
+    private func structure(_ action: RichTextTable.StructureAction, _ title: String, _ image: String) -> some View {
+        Button(title, systemImage: image) { onStructure(action) }
+            .disabled(!table.canApply(action, at: cell))
+    }
+
+    private func rowButton(_ title: String, image: String, offset: Int) -> some View {
+        let enabled = table.contains(.init(row: cell.row + offset, column: cell.column))
+        return Button { onMove(offset) } label: { controlLabel(title, image: image) }
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.3)
+            .accessibilityLabel(title)
+    }
+
+    @ViewBuilder private func controlLabel(_ title: String, image: String, showsTitle: Bool = false) -> some View {
+        Group {
+            if showsTitle {
+                Text(title).lineLimit(1)
+                    .padding(.horizontal, 6)
+            } else {
+                Image(systemName: image).frame(width: 36)
+            }
+        }
+        .font(.system(size: 15, weight: .medium))
+        .foregroundStyle(Color.primary.opacity(0.78))
+        .frame(height: 34)
+        .contentShape(Rectangle())
+    }
+}
+
+@MainActor
 private enum RichTextCellClipboard {
     private static let cellType = "com.kaogong.rich-text-table-cell"
 
@@ -2619,6 +2757,14 @@ private final class RichTextInlineBlockField: UITextView {
     var hasCellSelection: (() -> Bool)?
     var enterTextEditing: (() -> Void)?
     var reportedError: String?
+    private var cellToolbarController: UIHostingController<AnyView>?
+
+    func installCellToolbar(_ toolbar: some View, height: CGFloat) {
+        let controller = UIHostingController(rootView: AnyView(toolbar))
+        controller.view.backgroundColor = .clear
+        cellToolbarController = controller
+        inputAccessoryView = RichTextKeyboardAccessoryView(contentView: controller.view, height: height)
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if event?.modifierFlags.contains(.shift) != true { enterTextEditing?() }
@@ -4902,7 +5048,10 @@ private struct RichTextTextView: UIViewRepresentable {
             field.accessibilityLabel = isFlowchart
                 ? "第 \(cell.row + 1) 步\(cell.column == 0 ? "标题" : "说明")"
                 : "第 \(cell.row + 1) 行第 \(cell.column + 1) 列"
-            field.inputAccessoryView = inlineBlockToolbar(for: attachment, cell: cell, body: body)
+            field.installCellToolbar(
+                inlineBlockToolbar(for: attachment, cell: cell, body: body),
+                height: parent.keyboardAccessoryHeight
+            )
             field.switchField = { [weak self, weak body] direction in
                 guard let self, let body else { return }
                 self.switchInlineBlockField(direction: direction, in: body)
@@ -4965,130 +5114,48 @@ private struct RichTextTextView: UIViewRepresentable {
 
         private func inlineBlockToolbar(
             for attachment: NativeTableAttachment, cell: RichTextTable.Cell, body: UITextView
-        ) -> UIToolbar {
-            let table = attachment.table
-            func structure(_ action: RichTextTable.StructureAction, _ title: String, _ symbol: String) -> UIAction {
-                UIAction(
-                    title: title, image: UIImage(systemName: symbol), attributes: table.canApply(action, at: cell) ? [] : .disabled
-                ) { [weak self, weak body] _ in
+        ) -> RichTextInlineToolbar {
+            let link: (() -> Void)?
+            if parent.onRequestWrongQuestionLinks != nil, !attachment.table.isFlowchart {
+                link = { [weak self, weak body] in
+                    guard let self, let body, let edit = self.inlineBlockEdit, edit.cell == cell,
+                          self.commitInlineBlockField(in: body),
+                          let current = self.inlineAttachment(at: edit.target, in: body),
+                          self.validSelection(edit.field.selectedRange, in: edit.field) else { return }
+                    let target = self.makeTableEditTarget(for: current, range: edit.target.range)
+                    self.parent.onRequestWrongQuestionLinks?(.cell(target, cell, NSMaxRange(edit.field.selectedRange)))
+                }
+            } else {
+                link = nil
+            }
+            return RichTextInlineToolbar(
+                table: attachment.table, cell: cell, displayedColumnWidth: attachment.frame(for: cell)?.width ?? 0,
+                onStructure: { [weak self, weak body] action in
                     guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
                     self.applyInlineStructureAction(action, in: body)
+                },
+                onWidth: { [weak self, weak body] action in
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                    self.changeInlineColumnWidth(action, in: body)
+                },
+                onCellAction: { [weak self, weak body] action in
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                    self.applyInlineCellAction(action, in: body)
+                },
+                onFormat: { [weak self, weak body] format in
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                    self.formatInlineCell(format, in: body)
+                },
+                onLink: link,
+                onMove: { [weak self, weak body] offset in
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                    self.moveInlineBlockRow(by: offset, in: body)
+                },
+                onFinish: { [weak self, weak body] in
+                    guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
+                    self.returnToBody(in: body)
                 }
-            }
-            let actions: [UIMenuElement]
-            if table.isFlowchart {
-                actions = [
-                    structure(.addRow, "增加步骤", "plus"), structure(.removeRow, "删除步骤", "minus"),
-                    structure(.moveUp, "上移步骤", "arrow.up"), structure(.moveDown, "下移步骤", "arrow.down")
-                ]
-            } else {
-                let cellActions = RichTextCellAction.allCases.map { action in
-                    UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self, weak body] _ in
-                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
-                        self.applyInlineCellAction(action, in: body)
-                    }
-                }
-                let width = attachment.frame(for: cell)?.width ?? 0
-                let columnWidthActions = RichTextTableColumnWidthAction.allCases.map { action in
-                    let enabled = action.canApply(displayedWidth: width, manualWidth: table.manualWidth(for: cell.column))
-                    return UIAction(
-                        title: action.title, image: UIImage(systemName: action.symbol), attributes: enabled ? [] : .disabled
-                    ) { [weak self, weak body] _ in
-                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
-                        self.changeInlineColumnWidth(action, in: body)
-                    }
-                }
-                actions = [
-                    UIMenu(title: "新增行", image: UIImage(systemName: "plus.rectangle.on.rectangle"), children: [
-                        structure(.addRowAbove, "在上方插入", "arrow.up"),
-                        structure(.addRow, "在下方插入", "arrow.down")
-                    ]),
-                    structure(.removeRow, "删除行", "minus.rectangle"),
-                    UIMenu(title: "新增列", image: UIImage(systemName: "rectangle.split.3x1"), children: [
-                        structure(.addColumnLeft, "在左侧插入", "arrow.left"),
-                        structure(.addColumn, "在右侧插入", "arrow.right")
-                    ]),
-                    structure(.removeColumn, "删除列", "rectangle.split.2x1"),
-                    UIMenu(title: "列宽", image: UIImage(systemName: "arrow.left.and.right"), children: columnWidthActions),
-                    UIMenu(title: "单元格", image: UIImage(systemName: "rectangle"), children: cellActions)
-                ]
-            }
-            let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: body.bounds.width, height: 44))
-            bar.autoresizingMask = [.flexibleWidth]
-            let menu = UIBarButtonItem(
-                title: table.isFlowchart ? "流程图操作" : "表格操作",
-                image: nil, primaryAction: nil, menu: UIMenu(children: actions)
             )
-            if !table.isFlowchart {
-                menu.preferredMenuElementOrder = .fixed
-            }
-            let done = UIAction(title: table.isFlowchart ? "完成步骤输入" : "完成单元格") { [weak self, weak body] _ in
-                guard let self, let body else { return }
-                self.returnToBody(in: body)
-            }
-            let spacing = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            var items = [menu]
-            if !table.isFlowchart {
-                let formats = RichTextCellFormat.allCases.map { format in
-                    UIAction(title: format.title, image: UIImage(systemName: format.symbol)) { [weak self, weak body] _ in
-                        guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
-                        self.formatInlineCell(format, in: body)
-                    }
-                }
-                if body.bounds.width >= 400 {
-                    items += formats.map { action in
-                        let button = UIBarButtonItem(title: nil, image: action.image, primaryAction: action, menu: nil)
-                        button.accessibilityLabel = action.title
-                        return button
-                    }
-                } else {
-                    let button = UIBarButtonItem(title: nil, image: UIImage(systemName: "textformat"), primaryAction: nil,
-                                                 menu: UIMenu(children: formats))
-                    button.accessibilityLabel = "单元格格式"
-                    items.append(button)
-                }
-            }
-            items.append(spacing)
-            if !table.isFlowchart {
-                if parent.onRequestWrongQuestionLinks != nil {
-                    let link = UIAction(title: "错题链接", image: UIImage(systemName: "link")) { [weak self, weak body] _ in
-                        guard let self, let body, let edit = self.inlineBlockEdit,
-                              edit.cell == cell, self.commitInlineBlockField(in: body),
-                              let attachment = self.inlineAttachment(at: edit.target, in: body),
-                              self.validSelection(edit.field.selectedRange, in: edit.field) else { return }
-                        let target = self.makeTableEditTarget(for: attachment, range: edit.target.range)
-                        self.parent.onRequestWrongQuestionLinks?(.cell(target, cell, NSMaxRange(edit.field.selectedRange)))
-                    }
-                    let item = UIBarButtonItem(title: nil, image: link.image, primaryAction: link, menu: nil)
-                    item.accessibilityLabel = "错题链接"
-                    item.accessibilityIdentifier = "native-wrong-question-links-cell"
-                    items.append(item)
-                }
-                items += [
-                    inlineVerticalNavigationButton(table: table, cell: cell, offset: -1, body: body),
-                    inlineVerticalNavigationButton(table: table, cell: cell, offset: 1, body: body),
-                    UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-                ]
-            }
-            items.append(UIBarButtonItem(title: done.title, image: nil, primaryAction: done, menu: nil))
-            bar.items = items
-            return bar
-        }
-
-        private func inlineVerticalNavigationButton(
-            table: RichTextTable, cell: RichTextTable.Cell, offset: Int, body: UITextView
-        ) -> UIBarButtonItem {
-            let caption = offset < 0 ? "上一行单元格" : "下一行单元格"
-            let symbol = offset < 0 ? "chevron.up" : "chevron.down"
-            let destination = RichTextTable.Cell(row: cell.row + offset, column: cell.column)
-            let action = UIAction(title: caption, image: UIImage(systemName: symbol)) { [weak self, weak body] _ in
-                guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
-                self.moveInlineBlockRow(by: offset, in: body)
-            }
-            let button = UIBarButtonItem(title: nil, image: action.image, primaryAction: action, menu: nil)
-            button.accessibilityLabel = caption
-            button.isEnabled = table.contains(destination)
-            return button
         }
 
         private func moveInlineBlockRow(by offset: Int, in body: UITextView) {
