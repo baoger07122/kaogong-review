@@ -35,6 +35,47 @@ struct WordComparisonTermDraft: Identifiable, Codable, Equatable, Sendable {
     var legacyID: String?
 }
 
+struct LibraryNotePages: Equatable, Sendable {
+    struct Page: Identifiable, Equatable, Sendable {
+        let id: UUID
+        var title: String
+        var content: String
+    }
+
+    static let defaultFirstTitle = "页面 1"
+    var firstTitle: String
+    var additional: [Page]
+
+    init(payload: [String: Any] = [:]) {
+        firstTitle = (payload["noteFirstPageTitle"] as? String) ?? Self.defaultFirstTitle
+        var seen: Set<UUID> = []
+        additional = (payload["notePages"] as? [[String: String]] ?? []).compactMap { item in
+            guard let rawID = item["id"], let id = UUID(uuidString: rawID),
+                  let title = item["title"], let content = item["content"], seen.insert(id).inserted else { return nil }
+            return Page(id: id, title: title, content: content)
+        }
+    }
+
+    mutating func appendBlank() -> UUID {
+        let id = UUID()
+        additional.append(Page(id: id, title: "页面 \(additional.count + 2)", content: ""))
+        return id
+    }
+
+    func apply(to payload: inout [String: Any]) {
+        if firstTitle == Self.defaultFirstTitle {
+            payload.removeValue(forKey: "noteFirstPageTitle")
+        } else {
+            payload["noteFirstPageTitle"] = firstTitle
+        }
+        if additional.isEmpty {
+            payload.removeValue(forKey: "notePages")
+        } else {
+            payload["notePages"] = additional.map { ["id": $0.id.uuidString, "title": $0.title, "content": $0.content] }
+        }
+    }
+}
+
 struct LibraryRecordDraft {
     var original: [String: Any] = [:]
     var originalPayload: Data?
@@ -45,6 +86,7 @@ struct LibraryRecordDraft {
     var reviewSource: LibraryReviewSource = .real
     var title = ""
     var content = ""
+    var notePages = LibraryNotePages()
     var type = ""
     var knowledgePoint = ""
     var knowledgePointRefs: [LibraryKnowledgePointReference] = []
@@ -156,6 +198,7 @@ struct LibraryRecordDraft {
         title = LibraryRecordDraft.text(original, keys: ["title", "question", "name", "words", "text"])
         if kind == .notes {
             content = Self.noteContent(from: original)
+            notePages = LibraryNotePages(payload: original)
         } else {
             content = LibraryRecordDraft.text(original, keys: ["judgmentHint", "content", "note", "meaning", "myUnderstanding"])
             if kind == .errors, let note = original["note"] as? String { content = note }
@@ -317,6 +360,7 @@ struct LibraryRecordDraft {
             && reviewSource == other.reviewSource
             && title == other.title
             && content == other.content
+            && notePages == other.notePages
             && type == other.type
             && knowledgePoint == other.knowledgePoint
             && knowledgePointRefs == other.knowledgePointRefs
@@ -788,6 +832,9 @@ enum LibraryRecordRepository {
             object["title"] = draft.title
             if draft.originalPayload == nil || draft.content != LibraryRecordDraft.noteContent(from: draft.original) {
                 object["content"] = draft.content
+            }
+            if draft.notePages != LibraryNotePages(payload: draft.original) {
+                draft.notePages.apply(to: &object)
             }
             if draft.originalPayload == nil || draft.type != NoteTypeRepository.name(in: draft.original) {
                 NoteTypeRepository.setName(draft.type, in: &object)

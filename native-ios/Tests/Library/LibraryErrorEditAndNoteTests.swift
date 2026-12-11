@@ -99,6 +99,39 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertEqual(notes.first?.jsonObject?["custom"] as? String, "keep")
     }
 
+    func testNotePagesSaveWithinOneRecordAndKeepTheirIDsAndHTML() async throws {
+        let container = try ModelContainer(for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let payload = Data(#"{"title":"旧笔记","content":"<p>首页</p>","subject":"资料分析","linkedErrors":["question"]}"#.utf8)
+        let record = StoredRecord(collection: "notes", recordID: "paginated", payload: payload)
+        context.insert(record)
+        try context.save()
+
+        var draft = LibraryRecordDraft(kind: .notes, scope: LibraryScope(), record: record)
+        XCTAssertEqual(draft.notePages, LibraryNotePages())
+        let page2 = draft.notePages.appendBlank()
+        let page3 = draft.notePages.appendBlank()
+        XCTAssertEqual(draft.notePages.additional.map(\.title), ["页面 2", "页面 3"])
+        draft.notePages.firstTitle = "常规问题"
+        draft.notePages.additional[0].title = "表格阅读"
+        draft.notePages.additional[0].content = "<p><b>第二页</b></p><table><tr><td>原位表格</td></tr></table>"
+        XCTAssertEqual(record.payload, payload)
+
+        try await LibraryRecordRepository.save(kind: .notes, draft: draft, records: [record], context: context)
+        var reopened = LibraryRecordDraft(kind: .notes, scope: LibraryScope(), record: record)
+        XCTAssertEqual(reopened.content, "<p>首页</p>")
+        XCTAssertEqual(reopened.notePages, draft.notePages)
+        XCTAssertEqual(reopened.notePages.additional.map(\.id), [page2, page3])
+        XCTAssertEqual(reopened.notePages.additional.last?.content, "")
+        XCTAssertEqual(record.jsonObject?["linkedErrors"] as? [String], ["question"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<StoredRecord>()).map(\.recordID), ["paginated"])
+
+        reopened.title = "新标题"
+        try await LibraryRecordRepository.save(kind: .notes, draft: reopened, records: [record], context: context)
+        let renamed = LibraryRecordDraft(kind: .notes, scope: LibraryScope(), record: record)
+        XCTAssertEqual(renamed.notePages, draft.notePages)
+    }
+
     func testNoteTypeEditsApplyOnlyToNotesInTheManagedModule() async throws {
         let container = try ModelContainer(for: StoredRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext

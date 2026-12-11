@@ -3,9 +3,15 @@ import SwiftUI
 
 @MainActor
 struct LibraryNoteDocumentView: View {
+    private struct BodyRequest: Equatable {
+        let pageID: UUID?
+        let isEditing: Bool
+    }
+
     private struct Fields: Equatable {
         var title: String
         var content: String
+        var pages: LibraryNotePages
         var subject: String
         var module: String
         var type: String
@@ -13,13 +19,28 @@ struct LibraryNoteDocumentView: View {
         init(_ draft: LibraryRecordDraft) {
             title = draft.title
             content = draft.content
+            pages = draft.notePages
             subject = draft.subject
             module = draft.module
             type = draft.type
         }
 
+        func content(for pageID: UUID?) -> String {
+            guard let pageID else { return content }
+            return pages.additional.first { $0.id == pageID }?.content ?? ""
+        }
+
+        mutating func setContent(_ html: String, for pageID: UUID?) {
+            if let pageID {
+                guard let index = pages.additional.firstIndex(where: { $0.id == pageID }) else { return }
+                pages.additional[index].content = html
+            } else {
+                content = html
+            }
+        }
+
         var hasContent: Bool {
-            if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+            if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pages != LibraryNotePages() { return true }
             if content.contains("[[NATIVE_")
                 || content.range(of: #"(?i)<(?:img|table|hr)\b"#, options: .regularExpression) != nil { return true }
             return !content
@@ -36,6 +57,7 @@ struct LibraryNoteDocumentView: View {
             let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.title = cleanedTitle.isEmpty ? "未命名笔记" : cleanedTitle
             draft.content = content
+            draft.notePages = pages
             draft.subject = subject
             draft.module = module
             draft.type = type
@@ -59,6 +81,10 @@ struct LibraryNoteDocumentView: View {
     @State private var restoredDraft: Bool
     @State private var preparedBody: (html: String, text: NSAttributedString)?
     @State private var readableBody: NativeRichTextDisplayRenderResult?
+    @State private var activePageID: UUID?
+    @State private var pageToRename: UUID?
+    @State private var pageNameDraft = ""
+    @State private var showsPageRename = false
     @State private var quantityModules: [String] = []
     @State private var isSaving = false
     @State private var saveError: String?
@@ -105,6 +131,12 @@ struct LibraryNoteDocumentView: View {
             .frame(maxWidth: documentMaximumWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
             .disabled(isBusy)
+        }
+        .id(activePageID)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isEditing || !fields.pages.additional.isEmpty {
+                pageBar
+            }
         }
         .background {
             Color.clear
@@ -174,7 +206,13 @@ struct LibraryNoteDocumentView: View {
             Button("放弃未保存的修改并返回", role: .destructive, action: discardAndLeave)
             Button("继续编辑", role: .cancel) {}
         }
-        .task(id: isEditing) { await prepareBody() }
+        .alert("重命名页面", isPresented: $showsPageRename) {
+            TextField("页面名称", text: $pageNameDraft)
+            Button("取消", role: .cancel) {}
+            Button("确定", action: applyPageName)
+                .disabled(pageNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .task(id: BodyRequest(pageID: activePageID, isEditing: isEditing)) { await prepareBody() }
         .onAppear { tablePresentationRevision &+= 1 }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { tablePresentationRevision &+= 1 }
@@ -185,6 +223,108 @@ struct LibraryNoteDocumentView: View {
                 $0.collection == "keyvalue" || ($0.collection == "errors" && $0.subject == "数量关系")
             })
             quantityModules = QuantityQuestionTypeRepository.types(records: (try? modelContext.fetch(descriptor)) ?? [])
+        }
+    }
+
+    private var pageBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        pageTab(fields.pages.firstTitle, pageID: nil)
+                        ForEach(fields.pages.additional) { page in
+                            pageTab(page.title, pageID: page.id)
+                        }
+                        if isEditing {
+                            Button(action: addPage) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(AppTheme.accent)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("新增页面")
+                            .accessibilityIdentifier("library-note-add-page")
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .onChange(of: activePageID) { _, pageID in
+                    scroll.scrollTo(pageID, anchor: .center)
+                }
+            }
+        }
+        .frame(maxWidth: documentMaximumWidth)
+        .frame(maxWidth: .infinity)
+        .background(Color.white)
+        .disabled(isBusy)
+    }
+
+    private func pageTab(_ title: String, pageID: UUID?) -> some View {
+        let selected = pageID == activePageID
+        return Button {
+            selectPage(pageID)
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: 160)
+                .foregroundStyle(selected ? AppTheme.accent : Color.secondary)
+                .padding(.horizontal, 12)
+                .frame(height: 29)
+                .background(selected ? AppTheme.accent.opacity(0.10) : Color.clear, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(pageID)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            if isEditing {
+                Button("重命名", systemImage: "pencil") { renamePage(pageID, title: title) }
+            }
+        }
+    }
+
+    private func selectPage(_ pageID: UUID?) {
+        guard !isBusy, pageID != activePageID else { return }
+        if isEditing { resolveEditorContents { displayPage(pageID) } }
+        else { displayPage(pageID) }
+    }
+
+    private func addPage() {
+        resolveEditorContents {
+            let newID = fields.pages.appendBlank()
+            displayPage(newID)
+        }
+    }
+
+    private func displayPage(_ pageID: UUID?) {
+        saveError = nil
+        preparedBody = nil
+        readableBody = nil
+        editorSessionID = UUID()
+        activePageID = pageID
+    }
+
+    private func renamePage(_ pageID: UUID?, title: String) {
+        resolveEditorContents {
+            pageToRename = pageID
+            pageNameDraft = title
+            showsPageRename = true
+        }
+    }
+
+    private func applyPageName() {
+        let name = pageNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isEditing, !name.isEmpty else { return }
+        if let pageToRename {
+            guard let index = fields.pages.additional.firstIndex(where: { $0.id == pageToRename }) else { return }
+            fields.pages.additional[index].title = name
+        } else {
+            fields.pages.firstTitle = name
         }
     }
 
@@ -343,9 +483,13 @@ struct LibraryNoteDocumentView: View {
     }
 
     @ViewBuilder private var noteBody: some View {
+        let pageID = activePageID
         if isEditing, let preparedBody {
             NativeRichTextEditor(
-                html: $fields.content,
+                html: Binding(
+                    get: { fields.content(for: pageID) },
+                    set: { fields.setContent($0, for: pageID) }
+                ),
                 minHeight: 360,
                 documentStyle: true,
                 noteFormatting: true,
@@ -367,7 +511,7 @@ struct LibraryNoteDocumentView: View {
                     .foregroundStyle(.secondary)
             }
             NativeRichTextDisplay(
-                html: fields.content,
+                html: fields.content(for: pageID),
                 preparedSnapshot: readableBody,
                 renderVersion: baseline.id,
                 tableAppearance: .libraryContent,
@@ -383,7 +527,8 @@ struct LibraryNoteDocumentView: View {
     private func prepareBody() async {
         guard preparedBody == nil, readableBody == nil else { return }
         let preparingEditor = isEditing
-        let html = fields.content
+        let pageID = activePageID
+        let html = fields.content(for: pageID)
         if html.isEmpty {
             let empty = NSAttributedString(string: "")
             if preparingEditor { preparedBody = (html, empty) }
@@ -394,7 +539,8 @@ struct LibraryNoteDocumentView: View {
             if let runs = NativeRichTextFallbackParser.parseForEditing(html) { return (runs, true) }
             return (NativeRichTextFallbackParser.parse(html), false)
         }.value
-        guard !Task.isCancelled, isEditing == preparingEditor, fields.content == html else { return }
+        guard !Task.isCancelled, isEditing == preparingEditor, activePageID == pageID,
+              fields.content(for: pageID) == html else { return }
         if parsed.1, let snapshot = NativeRichTextDisplayRenderer.editableNoteSnapshot(
             from: parsed.0, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
         ) {
@@ -465,15 +611,20 @@ struct LibraryNoteDocumentView: View {
             return
         }
         saveError = nil
-        isResolvingInput = true
         isTitleFocused = false
+        guard preparedBody != nil else {
+            action()
+            return
+        }
+        isResolvingInput = true
+        let pageID = activePageID
         editorSession.endEditing { html in
             isResolvingInput = false
-            guard html != nil || preparedBody == nil else {
+            guard pageID == activePageID, let html else {
                 saveError = "当前正文还未提交，请完成输入后重试。"
                 return
             }
-            if let html { fields.content = html }
+            fields.setContent(html, for: pageID)
             action()
         }
     }
