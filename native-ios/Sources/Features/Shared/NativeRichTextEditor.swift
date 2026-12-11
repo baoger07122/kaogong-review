@@ -2583,6 +2583,15 @@ private enum RichTextCellAction: CaseIterable, Equatable {
         }
     }
 
+    var selectionTitle: String {
+        switch self {
+        case .select: title
+        case .copy: "复制所选"
+        case .cut: "剪切所选"
+        case .paste: "粘贴"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .select: "selection.pin.in.out"
@@ -2608,6 +2617,7 @@ private struct RichTextInlineToolbar: View {
     let onStructure: (RichTextTable.StructureAction) -> Void
     let onWidth: (RichTextTableColumnWidthAction) -> Void
     let onCellAction: (RichTextCellAction) -> Void
+    let onSelectTable: () -> Void
     let onFormat: (RichTextCellFormat) -> Void
     let onLink: (() -> Void)?
     let onMove: (Int) -> Void
@@ -2694,8 +2704,10 @@ private struct RichTextInlineToolbar: View {
                 }
             }
             Menu("单元格", systemImage: "rectangle") {
-                ForEach(RichTextCellAction.allCases, id: \.title) { action in
-                    Button(action.title, systemImage: action.symbol) { onCellAction(action) }
+                Button(RichTextCellAction.select.title, systemImage: RichTextCellAction.select.symbol) { onCellAction(.select) }
+                Button("选中整表", systemImage: "tablecells", action: onSelectTable)
+                ForEach([RichTextCellAction.copy, .cut, .paste], id: \.title) { action in
+                    Button(action.selectionTitle, systemImage: action.symbol) { onCellAction(action) }
                 }
             }
         }
@@ -2733,6 +2745,30 @@ private struct RichTextInlineToolbar: View {
 @MainActor
 private enum RichTextCellClipboard {
     private static let cellType = "com.kaogong.rich-text-table-cell"
+    private static let blockType = "com.kaogong.rich-text-table-cell-block"
+    private static let maximumBlockBytes = 256 * 1024
+
+    static func item(for block: RichTextTable.CellBlock) -> [String: Any]? {
+        let type: String
+        let data: Data?
+        if block.rows.count == 1, let row = block.rows.first, row.count == 1 {
+            type = cellType
+            data = try? JSONEncoder().encode(row[0])
+        } else {
+            type = blockType
+            data = try? JSONEncoder().encode(block)
+        }
+        guard let data, data.count <= maximumBlockBytes else { return nil }
+        return [UTType.utf8PlainText.identifier: block.plainText, type: data]
+    }
+
+    static func readBlock() -> RichTextTable.CellBlock? {
+        if let data = UIPasteboard.general.data(forPasteboardType: blockType) {
+            guard data.count <= maximumBlockBytes else { return nil }
+            return try? JSONDecoder().decode(RichTextTable.CellBlock.self, from: data)
+        }
+        return read().map { RichTextTable.CellBlock(rows: [[$0]]) }
+    }
 
     static func write(_ contents: RichTextTable.CellContents) {
         guard !contents.text.isEmpty else { return }
@@ -2791,24 +2827,25 @@ private final class RichTextInlineBlockField: UITextView {
         super.pressesBegan(presses, with: event)
     }
 
-    private var selectsWholeCell: Bool {
-        markedTextRange == nil && selectedRange.location == 0 && selectedRange.length == textStorage.length
+    private var handlesCellClipboard: Bool {
+        markedTextRange == nil && (hasCellSelection?() == true
+            || (selectedRange.location == 0 && selectedRange.length == textStorage.length))
     }
 
     override func copy(_ sender: Any?) {
-        if selectsWholeCell, let performCellAction {
+        if handlesCellClipboard, let performCellAction {
             performCellAction(.copy)
         } else { super.copy(sender) }
     }
 
     override func cut(_ sender: Any?) {
-        if selectsWholeCell, let performCellAction {
+        if handlesCellClipboard, let performCellAction {
             performCellAction(.cut)
         } else { super.cut(sender) }
     }
 
     override func paste(_ sender: Any?) {
-        if selectsWholeCell, let performCellAction {
+        if handlesCellClipboard, let performCellAction {
             performCellAction(.paste)
         } else { super.paste(sender) }
     }
@@ -2834,6 +2871,10 @@ private final class RichTextInlineBlockField: UITextView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(extendSelection(_:)) {
             return markedTextRange == nil && hasCellSelection?() == true
+        }
+        if (action == #selector(copy(_:)) || action == #selector(cut(_:))),
+           markedTextRange == nil, hasCellSelection?() == true {
+            return true
         }
         if action == #selector(changeRow(_:)) || action == #selector(changeField(_:)) {
             return markedTextRange == nil
@@ -4997,7 +5038,7 @@ private struct RichTextTextView: UIViewRepresentable {
                   connectedSession?.isInputLocked != true,
                   let attachment = inlineAttachment(at: edit.target, in: body),
                   !attachment.table.isFlowchart, attachment.table.contains(cell) else { return }
-            inlineBlockEdit?.selection = .init(anchor: edit.cell, end: cell)
+            inlineBlockEdit?.selection = .init(anchor: edit.selection?.anchor ?? edit.cell, end: cell)
             if reveal { attachment.reveal(cell, in: body, at: edit.target.range) }
             positionInlineBlockField(in: body)
         }
@@ -5147,6 +5188,17 @@ private struct RichTextTextView: UIViewRepresentable {
                     guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
                     self.applyInlineCellAction(action, in: body)
                 },
+                onSelectTable: { [weak self, weak body] in
+                    guard let self, let body, let edit = self.inlineBlockEdit, edit.cell == cell,
+                          edit.field.markedTextRange == nil, self.connectedSession?.isInputLocked != true,
+                          let table = self.inlineAttachment(at: edit.target, in: body)?.table,
+                          table.rowCount > 0, table.columnCount > 0 else { return }
+                    self.inlineBlockEdit?.selection = .init(
+                        anchor: .init(row: 0, column: 0),
+                        end: .init(row: table.rowCount - 1, column: table.columnCount - 1)
+                    )
+                    self.positionInlineBlockField(in: body)
+                },
                 onFormat: { [weak self, weak body] format in
                     guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
                     self.formatInlineCell(format, in: body)
@@ -5282,26 +5334,33 @@ private struct RichTextTextView: UIViewRepresentable {
                 positionInlineBlockField(in: body)
                 return
             }
-            let pasted = action == .paste ? RichTextCellClipboard.read() : nil
+            let pasted = action == .paste ? RichTextCellClipboard.readBlock() : nil
             if action == .paste && pasted == nil { return }
             guard commitInlineBlockField(in: body),
-                  let attachment = inlineAttachment(at: edit.target, in: body),
-                  let contents = attachment.table.contents(at: edit.cell) else { return }
-            if action == .copy {
-                RichTextCellClipboard.write(contents)
-                return
-            }
-            if action == .cut && contents.text.isEmpty { return }
+                  let attachment = inlineAttachment(at: edit.target, in: body) else { return }
+            let selection = edit.selection ?? .init(anchor: edit.cell, end: edit.cell)
             var updated = attachment.table
-            guard updated.replaceContents(at: edit.cell, with: pasted ?? .init(text: "")) else {
-                parent.onInlineBlockError("剪贴板文字过长，无法粘贴到单元格。")
-                return
+            let cutItem: [String: Any]?
+            if let pasted {
+                guard updated.replaceContents(in: selection, with: pasted) else {
+                    parent.onInlineBlockError("无法粘贴。请检查目标范围和单元格文字长度。")
+                    return
+                }
+                cutItem = nil
+            } else {
+                guard let contents = updated.contents(in: selection),
+                      let item = RichTextCellClipboard.item(for: contents) else { return }
+                if action == .copy || !updated.clear(selection) {
+                    UIPasteboard.general.items = [item]
+                    return
+                }
+                cutItem = item
             }
             if case .failure(let error) = upsertTable(updated, view: body, target: edit.target) {
                 parent.onInlineBlockError(error.localizedDescription)
                 return
             }
-            if action == .cut { RichTextCellClipboard.write(contents) }
+            if let cutItem { UIPasteboard.general.items = [cutItem] }
             refreshInlineCell(in: body)
             userEditRevision &+= 1
         }

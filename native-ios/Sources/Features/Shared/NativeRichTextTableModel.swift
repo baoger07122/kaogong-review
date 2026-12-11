@@ -125,10 +125,11 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         var end: Cell
 
         var isMultiple: Bool { anchor != end }
+        var rows: ClosedRange<Int> { min(anchor.row, end.row)...max(anchor.row, end.row) }
+        var columns: ClosedRange<Int> { min(anchor.column, end.column)...max(anchor.column, end.column) }
 
         func contains(_ cell: Cell) -> Bool {
-            (min(anchor.row, end.row)...max(anchor.row, end.row)).contains(cell.row)
-                && (min(anchor.column, end.column)...max(anchor.column, end.column)).contains(cell.column)
+            rows.contains(cell.row) && columns.contains(cell.column)
         }
     }
 
@@ -144,6 +145,23 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         let text: String
         var boldRanges: [NativeRichTextPastedBoldRange] = []
         var links: [CellLink] = []
+    }
+
+    struct CellBlock: Codable, Equatable {
+        let rows: [[CellContents]]
+
+        var plainText: String {
+            if rows.count == 1, let onlyRow = rows.first, onlyRow.count == 1 {
+                return onlyRow[0].text
+            }
+            return rows.map { row in
+                row.map { cell in
+                    let text = cell.text
+                    guard text.contains(where: { $0.isNewline || $0 == "\t" || $0 == "\"" }) else { return text }
+                    return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                }.joined(separator: "\t")
+            }.joined(separator: "\n")
+        }
     }
 
     static let maximumRows = 16
@@ -193,6 +211,13 @@ struct RichTextTable: Codable, Equatable, Identifiable {
 
     @discardableResult
     mutating func replaceContents(at cell: Cell, with contents: CellContents) -> Bool {
+        guard assignContents(at: cell, with: contents) else { return false }
+        normalizeBoldRanges()
+        normalizeCellLinks()
+        return true
+    }
+
+    private mutating func assignContents(at cell: Cell, with contents: CellContents) -> Bool {
         guard contains(cell), contents.text.utf8.count <= Self.maximumCellBytes else { return false }
         cells[cell.row][cell.column] = contents.text
         cellBoldRanges = (cellBoldRanges ?? []).filter { $0.row != cell.row || $0.column != cell.column }
@@ -203,8 +228,42 @@ struct RichTextTable: Codable, Equatable, Identifiable {
             + contents.links.map {
                 CellLink(row: cell.row, column: cell.column, location: $0.location, length: $0.length, recordID: $0.recordID)
             }
-        normalizeBoldRanges()
-        normalizeCellLinks()
+        return true
+    }
+
+    func contents(in selection: CellSelection) -> CellBlock? {
+        guard !isFlowchart, contains(selection.anchor), contains(selection.end) else { return nil }
+        var result: [[CellContents]] = []
+        for row in selection.rows {
+            var fields: [CellContents] = []
+            for column in selection.columns {
+                guard let contents = contents(at: Cell(row: row, column: column)) else { return nil }
+                fields.append(contents)
+            }
+            result.append(fields)
+        }
+        return CellBlock(rows: result)
+    }
+
+    mutating func replaceContents(in selection: CellSelection, with block: CellBlock) -> Bool {
+        let rowCount = block.rows.count
+        guard !isFlowchart, contains(selection.anchor), contains(selection.end),
+              let columnCount = block.rows.first?.count,
+              (1...Self.maximumRows).contains(rowCount), (1...Self.maximumColumns).contains(columnCount),
+              !selection.isMultiple || (rowCount == selection.rows.count && columnCount == selection.columns.count) else {
+            return false
+        }
+        var updated = self
+        for (row, contents) in block.rows.enumerated() {
+            guard contents.count == columnCount else { return false }
+            for (column, value) in contents.enumerated() {
+                let destination = Cell(row: selection.rows.lowerBound + row, column: selection.columns.lowerBound + column)
+                guard updated.assignContents(at: destination, with: value) else { return false }
+            }
+        }
+        updated.normalizeBoldRanges()
+        updated.normalizeCellLinks()
+        self = updated
         return true
     }
 

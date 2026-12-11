@@ -11,6 +11,7 @@ enum NativeRichTextNoteBehavior {
         verifyTableStructureEditsRemapFormatting()
         try verifyWholeCellTransferAndDirectionalInsertion()
         verifyCellSelectionAndFormatting()
+        try verifyCellRangeTransfer()
         verifyTableWidthFavorsBodyText()
         try verifyManualTableWidthsSurviveStructuralEdits()
         verifyLinkPasteInput()
@@ -60,6 +61,44 @@ enum NativeRichTextNoteBehavior {
         precondition(!table.clear(selection))
         precondition(table.clear(.init(anchor: outside, end: outside)))
         precondition(table.contents(at: outside)?.text == "" && table.cellLinks == nil)
+    }
+
+    private static func verifyCellRangeTransfer() throws {
+        let top = RichTextTable.Cell(row: 0, column: 0)
+        let bottom = RichTextTable.Cell(row: 1, column: 1)
+        let reversed = RichTextTable.CellSelection(anchor: bottom, end: top)
+        var source = RichTextTable(cells: [["甲🙂\n\"乙\"", "", "保留"], ["下", "右", "保留"]])
+        source.cellBoldRanges = [.init(row: 0, column: 0, location: 0, length: 3)]
+        source.cellLinks = [.init(row: 0, column: 0, location: 0, length: 3, recordID: "error-range")]
+        let block = source.contents(in: reversed)!
+        precondition(block.rows.map { $0.map(\.text) } == [["甲🙂\n\"乙\"", ""], ["下", "右"]])
+        precondition(block.plainText == "\"甲🙂\n\"\"乙\"\"\"\t\n下\t右")
+        let decoded = try JSONDecoder().decode(RichTextTable.CellBlock.self, from: JSONEncoder().encode(block))
+        precondition(source.clear(reversed))
+        precondition(source.cells == [["", "", "保留"], ["", "", "保留"]])
+        precondition(source.cellBoldRanges?.isEmpty == true && source.cellLinks == nil)
+
+        var destination = RichTextTable(cells: Array(repeating: Array(repeating: "旧", count: 3), count: 3))
+        destination.setManualWidth(160, for: 1)
+        precondition(destination.replaceContents(in: .init(anchor: bottom, end: bottom), with: decoded))
+        precondition(destination.cells == [["旧", "旧", "旧"], ["旧", "甲🙂\n\"乙\"", ""], ["旧", "下", "右"]])
+        let pasted = destination.contents(at: bottom)!
+        precondition(pasted.boldRanges.first?.row == 1 && pasted.boldRanges.first?.column == 1)
+        precondition(pasted.links.first?.row == 1 && pasted.links.first?.column == 1)
+        precondition(pasted.links.first?.recordID == "error-range")
+        precondition(destination.manualWidth(for: 1) == 160)
+
+        let saved = destination
+        let edge = RichTextTable.Cell(row: 2, column: 2)
+        precondition(!destination.replaceContents(in: .init(anchor: edge, end: edge), with: decoded))
+        let mismatched = RichTextTable.CellSelection(anchor: top, end: .init(row: 2, column: 1))
+        precondition(!destination.replaceContents(in: mismatched, with: decoded))
+        let tooLong = RichTextTable.CellContents(text: String(repeating: "甲", count: RichTextTable.maximumCellBytes))
+        let invalid = RichTextTable.CellBlock(rows: [[.init(text: "应保留原值"), tooLong]])
+        precondition(!destination.replaceContents(in: .init(anchor: top, end: top), with: invalid))
+        precondition(destination == saved)
+        precondition(destination.replaceContents(in: reversed, with: decoded))
+        precondition(destination.cells[0][0] == decoded.rows[0][0].text && destination.cells[0][1].isEmpty)
     }
 
     private static func verifyLinkPasteInput() {
