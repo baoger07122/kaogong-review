@@ -31,7 +31,7 @@ struct LibraryDataAnalysisMaterialText: UIViewRepresentable {
 
     private func makeAttributedText() -> NSAttributedString {
         let paragraphs = LibraryDataAnalysisMaterialLayout.paragraphs(from: source)
-        let text = paragraphs.map(\.text).joined(separator: "\n")
+        let text = paragraphs.joined(separator: "\n")
         let font = UIFont.systemFont(ofSize: fontSize)
         let result = NSMutableAttributedString(
             string: text,
@@ -39,10 +39,12 @@ struct LibraryDataAnalysisMaterialText: UIViewRepresentable {
         )
         var location = 0
         for (index, paragraph) in paragraphs.enumerated() {
-            let length = paragraph.text.utf16.count + (index < paragraphs.count - 1 ? 1 : 0)
+            let length = paragraph.utf16.count + (index < paragraphs.count - 1 ? 1 : 0)
             let style = NSMutableParagraphStyle()
             style.headIndent = 0
-            style.firstLineHeadIndent = paragraph.usesDefaultFirstLineIndent ? font.pointSize * 2 : 0
+            if !paragraph.isEmpty {
+                style.firstLineHeadIndent = font.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
+            }
             style.lineSpacing = lineSpacing
             if length > 0 {
                 result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: location, length: length))

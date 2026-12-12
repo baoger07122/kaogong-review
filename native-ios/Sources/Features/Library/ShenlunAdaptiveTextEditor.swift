@@ -7,6 +7,7 @@ struct ShenlunAdaptiveTextEditor: View {
     let growsWithContent: Bool
     let fontSize: CGFloat?
     let accessibilityIdentifier: String?
+    let indentsFirstLine: Bool
     let onFormattedMaterialPaste: ((ShenlunMaterialPasteEdit) -> Void)?
     @State private var measuredHeight: CGFloat
 
@@ -16,6 +17,7 @@ struct ShenlunAdaptiveTextEditor: View {
         growsWithContent: Bool,
         fontSize: CGFloat? = nil,
         accessibilityIdentifier: String? = nil,
+        indentsFirstLine: Bool = false,
         onFormattedMaterialPaste: ((ShenlunMaterialPasteEdit) -> Void)? = nil
     ) {
         _text = text
@@ -23,6 +25,7 @@ struct ShenlunAdaptiveTextEditor: View {
         self.growsWithContent = growsWithContent
         self.fontSize = fontSize
         self.accessibilityIdentifier = accessibilityIdentifier
+        self.indentsFirstLine = indentsFirstLine
         self.onFormattedMaterialPaste = onFormattedMaterialPaste
         _measuredHeight = State(initialValue: minimumHeight)
     }
@@ -38,6 +41,7 @@ struct ShenlunAdaptiveTextEditor: View {
                 fontSize: fontSize,
                 availableWidth: width,
                 accessibilityIdentifier: accessibilityIdentifier,
+                indentsFirstLine: indentsFirstLine,
                 onFormattedMaterialPaste: onFormattedMaterialPaste
             )
             .modifier(NativeDirectionalTextFieldNavigation())
@@ -61,6 +65,7 @@ struct ShenlunTextView: UIViewRepresentable {
     let fontSize: CGFloat?
     let availableWidth: CGFloat
     let accessibilityIdentifier: String?
+    let indentsFirstLine: Bool
     let onFormattedMaterialPaste: ((ShenlunMaterialPasteEdit) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -129,7 +134,7 @@ struct ShenlunTextView: UIViewRepresentable {
     }
 
     private func setText(_ value: String, in view: UITextView) {
-        if onFormattedMaterialPaste != nil {
+        if usesMaterialIndent {
             view.attributedText = NSAttributedString(string: value, attributes: textAttributes)
         } else {
             view.text = value
@@ -141,7 +146,7 @@ struct ShenlunTextView: UIViewRepresentable {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = AppTheme.inputLineSpacing
         paragraph.lineBreakMode = .byCharWrapping
-        if onFormattedMaterialPaste != nil {
+        if usesMaterialIndent {
             paragraph.firstLineHeadIndent = font.pointSize * ShenlunMaterialTextFormatter.firstLineIndentInEm
         }
         return [
@@ -150,6 +155,8 @@ struct ShenlunTextView: UIViewRepresentable {
             .paragraphStyle: paragraph
         ]
     }
+
+    private var usesMaterialIndent: Bool { indentsFirstLine || onFormattedMaterialPaste != nil }
 
     final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
         var parent: ShenlunTextView

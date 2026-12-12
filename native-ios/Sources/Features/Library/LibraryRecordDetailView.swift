@@ -1438,10 +1438,14 @@ struct LibraryRecordDetailView: View {
                 Text("共用材料")
                     .font(AppTheme.sectionTitleFont)
                 if !material.text.isEmpty {
-                    Text(verbatim: material.text)
-                        .font(AppTheme.questionTextFont)
-                        .lineSpacing(AppTheme.questionLineSpacing)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if isDataAnalysis {
+                        LibraryDataAnalysisMaterialText(source: material.text)
+                    } else {
+                        Text(verbatim: material.text)
+                            .font(AppTheme.questionTextFont)
+                            .lineSpacing(AppTheme.questionLineSpacing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if !material.imageAssetID.isEmpty,
                    let asset = context.assetsByID[material.imageAssetID] {

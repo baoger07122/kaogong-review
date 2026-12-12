@@ -256,10 +256,11 @@ struct LibraryDataAnalysisSetEditor: View {
                     .accessibilityIdentifier("library-data-analysis-set-title")
             }
             Section("共用材料") {
-                TextEditor(text: $materialText)
-                    .frame(minHeight: 150)
+                ShenlunAdaptiveTextEditor(
+                    text: $materialText, minimumHeight: 150, growsWithContent: false,
+                    accessibilityIdentifier: "library-data-analysis-set-material", indentsFirstLine: true
+                )
                     .accessibilityLabel("材料正文")
-                    .accessibilityIdentifier("library-data-analysis-set-material")
                 ForEach(Array(materialImages.enumerated()), id: \.element.id) { index, image in
                     HStack(spacing: 12) {
                         LibraryDetailImage(

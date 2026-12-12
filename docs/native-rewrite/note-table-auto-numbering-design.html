@@ -1,0 +1,152 @@
+<div id="note-table-auto-numbering" aria-label="笔记表格自动序号的横屏静态设计稿">
+  <div class="an-navbar">
+    <span class="an-back" aria-label="返回"><i data-lucide="chevron-left" aria-hidden="true"></i></span>
+    <span class="an-subject">资料分析</span>
+    <span class="an-done">完成</span>
+  </div>
+  <div class="an-document">
+    <h2>资料分析｜错误类型 + 优化表格</h2>
+    <h3>知识点错误</h3>
+    <div class="an-workspace">
+      <div class="an-table-viewport">
+        <table aria-label="自动序号示例">
+          <colgroup><col class="an-col-number"><col class="an-col-topic"><col><col></colgroup>
+          <thead><tr><th scope="col">序号</th><th scope="col">知识点</th><th scope="col">简单描述</th><th scope="col">作答提醒</th></tr></thead>
+          <tbody>
+            <tr><td>01</td><td>基期</td><td>增长时误用了加法。</td><td>求基期前先判断增减。</td></tr>
+            <tr><td>02</td><td>增长量</td><td>混淆增长量和减少量的计算方法。</td><td>增长用 n + 1，下降用 n − 1。</td></tr>
+            <tr class="an-selected"><td aria-label="本行已跳过编号"></td><td></td><td><strong>补充</strong>　相同增长率下的增长量。</td><td>基期量 × 间隔增长率。</td></tr>
+            <tr><td>03</td><td>混合增长率</td><td>混淆增长率差值与份数的关系。</td><td>核对差值与份数的对应关系。</td></tr>
+            <tr><td>04</td><td>差值增长率</td><td>已知现期量和增长量，仍逐一反推基期。</td><td>直接计算基期量之差。</td></tr>
+            <tr><td>05</td><td>平均数</td><td>把平均数增长量与增长率混用。</td><td>先看题目问的是量还是率。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <aside class="an-panel" aria-label="表格操作菜单的自动序号设置">
+        <div class="an-panel-header"><span>表格操作</span><i data-lucide="chevron-right" aria-hidden="true"></i><strong>自动序号</strong></div>
+        <div class="an-setting an-column-select">
+          <div><strong>序号列</strong><span>现有列 · 序号 <i data-lucide="chevron-down" aria-hidden="true"></i></span></div>
+          <span class="an-add-column">＋ 新增列</span>
+        </div>
+        <div class="an-format-group">
+          <div class="an-label">编号样式</div>
+          <div class="an-formats" aria-label="四种可选的编号样式">
+            <span>1　2　3</span><span>（1）（2）（3）</span>
+            <span>①　②　③</span><span class="an-active-format">01　02　03<i data-lucide="check" aria-label="已选样式"></i></span>
+          </div>
+        </div>
+        <div class="an-setting">
+          <div><strong>跳过首行</strong><span class="an-help">保留表头，从下一行编号</span></div>
+          <span class="an-switch" aria-label="已开启"></span>
+        </div>
+        <div class="an-setting an-row-setting">
+          <div><strong>跳过本行</strong><span class="an-help">当前选中行留空，下一行接着编号</span></div>
+          <span class="an-switch" aria-label="已开启"></span>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <div class="an-toolbox" aria-label="单元格工具栏">
+    <span class="an-tool-active" aria-label="表格操作已展开"><i data-lucide="table-2" aria-hidden="true"></i></span>
+    <span aria-label="加粗"><b>B</b></span>
+    <span aria-label="编号列表"><i data-lucide="list-ordered" aria-hidden="true"></i></span>
+    <span aria-label="链接"><i data-lucide="link" aria-hidden="true"></i></span>
+    <span aria-label="上一个单元格"><i data-lucide="chevron-up" aria-hidden="true"></i></span>
+    <span aria-label="下一个单元格"><i data-lucide="chevron-down" aria-hidden="true"></i></span>
+  </div>
+  <div class="an-pages" aria-label="笔记页签"><span>错误类型</span><span>优化方向</span><span class="an-page-active">知识点错误</span><span class="an-page-add" aria-label="新增页面">＋</span></div>
+</div>
+<style>
+  #note-table-auto-numbering {
+    color-scheme: light dark;
+    --an-paper: light-dark(#fff, #1c1c1e);
+    --an-menu: light-dark(#fff, #2c2c2e);
+    --an-ink: light-dark(#16181b, #f3f3f7);
+    --an-muted: light-dark(#656b75, #b0b1bb);
+    --an-line: light-dark(#e0e3e9, #42444b);
+    --an-rule: light-dark(#bfc3ca, #565963);
+    --an-blue: light-dark(#0868cd, #79baff);
+    --an-tint: light-dark(#edf5ff, #203952);
+    --an-ring: light-dark(#8ebcf1, #547eaf);
+    --an-switch: light-dark(#007aff, #167de8);
+    --an-thumb: #fff;
+    --an-shadow: light-dark(#12254122, #0008);
+    background: var(--an-paper);
+    color: var(--an-ink);
+    border: 1px solid var(--an-line);
+    border-radius: 18px;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  }
+  #note-table-auto-numbering *, #note-table-auto-numbering *::before { box-sizing: border-box; }
+  #note-table-auto-numbering h2, #note-table-auto-numbering h3 { margin: 0; font-weight: 650; }
+  #note-table-auto-numbering .an-navbar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    min-height: 56px;
+    padding: 8px 16px;
+    font-weight: 600;
+    color: var(--an-blue);
+  }
+  #note-table-auto-numbering .an-done { justify-self: end; padding: 6px 13px; border: 1px solid var(--an-line); border-radius: 99px; }
+  #note-table-auto-numbering .an-back { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--an-line); border-radius: 50%; }
+  #note-table-auto-numbering i, #note-table-auto-numbering svg { width: 17px; height: 17px; flex: none; }
+  #note-table-auto-numbering .an-document { padding: 10px clamp(14px, 4.5%, 46px) 0; }
+  #note-table-auto-numbering h2 { font-size: clamp(17px, 3.4vw, 23px); margin-bottom: 16px; }
+  #note-table-auto-numbering h3 { font-size: 16px; margin-bottom: 9px; }
+  #note-table-auto-numbering .an-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 35%); column-gap: 20px; align-items: start; }
+  #note-table-auto-numbering .an-table-viewport { max-width: 100%; overflow-x: auto; }
+  #note-table-auto-numbering table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 360px; font-size: 12.5px; }
+  #note-table-auto-numbering .an-col-number { width: 49px; }
+  #note-table-auto-numbering .an-col-topic { width: 21%; }
+  #note-table-auto-numbering :is(td, th) { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--an-rule); vertical-align: top; overflow-wrap: anywhere; }
+  #note-table-auto-numbering :is(td, th):first-child { text-align: center; font-variant-numeric: tabular-nums; }
+  #note-table-auto-numbering .an-selected td { background: var(--an-tint); }
+  #note-table-auto-numbering .an-selected td:first-child { box-shadow: inset 0 0 0 1.5px var(--an-blue); }
+  #note-table-auto-numbering .an-panel {
+    background: var(--an-menu);
+    border: 1px solid var(--an-line);
+    border-radius: 16px;
+    box-shadow: 0 9px 24px var(--an-shadow);
+    padding: 5px 14px;
+  }
+  #note-table-auto-numbering .an-panel-header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 11px 0; border-bottom: 1px solid var(--an-line); }
+  #note-table-auto-numbering .an-panel-header span, #note-table-auto-numbering .an-panel-header svg { color: var(--an-muted); }
+  #note-table-auto-numbering .an-panel-header svg, #note-table-auto-numbering .an-column-select svg { width: 14px; height: 14px; }
+  #note-table-auto-numbering .an-setting { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 10px 0; border-bottom: 1px solid var(--an-line); }
+  #note-table-auto-numbering .an-column-select span { display: flex; align-items: center; color: var(--an-blue); gap: 3px; font-size: 12px; }
+  #note-table-auto-numbering .an-column-select .an-add-column { border: 1px solid var(--an-line); border-radius: 8px; padding: 4px 7px; }
+  #note-table-auto-numbering .an-format-group { padding: 10px 0 12px; border-bottom: 1px solid var(--an-line); }
+  #note-table-auto-numbering .an-label { font-weight: 600; margin-bottom: 8px; }
+  #note-table-auto-numbering .an-formats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  #note-table-auto-numbering .an-formats span { position: relative; display: grid; place-items: center; min-height: 35px; padding: 3px; border: 1px solid var(--an-line); border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  #note-table-auto-numbering .an-formats .an-active-format { background: var(--an-tint); color: var(--an-blue); border-color: var(--an-ring); padding-right: 15px; font-weight: 650; }
+  #note-table-auto-numbering .an-active-format :is(i, svg) { position: absolute; right: 5px; width: 12px; height: 12px; }
+  #note-table-auto-numbering .an-help { display: block; margin-top: 2px; color: var(--an-muted); font-size: 11.5px; }
+  #note-table-auto-numbering .an-row-setting { border-bottom: 0; }
+  #note-table-auto-numbering .an-switch { position: relative; flex: 0 0 34px; height: 20px; background: var(--an-switch); border-radius: 100px; }
+  #note-table-auto-numbering .an-switch::before { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; background: var(--an-thumb); border-radius: 50%; }
+  #note-table-auto-numbering .an-toolbox {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+    width: fit-content;
+    max-width: 100%;
+    margin: 16px auto 10px;
+    padding: 4px;
+    background: var(--an-menu);
+    border: 1px solid var(--an-line);
+    border-radius: 12px;
+    box-shadow: 0 3px 10px var(--an-shadow);
+  }
+  #note-table-auto-numbering .an-toolbox span { display: grid; place-items: center; width: 32px; height: 31px; border-radius: 7px; }
+  #note-table-auto-numbering .an-tool-active { background: var(--an-tint); color: var(--an-blue); }
+  #note-table-auto-numbering .an-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 8px clamp(14px, 4.5%, 46px) 12px; border-top: 1px solid var(--an-line); color: var(--an-muted); font-size: 12px; }
+  #note-table-auto-numbering .an-pages span { padding: 4px 10px; border-radius: 99px; }
+  #note-table-auto-numbering .an-page-active { background: var(--an-tint); color: var(--an-blue); font-weight: 600; }
+  #note-table-auto-numbering .an-page-add { color: var(--an-blue); font-size: 14px; }
+  @media (max-width: 650px) {
+    #note-table-auto-numbering .an-workspace { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+    #note-table-auto-numbering .an-panel { width: min(100%, 340px); justify-self: center; }
+  }
+</style>

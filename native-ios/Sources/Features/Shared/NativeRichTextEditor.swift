@@ -2628,7 +2628,11 @@ private struct RichTextInlineToolbar: View {
     let table: RichTextTable
     let cell: RichTextTable.Cell
     let displayedColumnWidth: CGFloat
+    let supportsNumberingPanel: Bool
     let onStructure: (RichTextTable.StructureAction) -> Void
+    let onOpenNumbering: () -> RichTextTable?
+    let onNumbering: (RichTextTable.NumberingAction) -> RichTextTable?
+    let onCloseNumbering: () -> Void
     let onWidth: (RichTextTableColumnWidthAction) -> Void
     let onCellAction: (RichTextCellAction) -> Void
     let onSelectTable: () -> Void
@@ -2636,8 +2640,11 @@ private struct RichTextInlineToolbar: View {
     let onLink: (() -> Void)?
     let onMove: (Int) -> Void
     let onFinish: () -> Void
+    @State private var showsNumbering = false
+    @State private var numberingTable: RichTextTable?
 
     private var operationsTitle: String { table.isFlowchart ? "流程图操作" : "表格操作" }
+    private var isAutomaticCell: Bool { table.automaticNumber(at: cell) != nil }
 
     var body: some View {
         RichTextFloatingToolbar {
@@ -2649,6 +2656,20 @@ private struct RichTextInlineToolbar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(table.isFlowchart ? "流程图工具栏" : "单元格工具栏")
+        .popover(isPresented: $showsNumbering, attachmentAnchor: .point(.topLeading), arrowEdge: .bottom) {
+            if let numberingTable {
+                RichTextTableNumberingPanel(table: numberingTable, row: cell.row) { action in
+                    if let updated = onNumbering(action) { self.numberingTable = updated }
+                }
+                .presentationCompactAdaptation(.none)
+            }
+        }
+        .onChange(of: showsNumbering) { _, shown in
+            if !shown { onCloseNumbering() }
+        }
+        .onDisappear {
+            if showsNumbering { onCloseNumbering() }
+        }
     }
 
     private func tools(compact: Bool) -> some View {
@@ -2672,10 +2693,12 @@ private struct RichTextInlineToolbar: View {
                         controlLabel("单元格格式", image: "textformat")
                     }
                     .accessibilityLabel("单元格格式")
+                    .disabled(isAutomaticCell)
                 } else {
                     ForEach(RichTextCellFormat.allCases, id: \.title) { format in
                         Button { onFormat(format) } label: { controlLabel(format.title, image: format.symbol) }
                             .accessibilityLabel(format.title)
+                            .disabled(isAutomaticCell)
                     }
                 }
                 if let onLink {
@@ -2702,11 +2725,22 @@ private struct RichTextInlineToolbar: View {
             structure(.moveUp, "上移步骤", "arrow.up")
             structure(.moveDown, "下移步骤", "arrow.down")
         } else {
+            if supportsNumberingPanel {
+                Button("自动序号", systemImage: "list.number") {
+                    guard let current = onOpenNumbering() else { return }
+                    numberingTable = current
+                    showsNumbering = true
+                }
+            }
             Menu("新增行", systemImage: "plus.rectangle.on.rectangle") {
                 structure(.addRowAbove, "在上方插入", "arrow.up")
                 structure(.addRow, "在下方插入", "arrow.down")
             }
             structure(.removeRow, "删除行", "minus.rectangle")
+            Menu("移动行", systemImage: "arrow.up.arrow.down") {
+                structure(.moveUp, "上移一行", "arrow.up")
+                structure(.moveDown, "下移一行", "arrow.down")
+            }
             Menu("新增列", systemImage: "rectangle.split.3x1") {
                 structure(.addColumnLeft, "在左侧插入", "arrow.left")
                 structure(.addColumn, "在右侧插入", "arrow.right")
@@ -2754,6 +2788,130 @@ private struct RichTextInlineToolbar: View {
         .foregroundStyle(Color.primary.opacity(0.78))
         .frame(height: 34)
         .contentShape(Rectangle())
+    }
+}
+
+private struct RichTextTableNumberingPanel: View {
+    let table: RichTextTable
+    let row: Int
+    let onAction: (RichTextTable.NumberingAction) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 5) {
+                    Text("表格操作").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("自动序号").font(.system(size: 17, weight: .semibold))
+                }
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("序号列").fontWeight(.semibold)
+                        columnMenu
+                    }
+                    Spacer(minLength: 8)
+                    Button("新增列", systemImage: "plus") { onAction(.addColumn) }
+                        .font(.system(size: 12, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .disabled(table.columnCount >= RichTextTable.maximumColumns)
+                }
+                Divider()
+                Text("编号样式").fontWeight(.semibold)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
+                    ForEach(RichTextTable.NumberingStyle.allCases, id: \.self) { style in
+                        styleButton(style)
+                    }
+                }
+                .disabled(table.numbering == nil)
+                Divider()
+                toggle(
+                    "跳过首行", hint: "保留表头，从下一行编号",
+                    isOn: table.numbering?.skipsFirstRow == true, action: .toggleFirstRow
+                )
+                .disabled(table.numbering == nil)
+                Divider()
+                toggle(
+                    "跳过本行", hint: "当前选中行留空，下一行接着编号",
+                    isOn: table.numbering?.skippedRows.contains(row) == true, action: .toggleRow
+                )
+                .disabled(table.numbering == nil || (row == 0 && table.numbering?.skipsFirstRow == true))
+                if table.numbering != nil {
+                    Button("关闭自动序号") { onAction(.remove) }
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.top, 3)
+                }
+            }
+            .font(.system(size: 14))
+            .padding(14)
+        }
+        .frame(idealWidth: 310, maxWidth: 310)
+        .frame(idealHeight: table.numbering == nil ? 330 : 365, maxHeight: 380)
+        .accessibilityIdentifier("native-table-auto-numbering")
+    }
+
+    private var columnMenu: some View {
+        Menu {
+            ForEach(0..<table.columnCount, id: \.self) { column in
+                Button {
+                    onAction(.useColumn(column))
+                } label: {
+                    if table.numbering?.column == column {
+                        Label(columnName(column), systemImage: "checkmark")
+                    } else {
+                        Text(columnName(column))
+                    }
+                }
+                .disabled(!table.canUseNumberingColumn(column))
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(table.numbering.map { columnName($0.column) } ?? "选择现有列")
+                    .lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 12, weight: .medium))
+        }
+        .accessibilityLabel("选择序号列")
+    }
+
+    private func columnName(_ column: Int) -> String {
+        guard let header = table.cells.first, header.indices.contains(column) else { return "选择现有列" }
+        let heading = header[column].trimmingCharacters(in: .whitespacesAndNewlines)
+        return heading.isEmpty ? "第 \(column + 1) 列" : "第 \(column + 1) 列 · \(heading.prefix(12))"
+    }
+
+    private func styleButton(_ style: RichTextTable.NumberingStyle) -> some View {
+        let selected = table.numbering?.style == style
+        return Button { onAction(.style(style)) } label: {
+            Text(style.preview)
+                .font(.system(size: 14, weight: selected ? .semibold : .regular).monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .overlay(alignment: .trailing) {
+                    if selected {
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).padding(.trailing, 6)
+                    }
+                }
+                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .background(selected ? Color.accentColor.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.accentColor.opacity(0.36) : Color.secondary.opacity(0.20)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func toggle(
+        _ title: String, hint: String, isOn: Bool, action: RichTextTable.NumberingAction
+    ) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { if $0 != isOn { onAction(action) } })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold)
+                Text(hint).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+        .tint(.accentColor)
     }
 }
 
@@ -3251,11 +3409,12 @@ private struct RichTextTextView: UIViewRepresentable {
         private var managedSessionID: UUID?
         private struct InlineBlockEdit {
             let target: RichTextTableEditTarget
-            let cell: RichTextTable.Cell
+            var cell: RichTextTable.Cell
             let field: RichTextInlineBlockField
             var selection: RichTextTable.CellSelection?
         }
         private var inlineBlockEdit: InlineBlockEdit?
+        private weak var numberingPanelField: RichTextInlineBlockField?
         private let inlineCellHighlight = CAShapeLayer()
         init(parent: RichTextTextView) { self.parent = parent }
 
@@ -3555,7 +3714,8 @@ private struct RichTextTextView: UIViewRepresentable {
         private func refreshDockedTools(in body: UITextView) {
             guard parent.onDockedToolsChange != nil else { return }
             DispatchQueue.main.async { [weak self, weak body] in
-                guard let self, let body, body.window != nil, let update = self.parent.onDockedToolsChange else { return }
+                guard let self, let body, body.window != nil, self.numberingPanelField == nil,
+                      let update = self.parent.onDockedToolsChange else { return }
                 if let edit = self.inlineBlockEdit,
                    let attachment = self.inlineAttachment(at: edit.target, in: body) {
                     update(AnyView(self.inlineBlockToolbar(for: attachment, cell: edit.cell, body: body)))
@@ -3610,6 +3770,7 @@ private struct RichTextTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             if textView is RichTextInlineBlockField {
+                if numberingPanelField === textView { return }
                 guard let edit = inlineBlockEdit, edit.field === textView,
                       let host = textView.superview as? RichTextEditorHostView else { return }
                 _ = closeInlineBlockField(in: host.textView)
@@ -3665,7 +3826,12 @@ private struct RichTextTextView: UIViewRepresentable {
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             let isLocked = connectedSession?.isInputLocked == true
-            if textView is RichTextInlineBlockField { return !isLocked }
+            if textView is RichTextInlineBlockField {
+                guard !isLocked, let edit = inlineBlockEdit, edit.field === textView,
+                      let host = textView.superview as? RichTextEditorHostView,
+                      let table = inlineAttachment(at: edit.target, in: host.textView)?.table else { return false }
+                return table.automaticNumber(at: edit.cell) == nil
+            }
             guard closeInlineBlockField(in: textView) else { return false }
             if parent.usesStabilizedInlineNoteMeasurement, parent.editorSession != nil {
                 let action = text.isEmpty ? "delete" : (text == "\n" ? "newline" : "insert")
@@ -5226,8 +5392,10 @@ private struct RichTextTextView: UIViewRepresentable {
         private func inlineBlockToolbar(
             for attachment: NativeTableAttachment, cell: RichTextTable.Cell, body: UITextView
         ) -> RichTextInlineToolbar {
+            let attachmentID = attachment.instanceID
             let link: (() -> Void)?
-            if parent.onRequestWrongQuestionLinks != nil, !attachment.table.isFlowchart {
+            if parent.onRequestWrongQuestionLinks != nil, !attachment.table.isFlowchart,
+               attachment.table.automaticNumber(at: cell) == nil {
                 link = { [weak self, weak body] in
                     guard let self, let body, let edit = self.inlineBlockEdit, edit.cell == cell,
                           self.commitInlineBlockField(in: body),
@@ -5241,9 +5409,32 @@ private struct RichTextTextView: UIViewRepresentable {
             }
             return RichTextInlineToolbar(
                 table: attachment.table, cell: cell, displayedColumnWidth: attachment.frame(for: cell)?.width ?? 0,
+                supportsNumberingPanel: parent.onDockedToolsChange != nil,
                 onStructure: { [weak self, weak body] action in
                     guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
                     self.applyInlineStructureAction(action, in: body)
+                },
+                onOpenNumbering: { [weak self, weak body] in
+                    guard let self, let body, let edit = self.inlineBlockEdit, edit.cell == cell,
+                          self.connectedSession?.isInputLocked != true,
+                          self.commitInlineBlockField(in: body),
+                          let current = self.inlineAttachment(at: edit.target, in: body),
+                          current.instanceID == attachmentID else { return nil }
+                    self.numberingPanelField = edit.field
+                    return current.table
+                },
+                onNumbering: { [weak self, weak body] action in
+                    guard let self, let body else { return nil }
+                    return self.applyInlineNumbering(action, attachmentID: attachmentID, in: body)
+                },
+                onCloseNumbering: { [weak self, weak body] in
+                    guard let self, let body, let field = self.numberingPanelField else { return }
+                    self.numberingPanelField = nil
+                    if self.inlineBlockEdit?.field === field, field.window != nil,
+                       self.connectedSession?.isInputLocked != true, !field.isFirstResponder {
+                        field.becomeFirstResponder()
+                    }
+                    self.refreshDockedTools(in: body)
                 },
                 onWidth: { [weak self, weak body] action in
                     guard let self, let body, self.inlineBlockEdit?.cell == cell else { return }
@@ -5327,6 +5518,30 @@ private struct RichTextTextView: UIViewRepresentable {
             editInlineBlock(at: edit.target, cell: destination, in: body)
         }
 
+        private func applyInlineNumbering(
+            _ action: RichTextTable.NumberingAction, attachmentID: UUID, in body: UITextView
+        ) -> RichTextTable? {
+            guard connectedSession?.isInputLocked != true, let edit = inlineBlockEdit,
+                  numberingPanelField === edit.field,
+                  let attachment = inlineAttachment(at: edit.target, in: body), attachment.instanceID == attachmentID
+            else { return nil }
+            var table = attachment.table
+            guard let destination = table.applyNumbering(action, at: edit.cell) else { return nil }
+            if case .failure(let error) = upsertTable(table, view: body, target: edit.target) {
+                parent.onInlineBlockError(error.localizedDescription)
+                return nil
+            }
+            if destination != edit.cell {
+                inlineBlockEdit?.cell = destination
+                inlineBlockEdit?.selection = .init(anchor: destination, end: destination)
+                edit.field.accessibilityLabel = "第 \(destination.row + 1) 行第 \(destination.column + 1) 列"
+                inlineAttachment(at: edit.target, in: body)?.reveal(destination, in: body, at: edit.target.range)
+            }
+            refreshInlineCell(in: body)
+            userEditRevision &+= 1
+            return table
+        }
+
         private func changeInlineColumnWidth(_ action: RichTextTableColumnWidthAction, in body: UITextView) {
             guard connectedSession?.isInputLocked != true,
                   let edit = inlineBlockEdit, commitInlineBlockField(in: body),
@@ -5368,6 +5583,7 @@ private struct RichTextTextView: UIViewRepresentable {
                   validSelection(edit.field.selectedRange, in: edit.field) else { return }
             let selection = edit.field.selectedRange
             var table = attachment.table
+            guard table.automaticNumber(at: edit.cell) == nil else { return }
             switch format {
             case .bold:
                 guard table.toggleBold(at: edit.cell, selection: selection) else { return }
@@ -5455,6 +5671,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 return reportInlineBlockFailure("附件位置已变化，当前输入仍在原位。", edit: edit)
             }
             var table = attachment.table
+            if table.automaticNumber(at: edit.cell) != nil {
+                connectedSession?.setComposingText(false)
+                return true
+            }
             if table.cells[edit.cell.row][edit.cell.column] != text {
                 guard text.utf8.count <= RichTextTable.maximumCellBytes else {
                     return reportInlineBlockFailure("此格文字过长，请缩短后再保存。", edit: edit)
@@ -5493,6 +5713,7 @@ private struct RichTextTextView: UIViewRepresentable {
 
         func removeInlineBlockField() {
             guard let edit = inlineBlockEdit else { return }
+            if numberingPanelField === edit.field { numberingPanelField = nil }
             inlineBlockEdit = nil
             inlineCellHighlight.removeFromSuperlayer()
             edit.field.delegate = nil
@@ -7578,7 +7799,7 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
 
     @MainActor
     func wrongQuestionLink(at point: CGPoint, in view: UITextView, hitRange: NSRange, cell: RichTextTable.Cell) -> URL? {
-        guard !table.isFlowchart,
+        guard !table.isFlowchart, table.automaticNumber(at: cell) == nil,
               table.cellLinks?.contains(where: { $0.row == cell.row && $0.column == cell.column }) == true,
               let attachmentFrame = frame(in: view, at: hitRange.location),
               let field = frame(for: cell) else { return nil }
@@ -7731,9 +7952,9 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
     fileprivate static func documentColumnWidths(_ table: RichTextTable, width: CGFloat) -> [CGFloat] {
         let measured = (0..<max(1, table.columnCount)).map { column in
             table.cells.indices.map { row -> CGFloat in
-                guard table.cells[row].indices.contains(column),
-                      !table.cells[row][column].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
-                return ceil(cellAttributedString(table, row: row, column: column, appearance: .libraryContent).size().width) + 14
+                let text = cellAttributedString(table, row: row, column: column, appearance: .libraryContent)
+                guard !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
+                return ceil(text.size().width) + 14
             }
         }
         return RichTextTableColumnSizing.widths(measuredColumns: measured, availableWidth: width, manualWidths: table.manualColumnWidths)
@@ -7875,7 +8096,8 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         appearance: NativeRichTextTableAppearance,
         foreground: UIColor? = nil
     ) -> NSAttributedString {
-        guard table.cells.indices.contains(row), table.cells[row].indices.contains(column) else {
+        let cell = RichTextTable.Cell(row: row, column: column)
+        guard let contents = table.contents(at: cell) else {
             return NSAttributedString(string: "")
         }
         let isHeader = row == 0
@@ -7883,22 +8105,23 @@ private final class NativeTableAttachment: NSTextAttachment, NSCopying {
         let font = UIFont.systemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
+        if table.numbering?.column == column, !table.isFlowchart { paragraph.alignment = .center }
         if appearance == .wordDetail { paragraph.lineSpacing = 2 }
         let ink = foreground ?? (appearance.usesHorizontalTableRules
             ? UIColor(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0, alpha: 1)
             : UIColor.label)
         let value = NSMutableAttributedString(
-            string: table.cells[row][column],
+            string: contents.text,
             attributes: [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
         )
-        for range in table.cellBoldRanges ?? [] where range.row == row && range.column == column {
+        for range in contents.boldRanges {
             guard range.length > 0,
                   range.location >= 0,
                   range.location <= value.length,
                   range.length <= value.length - range.location else { continue }
             value.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize, weight: .bold), range: NSRange(location: range.location, length: range.length))
         }
-        for link in table.cellLinks ?? [] where link.row == row && link.column == column {
+        for link in contents.links {
             guard let url = NativeRichTextWrongQuestionURL.make(for: link.recordID),
                   link.location >= 0, link.length > 0,
                   link.location <= value.length, link.length <= value.length - link.location else { continue }
@@ -8221,7 +8444,7 @@ private struct RichTextTableEditor: View {
                             }
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 44, minHeight: 44)
-                            .disabled(currentCell == nil || isSaving)
+                            .disabled(currentCell == nil || currentCell.flatMap(table.automaticNumber(at:)) != nil || isSaving)
                             .accessibilityIdentifier("native-rich-text-table-link-cell")
                         }
                     }
@@ -8414,7 +8637,7 @@ private struct RichTextTableEditor: View {
                                         .frame(width: 130)
                                         .background(wholeCellHighlight(row: row, column: column))
                                         .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
-                                        .disabled(isSaving)
+                                        .disabled(isSaving || table.automaticNumber(at: .init(row: row, column: column)) != nil)
                                         .accessibilityIdentifier("native-rich-text-table-cell-\(row)-\(column)")
                                 }
                             }
@@ -8442,7 +8665,7 @@ private struct RichTextTableEditor: View {
                                 .frame(minHeight: 34, alignment: .topLeading)
                                 .background(wholeCellHighlight(row: row, column: column))
                                 .focused($focusedCell, equals: cellIndex(for: .init(row: row, column: column)))
-                                .disabled(isSaving)
+                                .disabled(isSaving || table.automaticNumber(at: .init(row: row, column: column)) != nil)
                                 .accessibilityIdentifier("native-rich-text-table-cell-\(row)-\(column)")
                         }
                     }
@@ -8465,8 +8688,7 @@ private struct RichTextTableEditor: View {
 
     private func cellBinding(row: Int, column: Int) -> Binding<String> {
         Binding {
-            guard table.cells.indices.contains(row), table.cells[row].indices.contains(column) else { return "" }
-            return table.cells[row][column]
+            table.contents(at: .init(row: row, column: column))?.text ?? ""
         } set: { value in
             table.replaceText(at: .init(row: row, column: column), with: value)
         }

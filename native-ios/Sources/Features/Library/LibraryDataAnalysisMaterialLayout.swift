@@ -1,22 +1,10 @@
 import Foundation
 
-struct LibraryDataAnalysisMaterialParagraph: Equatable {
-    let text: String
-    let preservesLeadingIndent: Bool
-
-    var usesDefaultFirstLineIndent: Bool { !text.isEmpty && !preservesLeadingIndent }
-}
-
 enum LibraryDataAnalysisMaterialLayout {
-    static func paragraphs(from source: String) -> [LibraryDataAnalysisMaterialParagraph] {
+    static func paragraphs(from source: String) -> [String] {
         displayText(from: source)
             .components(separatedBy: "\n")
-            .map { line in
-                LibraryDataAnalysisMaterialParagraph(
-                    text: line,
-                    preservesLeadingIndent: hasExplicitLeadingIndent(line)
-                )
-            }
+            .map { String($0.drop(while: \.isWhitespace)) }
     }
 
     static func displayText(from source: String) -> String {
@@ -33,11 +21,8 @@ enum LibraryDataAnalysisMaterialLayout {
         value = value.replacingOccurrences(of: "</p\\s*>|</div\\s*>|</li\\s*>|</h[1-6]\\s*>", with: "\n", options: [.regularExpression, .caseInsensitive])
         value = value.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
         return decodeEntities(value)
-    }
-
-    private static func hasExplicitLeadingIndent(_ value: String) -> Bool {
-        guard let first = value.unicodeScalars.first else { return false }
-        return [" ", "\t", "\u{00A0}", "\u{2002}", "\u{2003}", "\u{2009}", "\u{3000}"].contains(String(first))
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
     }
 
     private static func decodeEntities(_ value: String) -> String {

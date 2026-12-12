@@ -561,7 +561,9 @@ private struct LibraryDataAnalysisMaterialSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label("材料（可选）", systemImage: "doc.text").font(.system(size: 13, weight: .medium))
-            ShenlunAdaptiveTextEditor(text: $draft.dataAnalysisMaterialText, minimumHeight: 82, growsWithContent: true)
+            ShenlunAdaptiveTextEditor(
+                text: $draft.dataAnalysisMaterialText, minimumHeight: 82, growsWithContent: true, indentsFirstLine: true
+            )
                 .accessibilityIdentifier("library-data-analysis-material-editor")
         }
         .padding(14)

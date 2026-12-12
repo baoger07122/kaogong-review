@@ -14,6 +14,7 @@ enum NativeRichTextNoteBehavior {
         try verifyCellRangeTransfer()
         verifyTableWidthFavorsBodyText()
         try verifyManualTableWidthsSurviveStructuralEdits()
+        try verifyAutomaticTableNumbering()
         verifyLinkPasteInput()
         verifyWrongQuestionLinkLabels()
         try verifyFlowchartRoundTrip()
@@ -390,6 +391,58 @@ enum NativeRichTextNoteBehavior {
         precondition(table.apply(.removeColumn, at: .init(row: 2, column: 0)) == nil,
                      "a table must retain its last column")
         precondition(!table.isFlowchart)
+    }
+
+    private static func verifyAutomaticTableNumbering() throws {
+        var table = RichTextTable(cells: [
+            ["序号", "知识点"], ["05", "基期"], ["", "补充"], ["10", "增长量"]
+        ])
+        table.cellLinks = [.init(row: 2, column: 1, location: 0, length: 2, recordID: "note")]
+        let last = RichTextTable.Cell(row: 3, column: 0)
+        let continuation = RichTextTable.Cell(row: 2, column: 0)
+        let first = RichTextTable.Cell(row: 0, column: 0)
+        precondition(!table.canUseNumberingColumn(1))
+        precondition(table.applyNumbering(.useColumn(0), at: continuation) == continuation)
+        precondition(table.plainText() == "序号\t知识点\n01\t基期\n\t补充\n02\t增长量")
+        precondition(table.cells[1][0] == "05")
+        _ = table.applyNumbering(.style(.parentheses), at: last)
+        precondition(table.contents(at: last)?.text == "（2）")
+        _ = table.applyNumbering(.style(.circled), at: last)
+        precondition(table.contents(at: last)?.text == "②")
+        _ = table.applyNumbering(.style(.decimal), at: last)
+        _ = table.applyNumbering(.toggleFirstRow, at: first)
+        precondition(table.contents(at: first)?.text == "1" && table.contents(at: last)?.text == "3")
+        _ = table.applyNumbering(.toggleFirstRow, at: first)
+        precondition(table.contents(at: first)?.text == "序号")
+        precondition(!table.canApply(.moveDown, at: first))
+        precondition(table.apply(.moveDown, at: continuation) == last)
+        precondition(table.numbering?.skippedRows == [3] && table.cellLinks?.first?.row == 3)
+        precondition(table.contents(at: continuation)?.text == "2" && table.contents(at: last)?.text == "")
+        _ = table.applyNumbering(.toggleRow, at: last)
+        precondition(table.contents(at: last)?.text == "3")
+        _ = table.apply(.addRowAbove, at: continuation)
+        precondition(table.contents(at: last)?.text == "3")
+        _ = table.apply(.removeRow, at: continuation)
+        precondition(table.contents(at: last)?.text == "3")
+
+        let selection = RichTextTable.CellSelection(anchor: .init(row: 1, column: 0), end: .init(row: 1, column: 1))
+        let replacement = RichTextTable.CellBlock(rows: [[.init(text: "99"), .init(text: "替换正文")]])
+        precondition(table.replaceContents(in: selection, with: replacement))
+        precondition(table.contents(in: selection)?.plainText == "1\t替换正文" && table.cells[1][0] == "05")
+        precondition(table.clear(selection) && table.contents(in: selection)?.plainText == "1\t")
+
+        let encoded = try JSONEncoder().encode(table)
+        let restored = try JSONDecoder().decode(RichTextTable.self, from: encoded)
+        precondition(restored == table)
+        _ = table.applyNumbering(.remove, at: first)
+        precondition(table.contents(at: .init(row: 1, column: 0))?.text == "05")
+        precondition(table.applyNumbering(.addColumn, at: last) == .init(row: 3, column: 1))
+        precondition(table.contents(at: first)?.text == "序号" && table.contents(at: last)?.text == "03")
+        precondition(table.cellLinks?.first?.column == 2)
+        _ = table.apply(.addColumnLeft, at: first)
+        precondition(table.numbering?.column == 1)
+        _ = table.apply(.removeColumn, at: .init(row: 0, column: 1))
+        precondition(table.numbering == nil)
     }
 
     private static func verifyFlowchartRoundTrip() throws {

@@ -175,6 +175,36 @@ struct RichTextTable: Codable, Equatable, Identifiable {
     var manualColumnWidths: [Int?]? = nil
 
     var presentation: Presentation? = nil
+    var numbering: Numbering? = nil
+
+    enum NumberingStyle: String, CaseIterable, Codable, Hashable {
+        case decimal, parentheses, circled, padded
+
+        func label(for number: Int) -> String {
+            switch self {
+            case .decimal: String(number)
+            case .parentheses: "（\(number)）"
+            case .circled:
+                (1...20).contains(number)
+                    ? (UnicodeScalar(0x245F + number).map { String($0) } ?? String(number))
+                    : "（\(number)）"
+            case .padded: number < 10 ? "0\(number)" : String(number)
+            }
+        }
+
+        var preview: String { (1...3).map(label(for:)).joined(separator: self == .parentheses ? "" : "  ") }
+    }
+
+    struct Numbering: Codable, Equatable {
+        var column: Int
+        var style: NumberingStyle = .padded
+        var skipsFirstRow = true
+        var skippedRows: [Int] = []
+    }
+
+    enum NumberingAction {
+        case useColumn(Int), addColumn, style(NumberingStyle), toggleFirstRow, toggleRow, remove
+    }
 
     static func flowchart() -> RichTextTable {
         RichTextTable(presentation: .flow)
@@ -200,8 +230,75 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         cells.indices.contains(cell.row) && cells[cell.row].indices.contains(cell.column)
     }
 
+    func automaticNumber(at cell: Cell) -> String? {
+        guard contains(cell), !isFlowchart, let numbering, numbering.column == cell.column,
+              !numbering.skipsFirstRow || cell.row != 0 else { return nil }
+        guard !numbering.skippedRows.contains(cell.row) else { return "" }
+        let first = numbering.skipsFirstRow ? 1 : 0
+        let number = (first...cell.row).filter { !numbering.skippedRows.contains($0) }.count
+        return numbering.style.label(for: number)
+    }
+
+    func canUseNumberingColumn(_ column: Int) -> Bool {
+        guard !isFlowchart, (0..<columnCount).contains(column) else { return false }
+        if numbering?.column == column { return true }
+        let first = numbering?.skipsFirstRow == false ? 0 : 1
+        return cells.indices.dropFirst(first).allSatisfy { row in
+            guard let contents = contents(at: .init(row: row, column: column)), contents.links.isEmpty else { return false }
+            let text = contents.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty || text.range(
+                of: #"^(?:[0-9]+|（[0-9]+）|\([0-9]+\)|[①-⑳])$"#, options: .regularExpression
+            ) != nil
+        }
+    }
+
+    @discardableResult
+    mutating func applyNumbering(_ action: NumberingAction, at cell: Cell) -> Cell? {
+        guard !isFlowchart, contains(cell) else { return nil }
+        switch action {
+        case .useColumn(let column):
+            guard canUseNumberingColumn(column), numbering?.column != column else { return nil }
+            if numbering == nil {
+                let bodyRows = cells.indices.dropFirst()
+                let blanks = bodyRows.filter { cells[$0][column].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                numbering = Numbering(column: column, skippedRows: blanks.count < bodyRows.count ? blanks : [])
+            } else {
+                numbering?.column = column
+            }
+        case .addColumn:
+            let previous = numbering
+            guard apply(.addColumnLeft, at: .init(row: cell.row, column: 0)) != nil else { return nil }
+            cells[0][0] = "序号"
+            numbering = Numbering(
+                column: 0, style: previous?.style ?? .padded,
+                skipsFirstRow: previous?.skipsFirstRow ?? true, skippedRows: previous?.skippedRows ?? []
+            )
+            return Cell(row: cell.row, column: cell.column + 1)
+        case .style(let style):
+            guard let numbering, numbering.style != style else { return nil }
+            self.numbering?.style = style
+        case .toggleFirstRow:
+            guard numbering != nil else { return nil }
+            numbering?.skipsFirstRow.toggle()
+        case .toggleRow:
+            guard var numbering, cell.row != 0 || !numbering.skipsFirstRow else { return nil }
+            if let index = numbering.skippedRows.firstIndex(of: cell.row) {
+                numbering.skippedRows.remove(at: index)
+            } else {
+                numbering.skippedRows.append(cell.row)
+                numbering.skippedRows.sort()
+            }
+            self.numbering = numbering
+        case .remove:
+            guard numbering != nil else { return nil }
+            numbering = nil
+        }
+        return cell
+    }
+
     func contents(at cell: Cell) -> CellContents? {
         guard contains(cell) else { return nil }
+        if let number = automaticNumber(at: cell) { return CellContents(text: number) }
         return CellContents(
             text: cells[cell.row][cell.column],
             boldRanges: (cellBoldRanges ?? []).filter { $0.row == cell.row && $0.column == cell.column },
@@ -218,7 +315,8 @@ struct RichTextTable: Codable, Equatable, Identifiable {
     }
 
     private mutating func assignContents(at cell: Cell, with contents: CellContents) -> Bool {
-        guard contains(cell), contents.text.utf8.count <= Self.maximumCellBytes else { return false }
+        guard contains(cell), automaticNumber(at: cell) == nil,
+              contents.text.utf8.count <= Self.maximumCellBytes else { return false }
         cells[cell.row][cell.column] = contents.text
         cellBoldRanges = (cellBoldRanges ?? []).filter { $0.row != cell.row || $0.column != cell.column }
             + contents.boldRanges.map {
@@ -254,13 +352,18 @@ struct RichTextTable: Codable, Equatable, Identifiable {
             return false
         }
         var updated = self
+        var wroteContents = false
         for (row, contents) in block.rows.enumerated() {
             guard contents.count == columnCount else { return false }
             for (column, value) in contents.enumerated() {
                 let destination = Cell(row: selection.rows.lowerBound + row, column: selection.columns.lowerBound + column)
+                guard updated.contains(destination) else { return false }
+                if updated.automaticNumber(at: destination) != nil { continue }
                 guard updated.assignContents(at: destination, with: value) else { return false }
+                wroteContents = true
             }
         }
+        guard wroteContents else { return false }
         updated.normalizeBoldRanges()
         updated.normalizeCellLinks()
         self = updated
@@ -273,7 +376,8 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         var changed = false
         for row in cells.indices {
             for column in cells[row].indices where selection.contains(Cell(row: row, column: column)) {
-                guard !cells[row][column].isEmpty else { continue }
+                guard automaticNumber(at: .init(row: row, column: column)) == nil,
+                      !cells[row][column].isEmpty else { continue }
                 cells[row][column] = ""
                 changed = true
             }
@@ -357,11 +461,15 @@ struct RichTextTable: Codable, Equatable, Identifiable {
                 return detail.isEmpty ? title : title + "\n" + detail
             }.joined(separator: "\n\n")
         }
-        return cells.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+        return cells.enumerated().map { row, fields in
+            fields.enumerated().map { column, text in
+                automaticNumber(at: .init(row: row, column: column)) ?? text
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
     }
 
     mutating func replaceText(at cell: Cell, with text: String) {
-        guard contains(cell), cells[cell.row][cell.column] != text else { return }
+        guard contains(cell), automaticNumber(at: cell) == nil, cells[cell.row][cell.column] != text else { return }
         let old = cells[cell.row][cell.column] as NSString
         let new = text as NSString
         var prefix = 0
@@ -395,7 +503,7 @@ struct RichTextTable: Codable, Equatable, Identifiable {
     mutating func insertWrongQuestionLinks(
         _ links: [RichTextWrongQuestionLink], at cell: Cell, offset: Int
     ) -> Int? {
-        guard contains(cell), !isFlowchart else { return nil }
+        guard contains(cell), !isFlowchart, automaticNumber(at: cell) == nil else { return nil }
         let text = cells[cell.row][cell.column]
         let previousLinks = cellLinks
         let existing = previousLinks?.first {
@@ -439,8 +547,8 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         case .removeRow: return rowCount > 1
         case .addColumnLeft, .addColumn: return !isFlowchart && columnCount < Self.maximumColumns
         case .removeColumn: return !isFlowchart && columnCount > 1
-        case .moveUp: return isFlowchart && cell.row > 0
-        case .moveDown: return isFlowchart && cell.row + 1 < rowCount
+        case .moveUp: return cell.row > (numbering?.skipsFirstRow == true ? 1 : 0)
+        case .moveDown: return cell.row + 1 < rowCount && (cell.row > 0 || numbering?.skipsFirstRow != true)
         }
     }
 
@@ -464,6 +572,19 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         let previousCells = cells
         let widths = columns.map { $0.flatMap(manualWidth(for:)) }
         manualColumnWidths = widths.allSatisfy { $0 == nil } ? nil : widths
+        if var numbering {
+            if let column = columns.firstIndex(of: numbering.column) {
+                numbering.column = column
+                let skippedRows = numbering.skippedRows
+                numbering.skippedRows = rows.enumerated().compactMap { newRow, oldRow in
+                    guard let oldRow, skippedRows.contains(oldRow) else { return nil }
+                    return newRow
+                }
+                self.numbering = numbering
+            } else {
+                self.numbering = nil
+            }
+        }
         cells = rows.map { oldRow in
             columns.map { oldColumn in
                 guard let oldRow, let oldColumn, previousCells[oldRow].indices.contains(oldColumn) else { return "" }
