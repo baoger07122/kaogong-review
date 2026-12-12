@@ -784,9 +784,6 @@ struct LibraryView: View {
                 }
             }
             if kind == .errors {
-                Button { redoPracticeEnabled.toggle() } label: {
-                    Label(redoPracticeEnabled ? "错题模式" : "重做模式", systemImage: redoPracticeEnabled ? "doc.text" : "arrow.counterclockwise")
-                }
                 Toggle(isOn: $includesMasteredErrors) {
                     Label("已掌握", systemImage: "checkmark.circle")
                 }
