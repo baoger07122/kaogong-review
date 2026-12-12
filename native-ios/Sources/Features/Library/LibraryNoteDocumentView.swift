@@ -148,7 +148,13 @@ struct LibraryNoteDocumentView: View {
     }
 
     private var documentPresentation: some View {
-        documentScrollContent
+        VStack(spacing: 0) {
+            documentScrollContent
+                .frame(maxHeight: .infinity)
+            if isEditing || !fields.pages.additional.isEmpty {
+                documentBottomBar
+            }
+        }
             .background { documentGeometryReader }
             .background(Color.white.ignoresSafeArea())
             .toolbarBackground(Color.white, for: .navigationBar)
@@ -181,11 +187,6 @@ struct LibraryNoteDocumentView: View {
             .disabled(isBusy)
         }
         .id(activePageID)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isEditing || !fields.pages.additional.isEmpty {
-                documentBottomBar
-            }
-        }
     }
 
     private var documentGeometryReader: some View {
@@ -252,10 +253,12 @@ struct LibraryNoteDocumentView: View {
 
     private var documentBottomBar: some View {
         VStack(spacing: 0) {
-            Divider()
             if isEditing, let documentEditingTools {
-                documentEditingTools.frame(height: 54)
+                documentEditingTools
+                    .frame(height: 54)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
+            Divider()
             pageBar
         }
         .background(Color.white.ignoresSafeArea(.container, edges: .bottom))
@@ -263,7 +266,7 @@ struct LibraryNoteDocumentView: View {
     }
 
     private var pageBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -272,19 +275,27 @@ struct LibraryNoteDocumentView: View {
                         }
                     }
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onChange(of: activePageID) { _, pageID in
                     scroll.scrollTo(pageID, anchor: .center)
                 }
                 .onChange(of: fields.pages.orderedPageIDs) { _, _ in
                     scroll.scrollTo(activePageID, anchor: .center)
                 }
+                .onGeometryChange(for: Int.self) { geometry in
+                    Int(geometry.size.width.rounded())
+                } action: { _ in
+                    scroll.scrollTo(activePageID, anchor: .center)
+                }
             }
+            .frame(minWidth: 0, maxWidth: .infinity)
             if isEditing {
+                Divider().frame(height: 24).padding(.leading, 4)
                 Button(action: addPage) {
                     Image(systemName: "plus")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
-                        .frame(width: 44, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -292,8 +303,8 @@ struct LibraryNoteDocumentView: View {
                 .accessibilityIdentifier("library-note-add-page")
             }
         }
-        .padding(.horizontal, 20)
-        .frame(height: 36)
+        .padding(.leading, 12)
+        .frame(height: 44)
         .frame(maxWidth: documentMaximumWidth)
         .frame(maxWidth: .infinity)
     }
@@ -311,7 +322,7 @@ struct LibraryNoteDocumentView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 29)
                 .background(selected ? AppTheme.accent.opacity(0.10) : Color.clear, in: Capsule())
-                .frame(minWidth: 44, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
