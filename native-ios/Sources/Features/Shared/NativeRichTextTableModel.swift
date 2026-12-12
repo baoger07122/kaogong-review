@@ -164,6 +164,64 @@ struct RichTextTable: Codable, Equatable, Identifiable {
         }
     }
 
+    enum CellPaste: Equatable {
+        case block(CellBlock, startingColumn: Int?)
+        case unsupported
+    }
+
+    func externalRowPaste(html: String?, text: String?) -> CellPaste? {
+        guard !isFlowchart else { return nil }
+        let hasHTMLTable = html.map(NativeRichTextTablePasteParser.containsHTMLTable) == true
+        if hasHTMLTable, let html,
+           let tables = NativeRichTextTablePasteParser.htmlTables(in: html, allowingSingleRow: true) {
+            guard tables.count == 1, let table = tables.first else { return .unsupported }
+            return externalRowPaste(from: table)
+        }
+        if let text {
+            let source = NativeRichTextTablePasteParser.normalizeLineEndings(text)
+            let tables = NativeRichTextTablePasteParser.markdownTables(in: source)
+            if !tables.isEmpty {
+                guard tables.count == 1, let table = tables.first,
+                      (source as NSString).replacingCharacters(in: table.range, with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .unsupported }
+                return externalRowPaste(from: table)
+            }
+            if let rows = NativeRichTextTablePasteParser.tabSeparatedRows(in: source) {
+                return externalRowPaste(from: .init(range: NSRange(), cells: rows, boldRanges: []))
+            }
+            if let row = NativeRichTextTablePasteParser.singleMarkdownRow(in: source) {
+                return externalRowPaste(from: row)
+            }
+        }
+        return hasHTMLTable ? .unsupported : nil
+    }
+
+    private func externalRowPaste(from source: NativeRichTextPastedTable) -> CellPaste {
+        guard let firstRow = source.cells.first else { return .unsupported }
+        let matchingColumn = source.cells.count > 1 ? matchingHeaderColumn(firstRow) : nil
+        let dataRow = source.hasHeader || matchingColumn != nil ? 1 : 0
+        guard source.cells.count == dataRow + 1 else { return .unsupported }
+        let values = source.cells[dataRow]
+        guard (2...Self.maximumColumns).contains(values.count),
+              values.allSatisfy({ $0.utf8.count <= Self.maximumCellBytes }) else { return .unsupported }
+        let fields = values.enumerated().map { column, text in
+            CellContents(text: text, boldRanges: source.boldRanges.filter { $0.row == dataRow && $0.column == column })
+        }
+        return .block(CellBlock(rows: [fields]), startingColumn: matchingColumn)
+    }
+
+    private func matchingHeaderColumn(_ source: [String]) -> Int? {
+        guard let header = cells.first, source.count <= header.count else { return nil }
+        let names = source.map { $0.filter { !$0.isWhitespace } }
+        guard names.filter({ !$0.isEmpty }).count >= 2 else { return nil }
+        let candidates = (0...(header.count - names.count)).filter { start in
+            names.enumerated().allSatisfy { offset, name in
+                header[start + offset].filter { !$0.isWhitespace } == name
+            }
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
     static let maximumRows = 16
     static let maximumColumns = 8
     static let maximumCellBytes = 512

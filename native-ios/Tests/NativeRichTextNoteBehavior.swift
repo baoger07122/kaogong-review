@@ -12,6 +12,7 @@ enum NativeRichTextNoteBehavior {
         try verifyWholeCellTransferAndDirectionalInsertion()
         verifyCellSelectionAndFormatting()
         try verifyCellRangeTransfer()
+        verifyExternalTableRowPaste()
         verifyTableWidthFavorsBodyText()
         try verifyManualTableWidthsSurviveStructuralEdits()
         try verifyAutomaticTableNumbering()
@@ -100,6 +101,56 @@ enum NativeRichTextNoteBehavior {
         precondition(destination == saved)
         precondition(destination.replaceContents(in: reversed, with: decoded))
         precondition(destination.cells[0][0] == decoded.rows[0][0].text && destination.cells[0][1].isEmpty)
+    }
+
+    private static func verifyExternalTableRowPaste() {
+        var table = RichTextTable(cells: [
+            ["序号", "易错问题", "简单描述", "实际错误表现", "作答提醒", "错题链接"],
+            ["04", "原问题", "", "", "", ""],
+            ["05", "", "", "", "", "原链接"]
+        ])
+        table.cellLinks = [.init(row: 2, column: 5, location: 0, length: 3, recordID: "existing")]
+        let target = RichTextTable.Cell(row: 2, column: 1)
+        let text = "跨图表找数错误\t解读  数据\t\"首行\n次行，含\"\"引号\"\"\"\t核对数据名称"
+        guard case let .block(block, column)? = table.externalRowPaste(html: nil, text: text) else {
+            preconditionFailure("four TSV fields must form one row")
+        }
+        precondition(column == nil)
+        precondition(table.replaceContents(in: .init(anchor: target, end: target), with: block))
+        precondition(table.cells[1][1] == "原问题")
+        precondition(table.cells[2] == ["05", "跨图表找数错误", "解读  数据", "首行\n次行，含\"引号\"", "核对数据名称", "原链接"])
+        precondition(table.cellLinks?.first?.recordID == "existing")
+
+        let headedTSV = "序号\t易错问题\t简单描述\t实际错误表现\t作答提醒\r\n05\t跨图表找数错误\t描述\t表现\t\r\n"
+        guard case let .block(headed, alignedColumn)? = table.externalRowPaste(html: nil, text: headedTSV) else {
+            preconditionFailure("a matching pasted header is used for alignment")
+        }
+        precondition(alignedColumn == 0 && headed.rows.count == 1 && headed.rows[0].count == 5)
+        precondition(headed.rows[0].last?.text == "")
+        _ = table.applyNumbering(.useColumn(0), at: target)
+        let firstCell = RichTextTable.Cell(row: 2, column: 0)
+        precondition(table.replaceContents(in: .init(anchor: firstCell, end: firstCell), with: headed))
+        precondition(table.contents(at: firstCell)?.text == "02" && table.cells[2][0] == "05")
+        precondition(table.cellLinks?.first?.recordID == "existing")
+
+        let html = "<table><tr><th>易错问题</th><th>简单描述</th></tr><tr><td><b>重点</b></td><td>正文</td></tr></table>"
+        guard case let .block(fromHTML, htmlColumn)? = table.externalRowPaste(html: html, text: nil) else {
+            preconditionFailure("HTML headers and cell formatting must survive parsing")
+        }
+        precondition(htmlColumn == 1 && fromHTML.rows[0][0].text == "重点")
+        precondition(fromHTML.rows[0][0].boldRanges.first?.length == 2)
+        let htmlRow = "<table><tr><td>左</td><td>右</td></tr></table>"
+        precondition(table.externalRowPaste(html: htmlRow, text: nil) == .block(
+            .init(rows: [[.init(text: "左"), .init(text: "右")]]), startingColumn: nil
+        ))
+        let markdown = "| 易错问题 | 简单描述 |\n| --- | --- |\n| **重点** | 正文 |"
+        precondition(table.externalRowPaste(html: nil, text: markdown) == .block(fromHTML, startingColumn: 1))
+        precondition(table.externalRowPaste(html: nil, text: "甲\t乙\n丙\t丁") == .unsupported)
+        precondition(table.externalRowPaste(html: nil, text: "普通文字\n另一个段落") == nil)
+        let before = table
+        let lastCell = RichTextTable.Cell(row: 2, column: 5)
+        precondition(!table.replaceContents(in: .init(anchor: lastCell, end: lastCell), with: block))
+        precondition(table == before)
     }
 
     private static func verifyLinkPasteInput() {

@@ -4,6 +4,7 @@ struct NativeRichTextPastedTable: Equatable {
     let range: NSRange
     let cells: [[String]]
     let boldRanges: [NativeRichTextPastedBoldRange]
+    var hasHeader = false
 }
 
 struct NativeRichTextPastedBoldRange: Codable, Equatable {
@@ -81,7 +82,8 @@ enum NativeRichTextTablePasteParser {
             result.append(NativeRichTextPastedTable(
                 range: NSRange(location: start, length: max(0, end - start)),
                 cells: rows,
-                boldRanges: boldRanges
+                boldRanges: boldRanges,
+                hasHeader: true
             ))
             index = lastLine + 1
         }
@@ -108,7 +110,7 @@ enum NativeRichTextTablePasteParser {
     }
 
     /// Returns nil when a table is present but cannot be represented safely.
-    static func htmlTables(in source: String) -> [NativeRichTextPastedTable]? {
+    static func htmlTables(in source: String, allowingSingleRow: Bool = false) -> [NativeRichTextPastedTable]? {
         guard containsHTMLTable(source) else { return [] }
         let sourceNSString = source as NSString
         guard let tableExpression = try? NSRegularExpression(pattern: #"(?is)<table\b[^>]*>(.*?)</table\s*>"#) else { return nil }
@@ -123,16 +125,23 @@ enum NativeRichTextTablePasteParser {
                   let rowsExpression = try? NSRegularExpression(pattern: #"(?is)<tr\b[^>]*>(.*?)</tr\s*>"#) else { return nil }
             let tableBodyNSString = tableBody as NSString
             let rowMatches = rowsExpression.matches(in: tableBody, range: NSRange(location: 0, length: tableBodyNSString.length))
-            guard rowMatches.count >= 2, rowMatches.count <= maximumRows else { return nil }
+            let minimumRows = allowingSingleRow ? 1 : 2
+            guard (minimumRows...maximumRows).contains(rowMatches.count) else { return nil }
             var rows: [[String]] = []
             var boldRanges: [NativeRichTextPastedBoldRange] = []
             var expectedColumns: Int?
+            var hasHeader = false
 
             for rowMatch in rowMatches {
                 let rowHTML = tableBodyNSString.substring(with: rowMatch.range(at: 1))
                 guard let cellExpression = try? NSRegularExpression(pattern: #"(?is)<(td|th)\b([^>]*)>(.*?)</\1\s*>"#) else { return nil }
                 let rowHTMLNSString = rowHTML as NSString
                 let cellMatches = cellExpression.matches(in: rowHTML, range: NSRange(location: 0, length: rowHTMLNSString.length))
+                if rows.isEmpty {
+                    hasHeader = !cellMatches.isEmpty && cellMatches.allSatisfy {
+                        rowHTMLNSString.substring(with: $0.range(at: 1)).lowercased() == "th"
+                    }
+                }
                 var columns: [String] = []
                 for (columnIndex, match) in cellMatches.enumerated() {
                     let raw = rowHTMLNSString.substring(with: match.range(at: 3))
@@ -149,14 +158,58 @@ enum NativeRichTextTablePasteParser {
                 guard columns.allSatisfy(isSafeCell) else { return nil }
                 rows.append(columns)
             }
-            guard let columns = expectedColumns, columns >= 2, rows.count >= 2 else { return nil }
-            result.append(NativeRichTextPastedTable(range: tableMatch.range, cells: rows, boldRanges: boldRanges))
+            guard let columns = expectedColumns, columns >= 2 else { return nil }
+            result.append(NativeRichTextPastedTable(
+                range: tableMatch.range, cells: rows, boldRanges: boldRanges, hasHeader: hasHeader
+            ))
         }
         return result
     }
 
     static func normalizeLineEndings(_ value: String) -> String {
         value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    static func singleMarkdownRow(in source: String) -> NativeRichTextPastedTable? {
+        let line = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("|"), line.hasSuffix("|"), !line.contains(where: \.isNewline),
+              let fields = markdownCells(line), fields.count <= maximumColumns,
+              !fields.allSatisfy(isMarkdownSeparator) else { return nil }
+        var rows: [[String]] = []
+        var boldRanges: [NativeRichTextPastedBoldRange] = []
+        appendMarkdownRow(fields, rowIndex: 0, rows: &rows, boldRanges: &boldRanges)
+        return NativeRichTextPastedTable(
+            range: NSRange(location: 0, length: source.utf16.count), cells: rows, boldRanges: boldRanges
+        )
+    }
+
+    static func tabSeparatedRows(in source: String) -> [[String]]? {
+        guard source.contains("\t"),
+              let expression = try? NSRegularExpression(pattern: #"\G(?:"((?:[^"]|"")*)"|([^\t\n]*))(\t|\n|\z)"#)
+        else { return nil }
+        let normalized = normalizeLineEndings(source)
+        let text = normalized as NSString
+        let matches = expression.matches(in: normalized, range: NSRange(location: 0, length: text.length))
+        guard let last = matches.last, NSMaxRange(last.range) == text.length else { return nil }
+        var rows: [[String]] = []
+        var fields: [String] = []
+        for match in matches {
+            // The terminal zero-length match only represents a cell after a final tab.
+            if match.range.length == 0 && fields.isEmpty { break }
+            let quoted = match.range(at: 1)
+            let value = quoted.location == NSNotFound
+                ? text.substring(with: match.range(at: 2))
+                : text.substring(with: quoted).replacingOccurrences(of: "\"\"", with: "\"")
+            fields.append(value)
+            if text.substring(with: match.range(at: 3)) != "\t" {
+                rows.append(fields)
+                fields = []
+            }
+        }
+        if !fields.isEmpty { rows.append(fields + [""]) }
+        guard let width = rows.first?.count, width >= 2,
+              rows.allSatisfy({ $0.count == width }) else { return nil }
+        return rows
     }
 
     private struct Line {
