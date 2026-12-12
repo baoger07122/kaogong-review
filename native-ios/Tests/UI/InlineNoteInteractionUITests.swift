@@ -157,9 +157,8 @@ final class InlineNoteInteractionUITests: XCTestCase {
                 XCTAssertEqual(XCTWaiter.wait(for: [linkInCell], timeout: 10), .completed, "链接应写入原单元格")
             }
 
-            let finishCell = app.buttons["完成单元格"].firstMatch
-            XCTAssertTrue(finishCell.waitForExistence(timeout: 5) && finishCell.isHittable)
-            finishCell.tap()
+            XCTAssertFalse(app.buttons["完成单元格"].exists)
+            note.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.8)).tap()
             let bodyToolbar = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == true AND hittable == true"), object: insert
             )

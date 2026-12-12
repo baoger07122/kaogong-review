@@ -82,6 +82,7 @@ struct LibraryNoteDocumentView: View {
     @State private var preparedBody: (html: String, text: NSAttributedString)?
     @State private var readableBody: NativeRichTextDisplayRenderResult?
     @State private var activePageID: UUID?
+    @State private var documentEditingTools: AnyView?
     @State private var pageToRename: UUID?
     @State private var pageNameDraft = ""
     @State private var showsPageRename = false
@@ -133,6 +134,7 @@ struct LibraryNoteDocumentView: View {
             }
             .task(id: BodyRequest(pageID: activePageID, isEditing: isEditing)) { await prepareBody() }
             .onAppear { tablePresentationRevision &+= 1 }
+            .onDisappear { documentEditingTools = nil }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { tablePresentationRevision &+= 1 }
             }
@@ -166,7 +168,8 @@ struct LibraryNoteDocumentView: View {
                 noteBody
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
             .frame(maxWidth: documentMaximumWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
             .disabled(isBusy)
@@ -174,7 +177,7 @@ struct LibraryNoteDocumentView: View {
         .id(activePageID)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isEditing || !fields.pages.additional.isEmpty {
-                pageBar
+                documentBottomBar
             }
         }
     }
@@ -241,9 +244,20 @@ struct LibraryNoteDocumentView: View {
         quantityModules = QuantityQuestionTypeRepository.types(records: (try? modelContext.fetch(descriptor)) ?? [])
     }
 
-    private var pageBar: some View {
+    private var documentBottomBar: some View {
         VStack(spacing: 0) {
             Divider()
+            if isEditing, let documentEditingTools {
+                documentEditingTools.frame(height: 54)
+            }
+            pageBar
+        }
+        .background(Color.white.ignoresSafeArea(.container, edges: .bottom))
+        .disabled(isBusy)
+    }
+
+    private var pageBar: some View {
+        HStack(spacing: 4) {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -251,30 +265,29 @@ struct LibraryNoteDocumentView: View {
                         ForEach(fields.pages.additional) { page in
                             pageTab(page.title, pageID: page.id)
                         }
-                        if isEditing {
-                            Button(action: addPage) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(AppTheme.accent)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("新增页面")
-                            .accessibilityIdentifier("library-note-add-page")
-                        }
                     }
-                    .padding(.horizontal, 20)
                 }
                 .onChange(of: activePageID) { _, pageID in
                     scroll.scrollTo(pageID, anchor: .center)
                 }
             }
+            if isEditing {
+                Button(action: addPage) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(width: 44, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新增页面")
+                .accessibilityIdentifier("library-note-add-page")
+            }
         }
+        .padding(.horizontal, 20)
+        .frame(height: 36)
         .frame(maxWidth: documentMaximumWidth)
         .frame(maxWidth: .infinity)
-        .background(Color.white)
-        .disabled(isBusy)
     }
 
     private func pageTab(_ title: String, pageID: UUID?) -> some View {
@@ -290,7 +303,7 @@ struct LibraryNoteDocumentView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 29)
                 .background(selected ? AppTheme.accent.opacity(0.10) : Color.clear, in: Capsule())
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: 44, minHeight: 36)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -318,6 +331,7 @@ struct LibraryNoteDocumentView: View {
 
     private func displayPage(_ pageID: UUID?) {
         saveError = nil
+        documentEditingTools = nil
         preparedBody = nil
         readableBody = nil
         editorSessionID = UUID()
@@ -499,6 +513,7 @@ struct LibraryNoteDocumentView: View {
 
     @ViewBuilder private var noteBody: some View {
         let pageID = activePageID
+        let sessionID = editorSessionID
         if isEditing, let preparedBody {
             NativeRichTextEditor(
                 html: Binding(
@@ -517,7 +532,11 @@ struct LibraryNoteDocumentView: View {
                 editorSession: editorSession,
                 editorSessionID: editorSessionID,
                 defersPhotoPickerToParent: false,
-                wrongQuestionScope: RichTextWrongQuestionScope(subject: fields.subject, module: fields.module)
+                wrongQuestionScope: RichTextWrongQuestionScope(subject: fields.subject, module: fields.module),
+                onDockedToolsChange: { tools in
+                    guard isEditing, activePageID == pageID, editorSessionID == sessionID else { return }
+                    documentEditingTools = tools
+                }
             )
             .accessibilityIdentifier("library-independent-note-body")
         } else if let readableBody {
@@ -588,6 +607,7 @@ struct LibraryNoteDocumentView: View {
     }
 
     private func returnToReading() {
+        documentEditingTools = nil
         preparedBody = nil
         readableBody = nil
         isEditing = false

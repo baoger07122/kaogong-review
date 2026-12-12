@@ -782,6 +782,7 @@ struct NativeRichTextEditor: View {
     var onOpenInternalLink: ((RichTextInternalLink) -> Void)?
     var onFocusReady: ((UITextView) -> Void)?
     var onCaretChange: ((UITextView) -> Void)?
+    var onDockedToolsChange: ((AnyView?) -> Void)?
     @StateObject private var localEditorSession = NativeRichTextEditorSession()
     @State private var localEditorSessionID = UUID()
     @State private var command: RichTextCommand?
@@ -865,6 +866,7 @@ struct NativeRichTextEditor: View {
                 onCaretChange: onCaretChange,
                 onInlineBlockError: { activeAlert = .blockError($0) },
                 keyboardAccessory: AnyView(keyboardToolbar),
+                onDockedToolsChange: onDockedToolsChange,
                 keyboardAccessoryHeight: keyboardAccessoryHeight,
                 keyboardAccessoryState: RichTextKeyboardAccessoryState(
                     selection: selectionState,
@@ -2636,7 +2638,6 @@ private struct RichTextInlineToolbar: View {
     let onFinish: () -> Void
 
     private var operationsTitle: String { table.isFlowchart ? "流程图操作" : "表格操作" }
-    private var finishTitle: String { table.isFlowchart ? "完成步骤输入" : "完成单元格" }
 
     var body: some View {
         RichTextFloatingToolbar {
@@ -2656,7 +2657,7 @@ private struct RichTextInlineToolbar: View {
                 structureMenu
             } label: {
                 controlLabel(operationsTitle, image: table.isFlowchart ? "point.3.connected.trianglepath.dotted" : "tablecells",
-                             showsTitle: !compact)
+                             showsTitle: table.isFlowchart && !compact)
             }
             .menuOrder(.fixed)
             .accessibilityLabel(operationsTitle)
@@ -2686,8 +2687,10 @@ private struct RichTextInlineToolbar: View {
                 rowButton("下一行单元格", image: "chevron.down", offset: 1)
             }
 
-            Button(action: onFinish) { controlLabel(finishTitle, image: "checkmark", showsTitle: !compact) }
-                .accessibilityLabel(finishTitle)
+            if table.isFlowchart {
+                Button(action: onFinish) { controlLabel("完成步骤输入", image: "checkmark", showsTitle: !compact) }
+                    .accessibilityLabel("完成步骤输入")
+            }
         }
         .buttonStyle(.plain)
     }
@@ -2931,6 +2934,7 @@ private struct RichTextTextView: UIViewRepresentable {
     let onCaretChange: ((UITextView) -> Void)?
     let onInlineBlockError: (String) -> Void
     let keyboardAccessory: AnyView
+    let onDockedToolsChange: ((AnyView?) -> Void)?
     let keyboardAccessoryHeight: CGFloat
     let keyboardAccessoryState: RichTextKeyboardAccessoryState
     var growsWithContent = false
@@ -3520,12 +3524,13 @@ private struct RichTextTextView: UIViewRepresentable {
             state: RichTextKeyboardAccessoryState,
             on textView: UITextView
         ) {
+            lastKeyboardAccessoryState = state
+            guard parent.onDockedToolsChange == nil else { return }
             let controller = UIHostingController(rootView: content)
             controller.view.backgroundColor = .clear
             let container = RichTextKeyboardAccessoryView(contentView: controller.view, height: height)
             accessoryController = controller
             accessoryContainer = container
-            lastKeyboardAccessoryState = state
             textView.inputAccessoryView = container
         }
 
@@ -3537,9 +3542,26 @@ private struct RichTextTextView: UIViewRepresentable {
         ) {
             guard lastKeyboardAccessoryState != state else { return }
             lastKeyboardAccessoryState = state
+            if parent.onDockedToolsChange != nil {
+                refreshDockedTools(in: textView)
+                return
+            }
             accessoryController?.rootView = content
             if accessoryContainer?.updateHeight(height) == true, textView.isFirstResponder {
                 textView.reloadInputViews()
+            }
+        }
+
+        private func refreshDockedTools(in body: UITextView) {
+            guard parent.onDockedToolsChange != nil else { return }
+            DispatchQueue.main.async { [weak self, weak body] in
+                guard let self, let body, body.window != nil, let update = self.parent.onDockedToolsChange else { return }
+                if let edit = self.inlineBlockEdit,
+                   let attachment = self.inlineAttachment(at: edit.target, in: body) {
+                    update(AnyView(self.inlineBlockToolbar(for: attachment, cell: edit.cell, body: body)))
+                } else {
+                    update(body.isFirstResponder ? self.parent.keyboardAccessory : nil)
+                }
             }
         }
 
@@ -3583,6 +3605,7 @@ private struct RichTextTextView: UIViewRepresentable {
             scheduleLayoutAndToolbarRefresh(textView, updatesToolbar: true, updatesLayout: false)
             if parent.noteFormatting { parent.onCaretChange?(textView) }
             DispatchQueue.main.async { self.parent.isEditing = true }
+            refreshDockedTools(in: textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
@@ -3592,6 +3615,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 _ = closeInlineBlockField(in: host.textView)
                 return
             }
+            refreshDockedTools(in: textView)
             // The document still owns the keyboard while a cell is taking focus.
             guard inlineBlockEdit == nil else { return }
             let completion = pendingEndEditingCompletion
@@ -5125,10 +5149,15 @@ private struct RichTextTextView: UIViewRepresentable {
             field.accessibilityLabel = isFlowchart
                 ? "第 \(cell.row + 1) 步\(cell.column == 0 ? "标题" : "说明")"
                 : "第 \(cell.row + 1) 行第 \(cell.column + 1) 列"
-            field.installCellToolbar(
-                inlineBlockToolbar(for: attachment, cell: cell, body: body),
-                height: parent.keyboardAccessoryHeight
-            )
+            if parent.onDockedToolsChange == nil {
+                field.installCellToolbar(
+                    inlineBlockToolbar(for: attachment, cell: cell, body: body),
+                    height: parent.keyboardAccessoryHeight
+                )
+            } else {
+                field.inputAssistantItem.leadingBarButtonGroups = []
+                field.inputAssistantItem.trailingBarButtonGroups = []
+            }
             field.switchField = { [weak self, weak body] direction in
                 guard let self, let body else { return }
                 self.switchInlineBlockField(direction: direction, in: body)
@@ -5187,6 +5216,7 @@ private struct RichTextTextView: UIViewRepresentable {
                 self.parent.isEditing = true
             }
             parent.onCaretChange?(field)
+            refreshDockedTools(in: body)
         }
 
         private func inlineBlockToolbar(
@@ -5463,6 +5493,9 @@ private struct RichTextTextView: UIViewRepresentable {
             inlineCellHighlight.removeFromSuperlayer()
             edit.field.delegate = nil
             edit.field.resignFirstResponder()
+            if let host = edit.field.superview as? RichTextEditorHostView {
+                refreshDockedTools(in: host.textView)
+            }
             edit.field.removeFromSuperview()
             connectedSession?.setComposingText(false)
         }
