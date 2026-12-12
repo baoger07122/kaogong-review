@@ -81,6 +81,7 @@ struct LibraryNoteDocumentView: View {
     @State private var restoredDraft: Bool
     @State private var preparedBody: (html: String, text: NSAttributedString)?
     @State private var readableBody: NativeRichTextDisplayRenderResult?
+    @State private var showsReadOnlyFallback = false
     @State private var activePageID: UUID?
     @State private var documentEditingTools: AnyView?
     @State private var pageToRename: UUID?
@@ -359,6 +360,7 @@ struct LibraryNoteDocumentView: View {
         documentEditingTools = nil
         preparedBody = nil
         readableBody = nil
+        showsReadOnlyFallback = false
         editorSessionID = UUID()
         activePageID = pageID
     }
@@ -565,7 +567,7 @@ struct LibraryNoteDocumentView: View {
             )
             .accessibilityIdentifier("library-independent-note-body")
         } else if let readableBody {
-            if isEditing {
+            if isEditing && showsReadOnlyFallback {
                 Text("旧正文暂以阅读模式显示，原始内容已保留。")
                     .font(AppTheme.auxiliaryFont)
                     .foregroundStyle(.secondary)
@@ -585,14 +587,16 @@ struct LibraryNoteDocumentView: View {
     }
 
     private func prepareBody() async {
-        guard preparedBody == nil, readableBody == nil else { return }
         let preparingEditor = isEditing
+        guard preparingEditor ? preparedBody == nil && !showsReadOnlyFallback : readableBody == nil else { return }
         let pageID = activePageID
         let html = fields.content(for: pageID)
         if html.isEmpty {
             let empty = NSAttributedString(string: "")
-            if preparingEditor { preparedBody = (html, empty) }
-            else { readableBody = NativeRichTextDisplayRenderResult(attributedText: empty, usedSafeFallback: false) }
+            applyPreparedBody(
+                NativeRichTextDisplayRenderResult(attributedText: empty, usedSafeFallback: false),
+                html: html, preparingEditor: preparingEditor
+            )
             return
         }
         let parsed = await Task.detached(priority: .userInitiated) {
@@ -604,8 +608,10 @@ struct LibraryNoteDocumentView: View {
         if parsed.1, let snapshot = NativeRichTextDisplayRenderer.editableNoteSnapshot(
             from: parsed.0, sourceHTML: html, tableAppearance: .libraryContent, readableNoteSpacing: true
         ) {
-            if preparingEditor { preparedBody = (html, snapshot) }
-            else { readableBody = NativeRichTextDisplayRenderResult(attributedText: snapshot, usedSafeFallback: false) }
+            applyPreparedBody(
+                NativeRichTextDisplayRenderResult(attributedText: snapshot, usedSafeFallback: false),
+                html: html, preparingEditor: preparingEditor
+            )
             return
         }
         let rendered = NativeRichTextDisplayRenderer.render(html, tableAppearance: .libraryContent, noteFormatting: true)
@@ -613,12 +619,25 @@ struct LibraryNoteDocumentView: View {
             let snapshot = NativeRichTextDisplayRenderer.applyingNoteFormatting(
                 to: rendered, sourceHTML: html, readableNoteSpacing: true
             )
-            if preparingEditor { preparedBody = (html, snapshot.attributedText) }
-            else { readableBody = snapshot }
+            applyPreparedBody(snapshot, html: html, preparingEditor: preparingEditor)
         } else {
+            showsReadOnlyFallback = preparingEditor
             readableBody = NativeRichTextDisplayRenderer.renderFallbackPreview(
                 parsed.0, sourceHTML: html, tableAppearance: .libraryContent, noteFormatting: true, readableNoteSpacing: true
             )
+        }
+    }
+
+    private func applyPreparedBody(
+        _ snapshot: NativeRichTextDisplayRenderResult,
+        html: String,
+        preparingEditor: Bool
+    ) {
+        if preparingEditor {
+            preparedBody = (html, snapshot.attributedText)
+            readableBody = nil
+        } else {
+            readableBody = snapshot
         }
     }
 
@@ -626,15 +645,20 @@ struct LibraryNoteDocumentView: View {
         guard !isBusy, !isEditing else { return }
         saveError = nil
         preparedBody = nil
-        readableBody = nil
+        showsReadOnlyFallback = false
         editorSessionID = UUID()
         isEditing = true
     }
 
     private func returnToReading() {
+        if preparedBody != nil,
+           let snapshot = editorSession.captureSnapshot(),
+           snapshot.html == fields.content(for: activePageID) {
+            readableBody = NativeRichTextDisplayRenderResult(attributedText: snapshot.attributedText, usedSafeFallback: false)
+        }
         documentEditingTools = nil
         preparedBody = nil
-        readableBody = nil
+        showsReadOnlyFallback = false
         isEditing = false
     }
 

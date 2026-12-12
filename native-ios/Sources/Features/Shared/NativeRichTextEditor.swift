@@ -5210,6 +5210,10 @@ private struct RichTextTextView: UIViewRepresentable {
                 field.selectedRange = caret
                 field.scrollRangeToVisible(caret)
             }
+            // Keep the enclosing editor's selection at this attachment during table mutations.
+            let bodyCaret = NSRange(location: target.range.location, length: 0)
+            body.selectedRange = bodyCaret
+            rememberSelection(bodyCaret)
             if body.isScrollEnabled { body.scrollRectToVisible(body.convert(field.frame, from: host), animated: false) }
             DispatchQueue.main.async { [weak self, weak field] in
                 guard let self, let field, field.isFirstResponder else { return }
