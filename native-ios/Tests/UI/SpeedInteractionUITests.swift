@@ -66,15 +66,12 @@ final class SpeedInteractionUITests: XCTestCase {
             }
         }
 
-        let resultMenu = app.buttons["speed-result-actions"]
-        XCTAssertTrue(resultMenu.waitForExistence(timeout: 10), "最后一题提交后应立即显示结果页菜单")
-        resultMenu.tap()
         let edit = app.buttons["speed-result-edit-exclusions"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 5), "结果菜单应提供剔除题目入口")
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "最后一题提交后应直接显示剔除题目按钮")
         edit.tap()
-        XCTAssertTrue(app.navigationBars["剔除题目"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["剔除题目"].waitForExistence(timeout: 5), "点一次应进入剔除题目")
         app.buttons["取消"].tap()
-        XCTAssertTrue(resultMenu.waitForExistence(timeout: 5), "取消后应返回结果页")
+        XCTAssertTrue(edit.waitForExistence(timeout: 5) && edit.isHittable, "取消后应返回结果页")
     }
 
     private func twoDigitAnswer(from label: String) -> Int? {

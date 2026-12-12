@@ -169,26 +169,23 @@ struct SpeedPracticeView: View {
         ToolbarItem(placement: .topBarTrailing) { trailingControls }
             .documentToolbarBackground()
         if screen == .result && !showDoodle && !questions.isEmpty {
-            ToolbarItem(placement: .topBarTrailing) { resultActionsMenu }
+            ToolbarItem(placement: .topBarTrailing) { resultExclusionButton }
                 .documentToolbarBackground()
         }
     }
 
-    private var resultActionsMenu: some View {
-        Menu {
-            Button("剔除题目", systemImage: "minus.circle") {
-                showResultExclusions = true
-            }
-            .accessibilityIdentifier("speed-result-edit-exclusions")
+    private var resultExclusionButton: some View {
+        Button {
+            showResultExclusions = true
         } label: {
-            Image(systemName: "ellipsis")
+            Label("剔除题目", systemImage: "minus.circle")
+                .labelStyle(.iconOnly)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.black)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("结果操作")
-        .accessibilityIdentifier("speed-result-actions")
+        .accessibilityIdentifier("speed-result-edit-exclusions")
     }
 
     @ViewBuilder
