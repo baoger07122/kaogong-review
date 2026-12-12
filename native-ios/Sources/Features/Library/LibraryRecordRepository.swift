@@ -45,6 +45,10 @@ struct LibraryNotePages: Equatable, Sendable {
     static let defaultFirstTitle = "页面 1"
     var firstTitle: String
     var additional: [Page]
+    private var customOrder: [UUID?]?
+
+    private var defaultOrder: [UUID?] { [nil] + additional.map { Optional($0.id) } }
+    var orderedPageIDs: [UUID?] { customOrder ?? defaultOrder }
 
     init(payload: [String: Any] = [:]) {
         firstTitle = (payload["noteFirstPageTitle"] as? String) ?? Self.defaultFirstTitle
@@ -54,11 +58,27 @@ struct LibraryNotePages: Equatable, Sendable {
                   let title = item["title"], let content = item["content"], seen.insert(id).inserted else { return nil }
             return Page(id: id, title: title, content: content)
         }
+        if let saved = payload["notePageOrder"] as? [String],
+           saved.allSatisfy({ $0 == "first" || UUID(uuidString: $0) != nil }) {
+            setOrder(saved.map { UUID(uuidString: $0) })
+        }
+    }
+
+    func title(for pageID: UUID?) -> String {
+        guard let pageID else { return firstTitle }
+        return additional.first { $0.id == pageID }?.title ?? ""
+    }
+
+    mutating func setOrder(_ proposed: [UUID?]) {
+        let fallback = defaultOrder
+        guard proposed.count == fallback.count, Set(proposed) == Set(fallback) else { return }
+        customOrder = proposed == fallback ? nil : proposed
     }
 
     mutating func appendBlank() -> UUID {
         let id = UUID()
         additional.append(Page(id: id, title: "页面 \(additional.count + 2)", content: ""))
+        customOrder?.append(id)
         return id
     }
 
@@ -72,6 +92,11 @@ struct LibraryNotePages: Equatable, Sendable {
             payload.removeValue(forKey: "notePages")
         } else {
             payload["notePages"] = additional.map { ["id": $0.id.uuidString, "title": $0.title, "content": $0.content] }
+        }
+        if let customOrder {
+            payload["notePageOrder"] = customOrder.map { $0?.uuidString ?? "first" }
+        } else {
+            payload.removeValue(forKey: "notePageOrder")
         }
     }
 }

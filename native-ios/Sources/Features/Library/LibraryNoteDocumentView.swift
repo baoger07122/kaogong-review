@@ -86,6 +86,7 @@ struct LibraryNoteDocumentView: View {
     @State private var pageToRename: UUID?
     @State private var pageNameDraft = ""
     @State private var showsPageRename = false
+    @State private var showsPageOrder = false
     @State private var quantityModules: [String] = []
     @State private var isSaving = false
     @State private var saveError: String?
@@ -108,6 +109,7 @@ struct LibraryNoteDocumentView: View {
         _restoredDraft = State(initialValue: previous != nil)
         previous?.applying(to: &draft)
         _fields = State(initialValue: Fields(draft))
+        _activePageID = State(initialValue: draft.notePages.orderedPageIDs.first ?? nil)
     }
 
     private var hasSavedRecord: Bool { baseline.originalPayload != nil }
@@ -131,6 +133,9 @@ struct LibraryNoteDocumentView: View {
                 Button("取消", role: .cancel) {}
                 Button("确定", action: applyPageName)
                     .disabled(pageNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .sheet(isPresented: $showsPageOrder) {
+                LibraryNotePageOrderSheet(pages: fields.pages, onApply: applyPageOrder)
             }
             .task(id: BodyRequest(pageID: activePageID, isEditing: isEditing)) { await prepareBody() }
             .onAppear { tablePresentationRevision &+= 1 }
@@ -261,14 +266,16 @@ struct LibraryNoteDocumentView: View {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
-                        pageTab(fields.pages.firstTitle, pageID: nil)
-                        ForEach(fields.pages.additional) { page in
-                            pageTab(page.title, pageID: page.id)
+                        ForEach(fields.pages.orderedPageIDs, id: \.self) { pageID in
+                            pageTab(fields.pages.title(for: pageID), pageID: pageID)
                         }
                     }
                 }
                 .onChange(of: activePageID) { _, pageID in
                     scroll.scrollTo(pageID, anchor: .center)
+                }
+                .onChange(of: fields.pages.orderedPageIDs) { _, _ in
+                    scroll.scrollTo(activePageID, anchor: .center)
                 }
             }
             if isEditing {
@@ -313,7 +320,25 @@ struct LibraryNoteDocumentView: View {
             if isEditing {
                 Button("重命名", systemImage: "pencil") { renamePage(pageID, title: title) }
             }
+            if !fields.pages.additional.isEmpty {
+                Button("调整页面顺序", systemImage: "arrow.up.arrow.down", action: openPageOrder)
+            }
         }
+    }
+
+    private func openPageOrder() {
+        guard !isBusy, !fields.pages.additional.isEmpty else { return }
+        if isEditing {
+            resolveEditorContents { showsPageOrder = true }
+        } else {
+            showsPageOrder = true
+        }
+    }
+
+    private func applyPageOrder(_ orderedPageIDs: [UUID?]) {
+        guard orderedPageIDs != fields.pages.orderedPageIDs else { return }
+        if !isEditing { beginEditing() }
+        fields.pages.setOrder(orderedPageIDs)
     }
 
     private func selectPage(_ pageID: UUID?) {
@@ -730,6 +755,47 @@ struct LibraryNoteDocumentView: View {
             dismiss()
         } catch {
             saveError = error.localizedDescription
+        }
+    }
+}
+
+private struct LibraryNotePageOrderSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var orderedPageIDs: [UUID?]
+    @State private var editMode: EditMode = .active
+    private let pages: LibraryNotePages
+    private let onApply: ([UUID?]) -> Void
+
+    init(pages: LibraryNotePages, onApply: @escaping ([UUID?]) -> Void) {
+        self.pages = pages
+        self.onApply = onApply
+        _orderedPageIDs = State(initialValue: pages.orderedPageIDs)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(orderedPageIDs, id: \.self) { pageID in
+                    Text(pages.title(for: pageID)).font(AppTheme.bodyFont)
+                }
+                .onMove { source, destination in
+                    orderedPageIDs.move(fromOffsets: source, toOffset: destination)
+                }
+            }
+            .environment(\.editMode, $editMode)
+            .navigationTitle("调整页面顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        onApply(orderedPageIDs)
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 }

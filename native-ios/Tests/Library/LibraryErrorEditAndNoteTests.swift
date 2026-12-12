@@ -129,6 +129,8 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         draft.notePages.firstTitle = "常规问题"
         draft.notePages.additional[0].title = "表格阅读"
         draft.notePages.additional[0].content = "<p><b>第二页</b></p><table><tr><td>原位表格</td></tr></table>"
+        XCTAssertEqual(draft.notePages.orderedPageIDs, [nil, page2, page3])
+        draft.notePages.setOrder([page3, nil, page2])
         XCTAssertEqual(record.payload, payload)
 
         try await LibraryRecordRepository.save(kind: .notes, draft: draft, records: [record], context: context)
@@ -136,7 +138,15 @@ final class LibraryErrorEditAndNoteTests: XCTestCase {
         XCTAssertEqual(reopened.content, "<p>首页</p>")
         XCTAssertEqual(reopened.notePages, draft.notePages)
         XCTAssertEqual(reopened.notePages.additional.map(\.id), [page2, page3])
+        XCTAssertEqual(reopened.notePages.orderedPageIDs, [page3, nil, page2])
+        XCTAssertEqual(reopened.notePages.title(for: nil), "常规问题")
+        XCTAssertEqual(reopened.notePages.additional[0].content, draft.notePages.additional[0].content)
         XCTAssertEqual(reopened.notePages.additional.last?.content, "")
+        var expanded = reopened.notePages
+        let page4 = expanded.appendBlank()
+        XCTAssertEqual(expanded.orderedPageIDs, [page3, nil, page2, page4])
+        expanded.setOrder([nil, page2, page2, page4])
+        XCTAssertEqual(expanded.orderedPageIDs, [page3, nil, page2, page4])
         XCTAssertEqual(record.jsonObject?["linkedErrors"] as? [String], ["question"])
         XCTAssertEqual(try context.fetch(FetchDescriptor<StoredRecord>()).map(\.recordID), ["paginated"])
 
